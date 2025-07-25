@@ -1,0 +1,23 @@
+User-agent: *
+Allow: /
+
+# Sitemap
+Sitemap: https://wikie.com/sitemap.xml
+
+# Crawl-delay
+Crawl-delay: 1
+
+# Disallow admin areas
+Disallow: /admin/
+Disallow: /api/
+Disallow: /settings/
+Disallow: /profile/
+
+# Allow important pages
+Allow: /seri/
+Allow: /series/
+Allow: /search/
+Allow: /contact/
+Allow: /premium/
+Allow: /privacy/
+Allow: /terms/
