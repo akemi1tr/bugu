@@ -202,7 +202,7 @@ export default function BolumlerPage() {
 
   return (
     <div className="min-h-screen bg-gray-900 text-white">
-      <div className="container mx-auto p-6">
+      <div className="container mx-auto px-0 sm:px-6 py-2 sm:py-6">
         {/* Header */}
         <div className="flex items-center gap-4 mb-6">
           <button
@@ -221,7 +221,7 @@ export default function BolumlerPage() {
             <img
               src={series.image}
               alt={series.title}
-              className="w-full max-w-sm mx-auto lg:mx-0 rounded-lg shadow-lg"
+              className="w-full mx-auto lg:mx-0 rounded-lg shadow-lg"
             />
           </div>
 
@@ -272,7 +272,7 @@ export default function BolumlerPage() {
         </div>
 
         {/* Bölümler Bölümü */}
-        <div className="bg-gray-800 rounded-lg p-6">
+        <div className="bg-gray-800 rounded-lg px-2 sm:px-6 py-2 sm:py-6">
           <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 mb-6">
             <h3 className="text-xl font-bold text-white">Bölümler</h3>
             <button
@@ -307,11 +307,11 @@ export default function BolumlerPage() {
           </div>
 
           {/* Bölümler Grid */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6 gap-4">
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-1 sm:gap-4">
             {filteredChapters.map((chapter) => (
               <div
                 key={chapter.id}
-                className="bg-gray-700 rounded-lg p-4 hover:bg-gray-600 transition-colors group relative"
+                className="bg-gray-700 rounded-lg p-1 sm:p-4 hover:bg-gray-600 transition-colors group relative"
               >
                 {/* Bölüm Kapağı */}
                 <div className="aspect-[3/4] bg-gray-600 rounded-lg mb-3 overflow-hidden">
@@ -319,7 +319,7 @@ export default function BolumlerPage() {
                     <img
                       src={chapter.image}
                       alt={`Bölüm ${chapter.number}`}
-                      className="w-full h-full object-cover"
+                      className="w-full h-full object-cover object-center"
                     />
                   ) : (
                     <div className="w-full h-full flex items-center justify-center text-gray-400">

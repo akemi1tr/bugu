@@ -4,6 +4,7 @@ import { useState, useEffect } from 'react'
 import { useParams, useRouter } from 'next/navigation'
 import Link from 'next/link'
 import CommentSystem from '../../../../../components/CommentSystem'
+import ReaderSettings from '../../../../../components/ReaderSettings'
 
 interface Series {
   id: number
@@ -44,6 +45,11 @@ export default function ReadChapterPage() {
   const [showChapterDropdown, setShowChapterDropdown] = useState(false)
   const [showTopNav, setShowTopNav] = useState(true)
   const [showBottomNav, setShowBottomNav] = useState(true)
+  const [showReaderSettings, setShowReaderSettings] = useState(false)
+  const [readingMode, setReadingMode] = useState('webtoon')
+  const [zoomLevel, setZoomLevel] = useState(100)
+  const [currentPageIndex, setCurrentPageIndex] = useState(0)
+  const [readerTheme, setReaderTheme] = useState('default')
 
   const chapterImages = [
     'https://images.unsplash.com/photo-1578662996442-48f60103fc96?w=800&h=1200&fit=crop',
@@ -55,6 +61,16 @@ export default function ReadChapterPage() {
     'https://images.unsplash.com/photo-1571019613454-1cb2f99b2d8b?w=800&h=1200&fit=crop&q=80',
     'https://images.unsplash.com/photo-1570303345338-e1f0eddf4946?w=800&h=1200&fit=crop&q=80'
   ]
+
+  useEffect(() => {
+    const savedSettings = localStorage.getItem('readerSettings')
+    if (savedSettings) {
+      const settings = JSON.parse(savedSettings)
+      setReadingMode(settings.readingMode || 'webtoon')
+      setZoomLevel(settings.zoomLevel || 100)
+      setReaderTheme(settings.theme || 'default')
+    }
+  }, [])
 
   useEffect(() => {
     async function loadSeries() {
@@ -98,6 +114,27 @@ export default function ReadChapterPage() {
     }
     loadSeries()
   }, [slug])
+
+  useEffect(() => {
+    const handleStorageChange = () => {
+      const savedSettings = localStorage.getItem('readerSettings')
+      if (savedSettings) {
+        const settings = JSON.parse(savedSettings)
+        setReadingMode(settings.readingMode || 'webtoon')
+        setZoomLevel(settings.zoomLevel || 100)
+        setReaderTheme(settings.theme || 'default')
+      }
+    }
+
+    window.addEventListener('storage', handleStorageChange)
+    return () => window.removeEventListener('storage', handleStorageChange)
+  }, [])
+
+  const handleSettingsChange = (settings: { readingMode: string; zoomLevel: number; theme: string }) => {
+    setReadingMode(settings.readingMode)
+    setZoomLevel(settings.zoomLevel)
+    setReaderTheme(settings.theme)
+  }
 
   useEffect(() => {
     const header = document.querySelector('header') as HTMLElement
@@ -215,6 +252,34 @@ export default function ReadChapterPage() {
     }
   }, [showChapterDropdown])
 
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (readingMode === 'manga') {
+        switch (event.key) {
+          case 'ArrowLeft':
+            event.preventDefault()
+            goToPrevPage()
+            break
+          case 'ArrowRight':
+            event.preventDefault()
+            goToNextPage()
+            break
+          case 'ArrowUp':
+            event.preventDefault()
+            handlePrevChapter()
+            break
+          case 'ArrowDown':
+            event.preventDefault()
+            handleNextChapter()
+            break
+        }
+      }
+    }
+
+    document.addEventListener('keydown', handleKeyDown)
+    return () => document.removeEventListener('keydown', handleKeyDown)
+  }, [readingMode, currentPageIndex, currentChapter])
+
   const scrollToNextImage = () => {
     const currentScrollY = window.scrollY
     const viewportHeight = window.innerHeight
@@ -227,6 +292,22 @@ export default function ReadChapterPage() {
     
     const nextIndex = Math.min(currentImageIndex + 1, chapterImages.length - 1)
     setCurrentImageIndex(nextIndex)
+  }
+
+  const goToPrevPage = () => {
+    if (currentPageIndex > 0) {
+      setCurrentPageIndex(currentPageIndex - 1)
+    } else {
+      handlePrevChapter()
+    }
+  }
+
+  const goToNextPage = () => {
+    if (currentPageIndex < chapterImages.length - 1) {
+      setCurrentPageIndex(currentPageIndex + 1)
+    } else {
+      handleNextChapter()
+    }
   }
 
   const handlePrevChapter = () => {
@@ -273,7 +354,11 @@ export default function ReadChapterPage() {
   }
 
   return (
-    <div className="min-h-screen bg-[var(--bg-primary)] select-none touch-manipulation">
+    <div className={`min-h-screen select-none touch-manipulation ${
+      readerTheme === 'light' ? 'bg-white' :
+      readerTheme === 'dark' ? 'bg-black' :
+      'bg-[var(--bg-primary)]'
+    }`}>
       <div className={`fixed top-16 left-0 right-0 z-40 bg-[var(--bg-secondary)] border-b border-[var(--border-primary)]/20 transition-transform duration-300 ${showTopNav ? 'translate-y-0' : '-translate-y-full'}`}>
         <div className="container mx-auto px-4 py-4">
           {/* PC için yatay düzen */}
@@ -326,6 +411,16 @@ export default function ReadChapterPage() {
             </div>
             
             <div className="flex items-center gap-2 flex-1 justify-end">
+              <button
+                onClick={() => setShowReaderSettings(true)}
+                className="bg-[var(--bg-tertiary)] text-[var(--text-primary)] px-4 py-2 rounded-lg hover:bg-[var(--accent)] hover:text-white transition-all border border-[var(--border-primary)]/20 font-medium text-sm"
+              >
+                <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="inline mr-1">
+                  <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"></path>
+                  <circle cx="12" cy="12" r="3"></circle>
+                </svg>
+                Ayarlar
+              </button>
               <button
                 onClick={handlePrevChapter}
                 disabled={currentChapter <= 1}
@@ -394,6 +489,19 @@ export default function ReadChapterPage() {
               </Link>
             </button>
             
+            <button
+              onClick={() => setShowReaderSettings(true)}
+              className="w-full bg-[var(--bg-tertiary)] px-6 py-3 rounded-lg border border-[var(--border-primary)]/20 hover:bg-[var(--accent)] hover:text-white transition-all mb-4"
+            >
+              <div className="flex items-center justify-center gap-2 text-[var(--text-primary)] hover:text-white transition-colors font-medium">
+                <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"></path>
+                  <circle cx="12" cy="12" r="3"></circle>
+                </svg>
+                Okuyucu Ayarları
+              </div>
+            </button>
+            
             <div className="flex items-center gap-4 w-full">
               <button
                 onClick={handlePrevChapter}
@@ -428,32 +536,133 @@ export default function ReadChapterPage() {
       </div>
 
       <main className="md:container md:mx-auto md:px-4 md:py-8 md:max-w-4xl">
-        <div className="space-y-0 md:space-y-2">
-          {chapterImages.map((image, index) => (
-            <div
-              key={index}
-              id={`image-${index}`}
-              className="relative w-full md:rounded-lg md:shadow-lg overflow-hidden"
+        {readingMode === 'webtoon' ? (
+          <div className={`space-y-0 ${
+            readerTheme === 'light' ? 'bg-white' :
+            readerTheme === 'dark' ? 'bg-black' :
+            'bg-[var(--bg-primary)]'
+          }`}>
+            {chapterImages.map((image, index) => (
+              <div
+                key={index}
+                id={`image-${index}`}
+                className="relative w-full overflow-hidden"
+                style={{ transform: `scale(${zoomLevel / 100})`, transformOrigin: 'center top' }}
+              >
+                <img
+                  src={image}
+                  alt={`${series.title} Bölüm ${currentChapter} - Sayfa ${index + 1}`}
+                  className="w-full h-auto block"
+                  loading={index < 3 ? 'eager' : 'lazy'}
+                  draggable={false}
+                  style={{ userSelect: 'none', touchAction: 'manipulation' }}
+                />
+                <div className="absolute top-4 right-4 bg-black/80 text-white px-3 py-1.5 rounded-full text-sm font-medium pointer-events-none backdrop-blur-sm">
+                  {index + 1}/{chapterImages.length}
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div className={`relative flex items-center justify-center min-h-[80vh] manga-mode-container rounded-xl p-4 mt-8 ${
+            readerTheme === 'light' ? 'bg-white' :
+            readerTheme === 'dark' ? 'bg-black' :
+            ''
+          }`}>
+            <button
+              onClick={goToPrevPage}
+              className="absolute left-0 top-0 bottom-0 w-1/4 md:w-1/6 z-10 flex items-center justify-start pl-2 md:pl-4 hover:bg-black/10 transition-all duration-300 group"
+              disabled={currentPageIndex === 0 && currentChapter <= 1}
             >
-              <img
-                src={image}
-                alt={`${series.title} Bölüm ${currentChapter} - Sayfa ${index + 1}`}
-                className="w-full h-auto md:rounded-lg block"
-                loading={index < 3 ? 'eager' : 'lazy'}
-                draggable={false}
-                style={{ userSelect: 'none', touchAction: 'manipulation' }}
-              />
-              <div className="absolute top-4 right-4 bg-black/80 text-white px-3 py-1.5 rounded-full text-sm font-medium pointer-events-none backdrop-blur-sm">
-                {index + 1}/{chapterImages.length}
+              <div className="hidden md:flex manga-nav-button text-white p-3 rounded-full opacity-70 group-hover:opacity-100 disabled:opacity-30">
+                <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
+                </svg>
+              </div>
+              <div className="md:hidden bg-black/50 text-white p-2 rounded-full opacity-0 group-hover:opacity-100 transition-opacity">
+                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
+                </svg>
+              </div>
+            </button>
+            
+            <div className="relative flex flex-col items-center gap-4">
+              <div
+                className="relative max-w-full max-h-[70vh] overflow-hidden rounded-xl manga-page-frame manga-page-transition"
+                style={{ transform: `scale(${zoomLevel / 100})`, transformOrigin: 'center' }}
+              >
+                <img
+                  src={chapterImages[currentPageIndex]}
+                  alt={`${series.title} Bölüm ${currentChapter} - Sayfa ${currentPageIndex + 1}`}
+                  className="max-w-full max-h-full object-contain block"
+                  draggable={false}
+                  style={{ userSelect: 'none' }}
+                />
+                <div className="absolute top-4 right-4 manga-page-counter text-white px-4 py-2 rounded-full text-sm font-bold">
+                  {currentPageIndex + 1}/{chapterImages.length}
+                </div>
+                {readingMode === 'manga' && (
+                  <div className="absolute top-4 left-4 manga-mode-badge text-white px-3 py-1.5 rounded-full text-xs font-medium">
+                    Manga Modu
+                  </div>
+                )}
+              </div>
+              
+              <div className="flex items-center gap-4 manga-control-panel rounded-full px-6 py-3">
+                <button
+                  onClick={() => setCurrentPageIndex(Math.max(0, currentPageIndex - 1))}
+                  disabled={currentPageIndex === 0}
+                  className="flex items-center gap-2 px-3 py-1.5 bg-[var(--bg-tertiary)] text-[var(--text-primary)] rounded-lg disabled:opacity-50 disabled:cursor-not-allowed hover:bg-[var(--accent)] hover:text-white transition-all text-sm font-medium"
+                >
+                  <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
+                  </svg>
+                  <span className="hidden sm:inline">Önceki</span>
+                </button>
+                
+                <div className="text-[var(--text-primary)] font-medium text-sm">
+                  {currentPageIndex + 1} / {chapterImages.length}
+                </div>
+                
+                <button
+                  onClick={() => setCurrentPageIndex(Math.min(chapterImages.length - 1, currentPageIndex + 1))}
+                  disabled={currentPageIndex === chapterImages.length - 1}
+                  className="flex items-center gap-2 px-3 py-1.5 bg-[var(--accent)] text-white rounded-lg disabled:opacity-50 disabled:cursor-not-allowed hover:bg-[var(--accent-hover)] transition-all text-sm font-medium"
+                >
+                  <span className="hidden sm:inline">Sonraki</span>
+                  <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
+                  </svg>
+                </button>
               </div>
             </div>
-          ))}
-        </div>
+            
+            <button
+              onClick={goToNextPage}
+              className="absolute right-0 top-0 bottom-0 w-1/4 md:w-1/6 z-10 flex items-center justify-end pr-2 md:pr-4 hover:bg-black/10 transition-all duration-300 group"
+              disabled={currentPageIndex === chapterImages.length - 1 && currentChapter >= (series ? parseInt(series.chapter.split(' ')[1]) : 1)}
+            >
+              <div className="hidden md:flex manga-nav-button text-white p-3 rounded-full opacity-70 group-hover:opacity-100 disabled:opacity-30">
+                <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
+                </svg>
+              </div>
+              <div className="md:hidden bg-black/50 text-white p-2 rounded-full opacity-0 group-hover:opacity-100 transition-opacity">
+                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
+                </svg>
+              </div>
+            </button>
+            
+          </div>
+        )}
 
         <div className="mt-8 mb-4 flex flex-col items-center gap-4">
           <div className="bg-[var(--bg-secondary)]/80 backdrop-blur-sm rounded-full px-6 py-3 border border-[var(--border-primary)]/20">
             <p className="text-[var(--text-secondary)] text-sm font-medium">
-              Bölüm {currentChapter} Tamamlandı • {chapterImages.length} Sayfa
+              {readingMode === 'manga' && currentPageIndex < chapterImages.length - 1
+                ? `Sayfa ${currentPageIndex + 1} / ${chapterImages.length}`
+                : `Bölüm ${currentChapter} Tamamlandı • ${chapterImages.length} Sayfa`}
             </p>
           </div>
           
@@ -580,6 +789,12 @@ export default function ReadChapterPage() {
           </svg>
         </button>
       )}
+
+      <ReaderSettings
+        isOpen={showReaderSettings}
+        onClose={() => setShowReaderSettings(false)}
+        onSettingsChange={handleSettingsChange}
+      />
     </div>
   )
 }
