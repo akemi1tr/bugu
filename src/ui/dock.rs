@@ -20,6 +20,13 @@ pub fn height(ctx: &Ctx) -> f32 {
     ctx.cfg.icon + 20.0
 }
 
+/// Dock'un yerlesmis eni; durum cubugu yanina sigip sigmadigini bununla bilir.
+pub fn width(ctx: &Ctx) -> f32 {
+    let (all, pins) = (ctx.state.apps.len(), ctx.state.apps.iter().filter(|a| a.pinned).count());
+    let seps = (all > 0) as u8 + (pins > 0 && all > pins) as u8;
+    2.0 * PADX - GAP + (all + 2) as f32 * (ctx.cfg.icon + GAP) + seps as f32 * SEP
+}
+
 #[derive(Clone, PartialEq)]
 enum Id {
     Start,
@@ -72,6 +79,11 @@ impl Dock {
             i.grow.jump(1.0);
         }
         d
+    }
+
+    #[cfg(test)]
+    pub fn wide(&self) -> f32 {
+        self.width.target
     }
 
     fn app<'a>(ctx: &'a Ctx, id: &Id) -> Option<&'a App> {
@@ -137,6 +149,9 @@ impl Dock {
 }
 
 impl Surface for Dock {
+    fn each_screen(&self) -> bool {
+        true
+    }
     fn bounds(&self, ctx: &Ctx) -> Rect {
         // Genislik uygulama sayisiyla degisir; her acilista pencereyi yeniden
         // boyutlandirmamak icin 160'lik adimlarla buyur.

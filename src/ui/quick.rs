@@ -1,6 +1,6 @@
 //! Hizli ayarlar: parlaklik, karanlik mod, ekran goruntusu, kilit ve guc. Ses kendi panelinde.
 
-use super::{panel_glass, Button, Key, Surface, PAD, PILL, TOP};
+use super::{corner, panel_glass, Button, Key, Surface, PAD};
 use crate::gfx::{Canvas, Rect, Rgba, WHITE};
 use crate::icons::Icon;
 use crate::state::{Action, Ctx, Panel, Power};
@@ -83,7 +83,7 @@ impl Quick {
 impl Surface for Quick {
     fn bounds(&self, ctx: &Ctx) -> Rect {
         let w = W + 2.0 * PAD;
-        Rect::new(ctx.screen.0 - w + PAD - 12.0, TOP + PILL + 2.0, w, Self::height(ctx) + 30.0)
+        corner(ctx, w, Self::height(ctx) + 30.0)
     }
     fn changed(&mut self, _: &Ctx) -> bool {
         true

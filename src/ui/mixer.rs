@@ -3,7 +3,7 @@
 
 use super::bar::MIC_OFF;
 use super::quick::value;
-use super::{panel_glass, Button, Key, Surface, PAD, PILL, TOP};
+use super::{corner, panel_glass, reserved_bottom, Button, Key, Surface, PAD, PILL, TOP};
 use crate::gfx::{Canvas, Rect, Rgba, WHITE};
 use crate::icons::Icon;
 use crate::state::{Action, Ctx, Voice};
@@ -68,7 +68,7 @@ impl Mixer {
     /// Panelin alabilecegi en buyuk boy; kucuk ekranda listenin sonu kesilir.
     fn room(ctx: &Ctx) -> f32 {
         let most = HEAD + 2.0 * STEP + 2.0 * LABEL + (MAX + MAX_MIC) as f32 * STEP + IN;
-        most.min(ctx.screen.1 - Self::top() - 50.0)
+        most.min(ctx.screen.1 - if ctx.low { reserved_bottom(ctx) } else { Self::top() } - 50.0)
     }
     fn lay(ctx: &Ctx) -> Lay {
         let s = &ctx.state;
@@ -126,8 +126,8 @@ impl Mixer {
 impl Surface for Mixer {
     fn bounds(&self, ctx: &Ctx) -> Rect {
         let w = W + 2.0 * PAD;
-        // Uygulama gelip gittikce pencere degil yalnizca panel boy degistirir.
-        Rect::new(ctx.screen.0 - w + PAD - 12.0, Self::top(), w, Self::room(ctx) + 36.0)
+        // Ustteyken uygulama gelip gittikce pencere degil yalnizca panel boy degistirir.
+        corner(ctx, w, if ctx.low { Self::lay(ctx).h + 30.0 } else { Self::room(ctx) + 36.0 })
     }
     fn changed(&mut self, _: &Ctx) -> bool {
         true

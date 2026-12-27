@@ -384,6 +384,7 @@ mod tests {
             back: Backdrop::plain(1920, 1080, Rgba(0, 0, 0, 1.0)),
             screen: (1920.0, 1080.0),
             scale: 1.0,
+            low: false,
             now: std::time::Instant::now(),
         }
     }

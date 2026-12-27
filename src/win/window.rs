@@ -159,12 +159,18 @@ impl Drop for Dib {
     }
 }
 
+/// Alttaki ve ustteki parcalar bu kadar uzaktan suzulur.
+const FROM_LOW: f32 = 70.0;
+const FROM_TOP: f32 = -50.0;
+
 pub struct Win {
     pub hwnd: HWND,
     pub surf: Box<dyn Surface>,
     pub panel: Option<Panel>,
     /// Durdugu ekranin sirasi; 0 = ana ekran
     pub scr: usize,
+    /// Acildigi ekran; oyun yuzunden baska ekrana gecen kutu oyun bitince buraya doner
+    pub base: usize,
     /// Ekranin altinda duran parca (dock)
     pub low: bool,
     pub dirty: bool,
@@ -201,11 +207,12 @@ impl Win {
         let life = Appear::new(match panel {
             // Baslat menusu dock'tan yukari cikar.
             Some(Panel::Start) => 20.0,
+            Some(_) if ctx.low => 14.0,
             Some(_) => -14.0,
             None if floating.is_some() => -14.0,
             // Dock alttan, ust bar ve ada ustten gelir.
-            None if b.y > ctx.screen.1 / 2.0 => 70.0,
-            None => -50.0,
+            None if b.y > ctx.screen.1 / 2.0 => FROM_LOW,
+            None => FROM_TOP,
         });
         let hwnd = create(ex)?;
         if surf.takes_files() {
@@ -217,6 +224,7 @@ impl Win {
             surf,
             panel,
             scr: 0,
+            base: 0,
             low: b.y > ctx.screen.1 / 2.0,
             dirty: true,
             on_top: floating != Some(false),
@@ -338,6 +346,12 @@ impl Win {
             self.set_visible(false);
             self.scr = scr;
         }
+    }
+
+    /// Durum cubugu ustten alta ya da alttan uste gecti: yeni yerinde suzulerek belirir.
+    pub fn resettle(&mut self, low: bool) {
+        self.life = Appear::new(if low { FROM_LOW } else { FROM_TOP });
+        self.dirty = true;
     }
 
     /// Degistiyse true.

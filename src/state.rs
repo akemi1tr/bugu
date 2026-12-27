@@ -456,6 +456,8 @@ pub struct Ctx {
     /// O an cizilen ekran, mantiksal birimlerle.
     pub screen: (f32, f32),
     pub scale: f32,
+    /// O ekranin ustu dolu: bar ve panelleri dock'un hizasinda, sag altta durur.
+    pub low: bool,
     pub now: Instant,
 }
 
@@ -468,6 +470,7 @@ impl Ctx {
             back: Backdrop::plain(80, 80, crate::gfx::BLACK),
             screen,
             scale: 1.0,
+            low: false,
             now: Instant::now(),
         }
     }

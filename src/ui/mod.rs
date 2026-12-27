@@ -87,6 +87,10 @@ pub trait Surface {
     fn needs(&mut self, _ctx: &Ctx) -> Option<Action> {
         None
     }
+    /// Her ekranda bir tane mi durur? Digerleri tektir ve ekran degistirir.
+    fn each_screen(&self) -> bool {
+        false
+    }
     /// Haberler bu parcada mi gorunur? Oyleyse haber gelince cekilmis olsa da cikar.
     fn shows_news(&self) -> bool {
         false
@@ -118,14 +122,11 @@ pub const PILL: f32 = 36.0;
 /// Golge icin pencere kenarinda birakilan bosluk.
 pub const PAD: f32 = 16.0;
 
+/// Ana ekrandaki parcalar.
 pub fn all(ctx: &Ctx) -> Vec<Box<dyn Surface>> {
-    let mut v: Vec<Box<dyn Surface>> = Vec::new();
-    if ctx.cfg.dock {
-        v.push(Box::new(dock::Dock::new(ctx)));
-    }
+    let mut v = every(ctx);
     if ctx.cfg.bar {
         v.push(Box::new(bar::Active::new()));
-        v.push(Box::new(bar::Status::new()));
     }
     if ctx.state.notes.open {
         v.push(Box::new(notes::NoteBox::new(ctx)));
@@ -136,13 +137,32 @@ pub fn all(ctx: &Ctx) -> Vec<Box<dyn Surface>> {
     v
 }
 
-/// Ana ekran disindaki ekranlarda duran parcalar.
-pub fn docks(ctx: &Ctx) -> Vec<Box<dyn Surface>> {
+/// Her ekranda duran parcalar: dock ve durum cubugu.
+pub fn every(ctx: &Ctx) -> Vec<Box<dyn Surface>> {
     let mut v: Vec<Box<dyn Surface>> = Vec::new();
     if ctx.cfg.dock {
         v.push(Box::new(dock::Dock::new(ctx)));
     }
+    if ctx.cfg.bar {
+        v.push(Box::new(bar::Status::new()));
+    }
     v
+}
+
+/// Panel penceresinde icerigin altinda golge icin kalan bosluk.
+const UNDER: f32 = 24.0;
+/// Alttan acilan panelle dock seridi arasi; golge cubuktaki dugmelerin ustune binmesin.
+const LIFT: f32 = 8.0;
+
+/// Durum cubugundan acilan panelin yeri: cubuk ustteyse altina, alttaysa ustune.
+/// `h` pencerenin boyudur: 6 ust bosluk, icerik, `UNDER`.
+pub fn corner(ctx: &Ctx, w: f32, h: f32) -> Rect {
+    let y = if ctx.low {
+        (ctx.screen.1 - reserved_bottom(ctx) - LIFT - (h - UNDER)).max(0.0)
+    } else {
+        TOP + PILL + 2.0
+    };
+    Rect::new(ctx.screen.0 - w + PAD - 12.0, y, w, h)
 }
 
 pub fn panel(which: Panel, ctx: &Ctx) -> Box<dyn Surface> {
@@ -201,7 +221,8 @@ pub fn panel_glass(ctx: &Ctx) -> Glass {
     // Paneller baska pencerelerin ustune acilir; yazi okunsun diye daha dolgun.
     g.tint.3 = (g.tint.3 + 0.2).min(0.94);
     // Not kutusu acikken panel onun ustune gelir; yazilari icinden gorunmesin.
-    g.clear *= if ctx.state.notes.open { 0.0 } else { 0.3 };
+    // Alttaki cubuktan acilan panel de hep bir uygulamanin ustune gelir.
+    g.clear *= if ctx.state.notes.open { 0.0 } else if ctx.low { 0.1 } else { 0.3 };
     g
 }
 

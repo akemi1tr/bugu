@@ -1,10 +1,12 @@
-//! Ust bar: solda etkin uygulama, sagda durum simgeleri ve saat.
+//! Ust bar: solda etkin uygulama, sagda durum simgeleri ve saat. Buyuk bir uygulama ekranin
+//! ustunu kaplayinca durum cubugu dock'un hizasina, sag alta iner.
 
-use super::{Button, Surface, PAD, PILL, TOP};
+use super::{dock, Button, Surface, PAD, PILL, TOP};
 use crate::anim::Spring;
 use crate::gfx::{Canvas, Rect, Rgba, WHITE};
 use crate::icons::Icon;
-use crate::state::{Action, Ctx, Net, Panel};
+use crate::date;
+use crate::state::{Action, Battery, Ctx, Net, Panel};
 use crate::text::Weight;
 use crate::weather;
 
@@ -91,11 +93,60 @@ enum Part {
     Volume,
     Net,
     Weather,
+    Date,
     Clock,
     Bell,
 }
 
+/// Alttayken dock'un yanina sigmazsa sirayla bunlar birakilir; saat ve zil hep kalir.
+/// Hepsine sag tikla acilan menuden de ulasilir.
+const DROP: [Part; 11] = [
+    Part::Date, Part::Desk, Part::Notes, Part::System, Part::Net, Part::Battery, Part::Weather, Part::Game, Part::Volume, Part::Mic,
+    Part::Tray,
+];
+
+/// Cubukta gorunen her sey. Degismedikce cubuk yeniden cizilmez.
+#[derive(PartialEq)]
+struct Look {
+    clock: String,
+    date: String,
+    sky: Option<(Icon, String)>,
+    battery: Option<Battery>,
+    volume: Option<(Icon, bool)>,
+    net: Net,
+    /// oyun, mikrofon kapali, mikrofon kullaniliyor, notlar acik, simgeler gorunuyor
+    on: [bool; 5],
+    /// Alttayken dock'tan kalan yer
+    room: Option<f32>,
+}
+
+impl Look {
+    fn of(ctx: &Ctx) -> Self {
+        let s = &ctx.state;
+        Self {
+            clock: s.clock.time(ctx.cfg.clock24),
+            date: if ctx.low { format!("{} {}", s.clock.day, date::month(s.clock.month)) } else { String::new() },
+            sky: s.weather.as_ref().map(|w| (weather::look(w.code, w.day).0, weather::degrees(w.temp))),
+            battery: s.battery,
+            volume: s.volume.map(|v| {
+                let i = if v.muted || v.level < 0.005 {
+                    Icon::VolMute
+                } else if v.level < 0.45 {
+                    Icon::VolLow
+                } else {
+                    Icon::VolHigh
+                };
+                (i, v.muted)
+            }),
+            net: s.net,
+            on: [s.game, s.mic_off, s.mic_used(), s.notes.open, s.desk_icons],
+            room: ctx.low.then(|| (ctx.screen.0 - dock::width(ctx)) / 2.0 - SIDE - 12.0),
+        }
+    }
+}
+
 pub struct Status {
+    look: Option<Look>,
     parts: Vec<(Part, Rect)>,
     hot: Option<Part>,
     glow: Spring,
@@ -106,6 +157,7 @@ pub struct Status {
 impl Status {
     pub fn new() -> Self {
         Self {
+            look: None,
             parts: Vec::new(),
             hot: None,
             glow: Spring::new(0.0, 0.18, 0.0),
@@ -113,25 +165,43 @@ impl Status {
             glow_w: Spring::new(0.0, 0.2, 0.0),
         }
     }
-    fn at(&self, p: (f32, f32)) -> Option<Part> {
-        self.parts.iter().find(|(_, r)| p.0 >= r.x && p.0 < r.x + r.w && p.1 < TOP + PILL).map(|x| x.0)
+    /// Cubugun pencere icindeki ust kenari.
+    fn y(ctx: &Ctx) -> f32 {
+        if ctx.low { PAD } else { TOP }
+    }
+    /// Ekranin kenarina vurulan fare de sayilir.
+    fn at(&self, ctx: &Ctx, p: (f32, f32)) -> Option<Part> {
+        let y = if ctx.low { p.1 >= PAD } else { p.1 < TOP + PILL };
+        self.parts.iter().find(|(_, r)| y && p.0 >= r.x && p.0 < r.x + r.w).map(|x| x.0)
     }
 }
 
 impl Surface for Status {
     fn bounds(&self, ctx: &Ctx) -> Rect {
+        if ctx.low {
+            // Dock ile ayni orta cizgide.
+            let (w, h) = (640.0, PAD + PILL + dock::MARGIN + (dock::height(ctx) - PILL) / 2.0);
+            return Rect::new(ctx.screen.0 - w, ctx.screen.1 - h, w, h);
+        }
         let w = 540.0;
         Rect::new(ctx.screen.0 - w, 0.0, w, TOP + PILL + PAD + 4.0)
     }
-    fn changed(&mut self, _: &Ctx) -> bool {
+    fn each_screen(&self) -> bool {
         true
+    }
+    fn changed(&mut self, ctx: &Ctx) -> bool {
+        // Sarki, bildirim, uygulama degisimi cubugu ilgilendirmez.
+        let new = Some(Look::of(ctx));
+        let other = new != self.look;
+        self.look = new;
+        other
     }
     fn tick(&mut self, ctx: &Ctx, dt: f32) -> bool {
         let dt = dt * ctx.cfg.speed;
         self.glow.step(dt) | self.glow_x.step(dt) | self.glow_w.step(dt)
     }
-    fn hover(&mut self, _: &Ctx, p: Option<(f32, f32)>) -> bool {
-        let hot = p.and_then(|p| self.at(p));
+    fn hover(&mut self, ctx: &Ctx, p: Option<(f32, f32)>) -> bool {
+        let hot = p.and_then(|p| self.at(ctx, p));
         if hot == self.hot {
             return false;
         }
@@ -150,16 +220,16 @@ impl Surface for Status {
         }
         true
     }
-    fn click(&mut self, _: &Ctx, p: (f32, f32), b: Button) -> Option<Action> {
+    fn click(&mut self, ctx: &Ctx, p: (f32, f32), b: Button) -> Option<Action> {
         if b == Button::Right {
             return Some(Action::MainMenu);
         }
-        Some(match (self.at(p)?, b) {
+        Some(match (self.at(ctx, p)?, b) {
             (Part::Volume, Button::Middle) => Action::VolumeMute,
             (_, Button::Middle) => return None,
             (Part::Tray, _) => Action::Tray,
             (Part::Bell, _) => Action::Notifications,
-            (Part::Clock | Part::Weather, _) => Action::Panel(Panel::Calendar),
+            (Part::Clock | Part::Date | Part::Weather, _) => Action::Panel(Panel::Calendar),
             (Part::Desk, _) => Action::ToggleDesk,
             (Part::Game, _) => Action::ToggleGame,
             (Part::Mic, _) => Action::ToggleMic,
@@ -169,54 +239,53 @@ impl Surface for Status {
             _ => Action::Panel(Panel::Quick),
         })
     }
-    fn wheel(&mut self, _: &Ctx, p: (f32, f32), steps: i32) -> Option<Action> {
-        (self.at(p)? == Part::Volume).then_some(Action::VolumeStep(steps))
+    fn wheel(&mut self, ctx: &Ctx, p: (f32, f32), steps: i32) -> Option<Action> {
+        (self.at(ctx, p)? == Part::Volume).then_some(Action::VolumeStep(steps))
     }
     fn paint(&mut self, ctx: &Ctx, c: &mut Canvas) {
+        let look = Look::of(ctx);
         let s = &ctx.state;
-        let clock = c.text.line_tabular(&s.clock.time(ctx.cfg.clock24), 14.0 * c.s, Weight::SemiBold);
+        let clock = c.text.line_tabular(&look.clock, 14.0 * c.s, Weight::SemiBold);
+        let day = ctx.low.then(|| c.text.line_tabular(&look.date, 13.0 * c.s, Weight::Medium));
         let bat = s.battery.map(|b| c.text.line_tabular(&format!("%{}", b.percent), 12.5 * c.s, Weight::SemiBold));
-
-        let sky = s.weather.as_ref().map(|w| {
-            (weather::look(w.code, w.day), c.text.line_tabular(&weather::degrees(w.temp), 13.5 * c.s, Weight::SemiBold))
+        let sky = s.weather.as_ref().zip(look.sky.as_ref()).map(|(w, l)| {
+            (weather::look(w.code, w.day), c.text.line_tabular(&l.1, 13.5 * c.s, Weight::SemiBold))
         });
 
         // Sagdan sola yerlestir.
-        let b = self.bounds(ctx);
-        let right = b.w - SIDE;
+        let mut want = vec![(Part::Bell, 30.0), (Part::Clock, clock.width / c.s + 18.0)];
+        let mut put = |on: bool, p: Part, w: f32| if on { want.push((p, w)) };
+        let wide = |l: &Option<crate::text::Line>| l.as_ref().map_or(0.0, |l| l.width / c.s);
+        put(day.is_some(), Part::Date, wide(&day) + 8.0);
+        put(sky.is_some(), Part::Weather, sky.as_ref().map_or(0.0, |x| x.1.width / c.s) + 40.0);
+        put(true, Part::Net, 29.0);
+        put(s.volume.is_some(), Part::Volume, 29.0);
+        put(bat.is_some(), Part::Battery, wide(&bat) + 40.0);
+        put(true, Part::System, 29.0);
+        put(true, Part::Notes, 28.0);
+        put(true, Part::Desk, 28.0);
+        put(s.game, Part::Game, 29.0);
+        put(s.mic_off || s.mic_used(), Part::Mic, 29.0);
+        put(true, Part::Tray, 28.0);
+        for p in DROP {
+            if look.room.is_none_or(|room| want.iter().map(|x| x.1).sum::<f32>() + 10.0 <= room) {
+                break;
+            }
+            want.retain(|x| x.0 != p);
+        }
+        let top = Self::y(ctx);
+        let right = self.bounds(ctx).w - SIDE;
         let mut x = right - 5.0;
         self.parts.clear();
-        let mut put = |p: Part, w: f32| {
+        for (p, w) in want {
             x -= w;
-            self.parts.push((p, Rect::new(x, TOP + 4.0, w, PILL - 8.0)));
-        };
-        put(Part::Bell, 30.0);
-        put(Part::Clock, clock.width / c.s + 18.0);
-        if let Some((_, l)) = &sky {
-            put(Part::Weather, l.width / c.s + 40.0);
+            self.parts.push((p, Rect::new(x, top + 4.0, w, PILL - 8.0)));
         }
-        put(Part::Net, 29.0);
-        if s.volume.is_some() {
-            put(Part::Volume, 29.0);
-        }
-        if let Some(l) = &bat {
-            put(Part::Battery, l.width / c.s + 40.0);
-        }
-        put(Part::System, 29.0);
-        put(Part::Notes, 28.0);
-        put(Part::Desk, 28.0);
-        if s.game {
-            put(Part::Game, 29.0);
-        }
-        if s.mic_off || s.mic_used() {
-            put(Part::Mic, 29.0);
-        }
-        put(Part::Tray, 28.0);
-        let r = Rect::new(x - 5.0, TOP, right - x + 5.0, PILL);
+        let r = Rect::new(x - 5.0, top, right - x + 5.0, PILL);
         c.glass(r, PILL / 2.0, &ctx.back, &ctx.glass());
         if self.glow.x > 0.01 {
             c.fill(
-                Rect::new(self.glow_x.x, TOP + 4.0, self.glow_w.x, PILL - 8.0),
+                Rect::new(self.glow_x.x, top + 4.0, self.glow_w.x, PILL - 8.0),
                 (PILL - 8.0) / 2.0,
                 WHITE.a(0.16 * self.glow.x),
             );
@@ -243,6 +312,11 @@ impl Surface for Status {
                 Part::System => c.icon(Icon::Gauge, m, 17.0, ink),
                 Part::Bell => c.icon(Icon::Bell, m, 16.0, ink),
                 Part::Clock => c.draw(&clock, q.x + 9.0, q.cy(), WHITE),
+                Part::Date => {
+                    if let Some(l) = &day {
+                        c.draw(l, q.x + 9.0, q.cy(), WHITE.a(0.72));
+                    }
+                }
                 Part::Net => {
                     let (i, z, k) = match s.net {
                         Net::Wifi => (Icon::Wifi, 17.0, ink),
@@ -252,15 +326,9 @@ impl Surface for Status {
                     c.icon(i, m, z, k);
                 }
                 Part::Volume => {
-                    let v = s.volume.unwrap();
-                    let i = if v.muted || v.level < 0.005 {
-                        Icon::VolMute
-                    } else if v.level < 0.45 {
-                        Icon::VolLow
-                    } else {
-                        Icon::VolHigh
-                    };
-                    c.icon(i, m, 17.0, if v.muted { WHITE.a(0.55) } else { ink });
+                    if let Some((i, muted)) = look.volume {
+                        c.icon(i, m, 17.0, if muted { WHITE.a(0.55) } else { ink });
+                    }
                 }
                 Part::Battery => {
                     let b = s.battery.unwrap();
@@ -277,6 +345,97 @@ impl Surface for Status {
                         c.draw(l, q.x + 32.0, q.cy(), k);
                     }
                 }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::{App, Volume};
+
+    fn ctx(screen: (f32, f32), apps: usize) -> Ctx {
+        let mut c = Ctx::empty(screen);
+        c.low = true;
+        c.state.volume = Some(Volume { level: 0.5, muted: false });
+        (c.state.clock.day, c.state.clock.month) = (27, 12);
+        let app = |n: usize| App {
+            key: n.to_string(), name: String::new(), target: String::new(), icon: None,
+            pinned: n < 2, windows: vec![1], active: false, attention: false,
+        };
+        c.state.apps = (0..apps).map(app).collect();
+        c
+    }
+    fn drawn(c: &Ctx) -> Status {
+        let mut s = Status::new();
+        let b = s.bounds(c);
+        let mut px = vec![0; (b.w.ceil() * b.h.ceil() * 4.0) as usize];
+        let mut text = crate::text::Text::new(&[], |_| None);
+        let mut cache = Default::default();
+        s.paint(c, &mut Canvas::new(&mut px, b.w.ceil() as u32, b.h.ceil() as u32, 1.0, (b.x, b.y), &mut text, &mut cache).unwrap());
+        s
+    }
+
+    #[test]
+    fn alttayken_dock_hizasinda_ve_tiklanir() {
+        let c = ctx((1920.0, 1080.0), 6);
+        let mut s = drawn(&c);
+        let b = s.bounds(&c);
+        assert_eq!(b.y + b.h, 1080.0);
+        let mid = b.y + PAD + PILL / 2.0;
+        assert_eq!(mid, 1080.0 - dock::MARGIN - dock::height(&c) / 2.0, "dock ile ayni orta cizgi");
+        assert!(b.y + PAD >= 1080.0 - crate::ui::reserved_bottom(&c), "uygulamanin ustune binmez");
+        for (p, want) in [(Part::Clock, Panel::Calendar), (Part::Date, Panel::Calendar), (Part::Volume, Panel::Mixer), (Part::Net, Panel::Quick), (Part::System, Panel::System)] {
+            let q = s.parts.iter().find(|x| x.0 == p).unwrap().1;
+            assert_eq!(s.click(&c, (q.cx(), q.cy()), Button::Left), Some(Action::Panel(want)));
+            // Ekranin en alt pikseli de dugmedir.
+            assert_eq!(s.click(&c, (q.cx(), b.h - 1.0), Button::Left), Some(Action::Panel(want)));
+            assert_eq!(s.click(&c, (q.cx(), 2.0), Button::Left), None);
+        }
+    }
+
+    #[test]
+    fn dock_ile_cakismaz() {
+        for (w, apps) in [(1920.0, 3), (1920.0, 18), (1366.0, 10), (1280.0, 12), (1024.0, 8)] {
+            let c = ctx((w, 768.0), apps);
+            let s = drawn(&c);
+            assert_eq!(dock::width(&c), dock::Dock::new(&c).wide());
+            let left = s.bounds(&c).x + s.parts.last().unwrap().1.x - 5.0;
+            assert!(left > (w + dock::width(&c)) / 2.0, "{w} {apps}");
+            assert!(s.parts.iter().any(|p| p.0 == Part::Clock) && s.parts.iter().any(|p| p.0 == Part::Bell));
+        }
+    }
+
+    #[test]
+    fn yalnizca_gorunen_degisince_cizilir() {
+        let mut c = ctx((1920.0, 1080.0), 4);
+        let mut s = Status::new();
+        assert!(s.changed(&c) && !s.changed(&c));
+        c.state.active_name = "Tarayıcı".into();
+        c.state.volume = Some(Volume { level: 0.51, muted: false });
+        assert!(!s.changed(&c), "simge ayni kaldi");
+        c.state.clock.minute += 1;
+        assert!(s.changed(&c));
+        c.low = false;
+        assert!(s.changed(&c), "yeri degisti");
+    }
+
+    #[test]
+    fn paneller_cubugun_ustune_sigar() {
+        for h in [720.0, 1080.0] {
+            for p in [Panel::System, Panel::Quick, Panel::Calendar, Panel::Themes, Panel::Mixer] {
+                let mut c = ctx((1920.0, h), 6);
+                let voice = |n: usize| crate::state::Voice {
+                    key: n.to_string(), mic: n % 3 == 0, name: String::new(), icon: None, level: 0.5, muted: false, live: true,
+                };
+                (c.state.mic, c.state.voices_ready, c.state.voices) = (Some(0.5), true, (0..20).map(voice).collect());
+                let low = crate::ui::panel(p, &c).bounds(&c);
+                let bar = Status::new().bounds(&c);
+                assert!(low.y >= 0.0 && low.y + low.h <= bar.y + PAD + 1.0, "{p:?} {h}: {} {}", low.y + low.h, bar.y + PAD);
+                assert!(low.y + low.h > bar.y - 10.0, "{p:?} cubuga yakin durur");
+                c.low = false;
+                assert_eq!(crate::ui::panel(p, &c).bounds(&c).y, TOP + PILL + 2.0);
             }
         }
     }

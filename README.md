@@ -18,7 +18,8 @@ kapatınca eski görünüm geri döner.
 - **Sistem paneli:** hangi program ne kadar işlemci ve RAM kullanıyor, tek tıkla kapatma
 - **Hızlı arama:** uygulama, dosya ve hesap makinesi
 - **Başlat menüsü, takvim, hava durumu, temalar, yapılacaklar ve hatırlatma**
-- **İki ekran:** ana ekranda oyun ya da büyük bir uygulama açılınca üst bar ve ada diğer ekrana geçer
+- **Saatli bar:** her ekranda bir tane; uygulama büyüyünce sağ alta, dock'un hizasına iner, paneller oradan açılır
+- **İki ekran:** ana ekranda oyun ya da büyük bir uygulama açılınca ada diğer ekrana geçer
 - **Oyun modu, ekrandan yazı kopyalama, Alt ile pencere taşıma**
 
 ## Görseller

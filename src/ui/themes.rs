@@ -1,6 +1,6 @@
 //! Hazir temalar: bir karta bas, butun ekran yumusakca o renge gecsin.
 
-use super::{center, panel_glass, quick, Button, Key, Surface, PAD, PILL, TOP};
+use super::{center, corner, panel_glass, quick, Button, Key, Surface, PAD};
 use crate::gfx::{Canvas, Rect, Rgba, WHITE};
 use crate::icons::Icon;
 use crate::state::{Action, Ctx};
@@ -85,7 +85,7 @@ fn mini(c: &mut Canvas, q: Rect, l: &Look, mac: bool) {
 impl Surface for Themes {
     fn bounds(&self, ctx: &Ctx) -> Rect {
         let w = W + 2.0 * PAD;
-        Rect::new(ctx.screen.0 - w + PAD - 12.0, TOP + PILL + 2.0, w, H + 30.0)
+        corner(ctx, w, H + 30.0)
     }
     fn changed(&mut self, _: &Ctx) -> bool {
         true

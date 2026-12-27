@@ -1,7 +1,7 @@
 //! Sistem paneli: hangi uygulama ne kadar islemci ve RAM kullaniyor.
 //! Olcum yalnizca bu panel acikken yapilir.
 
-use super::{panel_glass, Button, Key, Surface, PAD, PILL, TOP};
+use super::{corner, panel_glass, Button, Key, Surface, PAD};
 use crate::gfx::{Canvas, Rect, Rgba, WHITE};
 use crate::icons::Icon;
 use crate::state::{Action, Ctx, Proc, HISTORY};
@@ -100,7 +100,7 @@ impl Surface for System {
     fn bounds(&self, ctx: &Ctx) -> Rect {
         let w = W + 2.0 * PAD;
         let h = 6.0 + HEAD + ROWS as f32 * ROW + FOOT + 24.0;
-        Rect::new(ctx.screen.0 - w + PAD - 12.0, TOP + PILL + 2.0, w, h)
+        corner(ctx, w, h)
     }
     fn changed(&mut self, ctx: &Ctx) -> bool {
         self.refresh(ctx);

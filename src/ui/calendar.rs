@@ -1,6 +1,6 @@
 //! Takvim ve hava durumu paneli. Ust bardaki saate basinca acilir.
 
-use super::{center, panel_glass, Button, Key, Surface, PAD, PILL, TOP};
+use super::{center, corner, panel_glass, Button, Key, Surface, PAD};
 use crate::anim::Spring;
 use crate::date;
 use crate::gfx::{Canvas, Rect, Rgba, WHITE};
@@ -298,7 +298,8 @@ impl Calendar {
 impl Surface for Calendar {
     fn bounds(&self, ctx: &Ctx) -> Rect {
         let w = W + 2.0 * PAD;
-        Rect::new(ctx.screen.0 - w + PAD - 12.0, TOP + PILL + 2.0, w, MAX_H + 30.0)
+        // Alttan acilinca alt kenar sabit durur, panel yukari dogru uzar.
+        corner(ctx, w, if ctx.low { self.height.x } else { MAX_H } + 30.0)
     }
     fn changed(&mut self, ctx: &Ctx) -> bool {
         self.sel = self.sel.min(self.rows(ctx).saturating_sub(1));

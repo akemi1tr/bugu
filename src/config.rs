@@ -301,8 +301,8 @@ impl Config {
              oyun_otomatik = {}\n\n\
              [windows]\n\
              gorev_cubugunu_gizle = {}\n\
-             # uygulamada_gizlen: bir uygulama büyütülünce ada ve üst bar kalkar, üst taraf uygulamaya kalır.\n\
-             # Uygulama küçülünce geri gelirler. Dock hep yerinde durur.\n\
+             # uygulamada_gizlen: bir uygulama büyütülünce üst taraf ona kalır: ada kalkar, saatli bar\n\
+             # dock'un hizasına, sağ alta iner. Uygulama küçülünce yerlerine dönerler.\n\
              uygulamada_gizlen = {}\n\
              # yer_ayir: büyütülen pencereler dock'un ve üst barın altına girmesin.\n\
              yer_ayir = {}\n\

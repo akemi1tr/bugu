@@ -44,17 +44,19 @@ BAŞLAT MENÜSÜ
   Windows'un kendi menüsü: alttaki Windows düğmesi ya da klavyede Win tuşu.
 
 UYGULAMADA TAM EKRAN
-  Bir uygulamayı büyütünce ada ve üst bar o ekrandan kalkar, üst taraf
-  uygulamaya kalır. Dock altta yerinde durur. Uygulama küçülünce geri gelirler.
+  Bir uygulamayı büyütünce ada o ekrandan kalkar, üst taraf uygulamaya kalır.
+  Saatli bar sağ alta, dock'un hizasına iner; yanına tarih de gelir. Takvim, ses
+  ve diğer paneller oradan yukarı açılır. Uygulama küçülünce yerine döner.
   Elle büyütüp ekranın üstüne dayadığın ya da yarıya yasladığın pencere de sayılır.
   Hiçbir ekranda yer yoksa bildirimleri dönünce ada söyler; kurduğun hatırlatma
   ya da sayaç dolarsa ada yalnızca onun için çıkar.
-  İstemezsen: dock'ta boş yere sağ tık > Uygulama büyüyünce üst bar kalksın.
+  İstemezsen: dock'ta boş yere sağ tık > Uygulama büyüyünce üst bar sağ alta insin.
 
 İKİ EKRAN
-  Dock her ekranda durur. Ada, üst bar ve paneller tektir: ana ekranda dururlar,
-  ana ekranda oyun ya da büyük bir uygulama açılınca boş olan ekrana geçerler,
-  kapanınca dönerler. Oyun oynarken diğer ekrandaki dock'u kullanabilirsin.
+  Dock ve saatli bar her ekranda durur; panel, düğmesine bastığın ekranda açılır.
+  Ada tektir: ana ekranda durur, orada oyun ya da büyük bir uygulama açılınca boş
+  olan ekrana geçer, kapanınca döner. Oyun oynarken diğer ekrandaki dock'u ve
+  barı kullanabilirsin.
   Diğer ekranlardaki Windows çubuğu da gizlenir, Buğu kapanınca geri gelir.
 
 SAYAÇ VE ODAK
@@ -168,7 +170,7 @@ AYARLAR
   sehir               hava durumu şehri, boşsa kapalı
   bildirimler         hayir yaparsan Windows bildirimleri adada çıkmaz
   odak_dakika = 25    mola_dakika = 5
-  uygulamada_gizlen   hayir yaparsan üst bar hep yerinde durur
+  uygulamada_gizlen   hayir yaparsan üst bar hep üstte durur, sağ alta inmez
   oyun_otomatik       evet yaparsan oyun modu kendiliğinden açılır
   sarki_sozleri       evet yaparsan sözler adada akar
   mikrofon_uyarisi    hayir yaparsan mikrofon ve kamera takip edilmez

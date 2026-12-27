@@ -138,6 +138,7 @@ pub fn demo(screen: (u32, u32), scale: f32, text: &mut Text) -> (Ctx, Pixmap) {
         back,
         screen: (screen.0 as f32 / scale, screen.1 as f32 / scale),
         scale,
+        low: false,
         now: Instant::now(),
     };
     (ctx, wp)

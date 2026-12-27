@@ -1,5 +1,5 @@
-//! Bagli ekranlar. Ilki her zaman ana ekrandir. Her ekranda bir dock durur; ust bar, ada ve
-//! paneller tektir ve ustu bos olan ilk ekranda gorunur.
+//! Bagli ekranlar. Ilki her zaman ana ekrandir. Her ekranda bir dock ve bir durum cubugu durur;
+//! ada ve etkin uygulamanin adi tektir, ustu bos olan ilk ekranda gorunur.
 
 use super::apps;
 use crate::gfx::Backdrop;
@@ -37,7 +37,7 @@ fn scale(m: HMONITOR) -> f32 {
     (x as f32 / 96.0).clamp(0.5, 5.0)
 }
 
-/// Ust bar ve adanin yeri: tam ekran bir sey olmayan ve ustu bos ilk ekran.
+/// Adanin yeri: tam ekran bir sey olmayan ve ustu bos ilk ekran.
 pub fn free(list: impl IntoIterator<Item = (bool, bool)>) -> Option<usize> {
     list.into_iter().position(|(full, tuck)| !full && !tuck)
 }
@@ -63,8 +63,12 @@ impl Screens {
         self.fit(ctx);
     }
 
-    fn fit(&self, ctx: &mut Ctx) {
-        (ctx.screen, ctx.scale) = (self.list[self.at].size, self.list[self.at].scale);
+    /// Yuklu ekranin olculeri; ustunun dolu olup olmadigi degisince de cagrilir.
+    pub fn fit(&self, ctx: &mut Ctx) {
+        let s = &self.list[self.at];
+        (ctx.screen, ctx.scale) = (s.size, s.scale);
+        // Dock yoksa altta ayrilmis yer de yoktur; bar uygulamanin ustune binerdi.
+        ctx.low = s.tuck && ctx.cfg.dock;
     }
 
     /// Bundan sonraki olcu ve cizimler `n` numarali ekrana gore yapilir.
@@ -132,6 +136,19 @@ mod tests {
         let mut ctx = Ctx::empty((1.0, 1.0));
         all.load(&mut ctx);
         (ctx, all, ids)
+    }
+
+    #[test]
+    fn dolu_ekranda_cubuk_alttadir() {
+        let (mut ctx, mut all, _) = two();
+        all.list[1].tuck = true;
+        all.fit(&mut ctx);
+        assert!(!ctx.low);
+        all.enter(&mut ctx, 1);
+        assert!(ctx.low);
+        ctx.cfg.dock = false;
+        all.fit(&mut ctx);
+        assert!(!ctx.low, "dock yoksa altta yer yoktur");
     }
 
     #[test]

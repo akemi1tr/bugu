@@ -338,7 +338,7 @@ fn run() -> windows::core::Result<()> {
         notes: std::fs::read(notes_file()).map(|b| Notes::parse(&String::from_utf8_lossy(&b))).unwrap_or_default(),
         ..Default::default()
     };
-    let mut ctx = Ctx { cfg, state, back: plain(8, 8), screen: (1.0, 1.0), scale: 1.0, now: Instant::now() };
+    let mut ctx = Ctx { cfg, state, back: plain(8, 8), screen: (1.0, 1.0), scale: 1.0, low: false, now: Instant::now() };
     scrs.load(&mut ctx);
     let mut app = App {
         ctx,
@@ -553,19 +553,20 @@ impl App {
         self.wins.clear();
         self.drop_card();
         self.panel_gone();
-        // Dock her ekranda durur; digerleri tektir, yerlerini `place` secer.
+        for s in &mut self.scrs.list {
+            (s.full, s.tuck, s.big) = (false, false, None);
+        }
+        self.scrs.fit(&mut self.ctx);
+        // Dock ve durum cubugu her ekranda durur; digerleri tektir, yerlerini `place` secer.
         for n in (0..self.scrs.list.len()).rev() {
             self.scrs.enter(&mut self.ctx, n);
-            let parts = if n == 0 { ui::all(&self.ctx) } else { ui::docks(&self.ctx) };
+            let parts = if n == 0 { ui::all(&self.ctx) } else { ui::every(&self.ctx) };
             for s in parts {
                 if let Ok(mut w) = Win::new(s, None, &self.ctx) {
-                    w.scr = n;
+                    (w.scr, w.base) = (n, n);
                     self.wins.push(w);
                 }
             }
-        }
-        for s in &mut self.scrs.list {
-            (s.full, s.tuck, s.big) = (false, false, None);
         }
         (self.home, self.tuck, self.busy) = (0, false, false);
         if self.ctx.cfg.hide_taskbar && self.ctx.cfg.dock {
@@ -589,8 +590,12 @@ impl App {
         // Tam ekran uygulama haberini de bu kayit sayesinde aliyoruz.
         let mut want: Vec<(HWND, usize, bool, f32)> = Vec::new();
         let part = |w: &&Win| !w.floating && !w.card && w.panel.is_none();
-        if let Some(w) = self.wins.iter().filter(part).rev().find(|w| !w.low).filter(|_| top > 0.0) {
-            want.push((w.hwnd, 0, true, top));
+        for n in 0..self.scrs.list.len() {
+            // Bar buyuk pencereden kacmiyorsa ustte de yer ayrilir; kaciyorsa ana ekrandaki kayit yeter.
+            let need = top > 0.0 && (n == 0 || !self.ctx.cfg.tuck);
+            if let Some(w) = self.wins.iter().filter(part).rev().find(|w| !w.low && w.scr == n).filter(|_| need) {
+                want.push((w.hwnd, n, true, top));
+            }
         }
         want.extend(self.wins.iter().filter(part).filter(|w| w.low).map(|w| (w.hwnd, w.scr, false, bottom)));
         for (h, n, is_top, size) in want {
@@ -1480,16 +1485,17 @@ impl App {
         let news = self.ctx.state.toast.as_ref().is_some_and(|t| t.stay);
         let mut any = false;
         for w in &mut self.wins {
-            let full = s.list[w.scr].full;
+            let (full, tuck) = (s.list[w.scr].full, s.list[w.scr].tuck);
             let on = if w.panel.is_some() || w.card {
                 !full
-            } else if w.low {
-                // Asil cubuga bakarken ana ekranin dock'u cekilir, ust bar kalir.
-                !full && !(self.peek && w.scr == 0)
+            } else if w.surf.each_screen() {
+                // Asil cubuga bakarken ana ekranin altindakiler cekilir, ustteki bar kalir.
+                let low = w.low || tuck;
+                !full && !(low && self.peek && w.scr == 0) && !(tuck && !self.ctx.cfg.dock)
             } else {
                 let held = !w.away && !full && w.surf.held();
                 let to = if w.floating {
-                    open
+                    if s.list.get(w.base).is_some_and(|b| !b.full) { Some(w.base) } else { open }
                 } else if held && (free.is_some() || w.surf.shows_news()) {
                     // Kullanici su an adayla ilgileniyor: elinin altindan kacmasin.
                     Some(w.scr)
@@ -1513,6 +1519,7 @@ impl App {
     /// Buyutulmus uygulama var mi diye bakar.
     fn tuck_tick(&mut self) {
         let was = self.tuck;
+        let old: Vec<bool> = self.scrs.list.iter().map(|s| s.tuck).collect();
         if !self.ctx.cfg.tuck || self.hidden {
             self.stop_timer(T_TUCK);
             if !self.ctx.cfg.tuck {
@@ -1525,6 +1532,19 @@ impl App {
             }
             // Bir ekranda oyun varken daha seyrek bakilir.
             self.later(T_TUCK, if self.busy { 4 * TUCK_MS } else { TUCK_MS });
+        }
+        if self.scrs.list.iter().zip(&old).any(|(s, o)| s.tuck != *o) {
+            self.scrs.fit(&mut self.ctx);
+            for w in &mut self.wins {
+                let tuck = self.scrs.list[w.scr].tuck;
+                if old[w.scr] == tuck {
+                } else if w.surf.each_screen() && !w.low {
+                    w.resettle(tuck && self.ctx.cfg.dock);
+                } else {
+                    // Acik panel de cubugun yeni yerine gecer.
+                    w.dirty |= w.panel.is_some();
+                }
+            }
         }
         self.place();
         if was && !self.tuck {
@@ -2339,11 +2359,11 @@ impl App {
             self.wins.iter_mut().filter(|w| w.floating).for_each(|w| w.close());
         } else {
             self.wins.retain(|w| !w.floating);
-            // Kutu ana ekrandadir; orada oyun varsa bos ekranda acilir.
-            let n = self.scrs.open().unwrap_or(0);
+            // Dugmesine basilan ekranda acilir; orada oyun varsa bos ekranda.
+            let n = if self.scrs.cur().full { self.scrs.open().unwrap_or(0) } else { self.scrs.at };
             self.scrs.enter(&mut self.ctx, n);
             if let Ok(mut w) = Win::new(Box::new(ui::notes::NoteBox::new(&self.ctx)), None, &self.ctx) {
-                w.scr = n;
+                (w.scr, w.base) = (n, n);
                 unsafe {
                     let _ = SetForegroundWindow(w.hwnd);
                 }
@@ -2450,7 +2470,7 @@ impl App {
         m.line();
         m.item(4, "Ayar dosyasını aç", false);
         m.item(5, "Mac tarzı ada", self.ctx.cfg.mac_island);
-        m.item(21, "Uygulama büyüyünce üst bar kalksın", self.ctx.cfg.tuck);
+        m.item(21, "Uygulama büyüyünce üst bar sağ alta insin", self.ctx.cfg.tuck);
         m.item(6, "Windows görev çubuğunu gizle", self.ctx.cfg.hide_taskbar);
         m.item(7, "Windows ile başlat", auto);
         m.line();
