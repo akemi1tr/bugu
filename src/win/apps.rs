@@ -1,6 +1,6 @@
 //! Acik pencereler ve dock'taki uygulamalar.
 
-use super::image::{display_name, read_link};
+use super::image::{self, display_name, read_link};
 use super::util::*;
 use crate::config::Pin;
 use crate::state::App;
@@ -22,7 +22,18 @@ struct Info {
     pid: u32,
     key: String,
     name: String,
+    /// Bossa bu pencere tek basina yeniden acilamaz, dock'a da sabitlenmez.
     target: String,
+    /// Exe'nin simgesi bu uygulamayi anlatmiyorsa pencerenin kendi simgesi (HICON)
+    icon: isize,
+    /// Adi ve simgesi pencereye bagli: her taramada yeniden bakilir.
+    live: bool,
+}
+
+impl Info {
+    fn new(pid: u32, key: String, name: String, target: String) -> Self {
+        Self { pid, key, name, target, icon: 0, live: false }
+    }
 }
 
 #[derive(Default)]
@@ -30,8 +41,15 @@ pub struct Tracker {
     known: HashMap<isize, Info>,
     order: Vec<String>,
     pub icons: HashMap<String, Arc<Pixmap>>,
+    /// Simgesi pencereden alinan uygulamalar ve son istenen simge
+    shots: HashMap<String, isize>,
+    /// Yeni istenecek pencere simgeleri: (anahtar, HICON)
+    pub fresh: Vec<(String, isize)>,
     flashing: Vec<isize>,
 }
+
+/// Exe adinda bulunamayan bir isaret; yalnizca acik pencereye bagli anahtarlarda gecer.
+const LIVE: char = '|';
 
 pub fn class(h: HWND) -> String {
     let mut b = [0u16; 128];
@@ -108,6 +126,79 @@ pub fn store_target(id: &str) -> String {
     format!("shell:AppsFolder\\{id}")
 }
 
+/// Baska programlarin arayuzunu de gosterebilen tarayicilar.
+fn browser(exe: &str) -> bool {
+    matches!(exe, "msedge.exe" | "chrome.exe" | "brave.exe" | "vivaldi.exe" | "opera.exe" | "chromium.exe")
+}
+
+/// Tarayici sekmesiz, tek sayfalik bir uygulama penceresi olarak mi acilmis?
+fn app_mode(command: &str) -> bool {
+    command.contains(" --app=") || command.contains(" \"--app=")
+}
+
+/// Pencere kimligi: uygulama penceresinde "MSEdge.127.0.0.1_/.Default", siradan pencerede
+/// "MSEdge.Default". Ayni surec ikisini de acabilir.
+fn app_page(id: &str) -> bool {
+    id.contains("_/")
+}
+
+/// Baskasinin programini calistiranlar: kendi simgeleri o programi anlatmaz.
+fn runner(exe: &str) -> bool {
+    ["java", "python", "pyw", "autohotkey", "electron"].iter().any(|r| exe.starts_with(r))
+}
+
+/// Yalnizca kapi acanlar: tarayiciyi bunlar baslattiysa uygulamanin kim oldugu anlasilmaz.
+fn doorman(exe: &str) -> bool {
+    exe.ends_with("_proxy.exe")
+        || runner(exe)
+        || matches!(
+            exe,
+            "bugu.exe" | "explorer.exe" | "cmd.exe" | "powershell.exe" | "pwsh.exe" | "conhost.exe" | "openconsole.exe"
+                | "windowsterminal.exe" | "wscript.exe" | "cscript.exe" | "mshta.exe" | "rundll32.exe" | "node.exe" | "bash.exe"
+                | "svchost.exe" | "sihost.exe" | "taskhostw.exe" | "runtimebroker.exe" | "searchhost.exe"
+                | "startmenuexperiencehost.exe" | "userinit.exe" | "services.exe"
+        )
+}
+
+/// Tarayiciyi kendi penceresi olarak acan programin yolu.
+fn opener(p: &Process, exe: &str) -> Option<String> {
+    let (mut born, mut id) = (p.born()?, p.parent()?);
+    for _ in 0..4 {
+        let q = Process::open(id, PROCESS_QUERY_LIMITED_INFORMATION)?;
+        let b = q.born()?;
+        // Ebeveyn cocugundan genc olamaz: asil program kapanmis, numarasi baskasina verilmis.
+        if b > born {
+            return None;
+        }
+        let path = q.path()?;
+        let name = file_name(&path);
+        if name != exe {
+            return (!doorman(&name) && !browser(&name)).then_some(path);
+        }
+        (born, id) = (b, q.parent()?);
+    }
+    None
+}
+
+/// Pencerenin gorev cubugu icin verdigi simge; takilmis pencere beklenmez.
+fn window_icon(h: HWND) -> isize {
+    [ICON_BIG, ICON_SMALL2]
+        .into_iter()
+        .find_map(|k| {
+            let mut r = 0usize;
+            let ok = unsafe { SendMessageTimeoutW(h, WM_GETICON, WPARAM(k as usize), LPARAM(0), SMTO_ABORTIFHUNG, 60, Some(&mut r)) };
+            (ok.0 != 0 && r != 0).then_some(r as isize)
+        })
+        .unwrap_or(0)
+}
+
+/// Tarayicidan kurulan web uygulamasinin kimligi mi?
+fn web_app(exe: &str, id: &str) -> bool {
+    // Firefox kimlik olarak yalin bir GUID verir.
+    let guid = || id.len() == 36 && id.bytes().enumerate().all(|(i, c)| if matches!(i, 8 | 13 | 18 | 23) { c == b'-' } else { c.is_ascii_hexdigit() });
+    id.to_lowercase().contains("_crx_") || exe == "firefox.exe" && guid()
+}
+
 fn identify(h: HWND, pid: u32) -> Option<Info> {
     let process = Process::open(pid, PROCESS_QUERY_LIMITED_INFORMATION);
     let path = process.as_ref().and_then(|p| p.path()).unwrap_or_default();
@@ -118,13 +209,13 @@ fn identify(h: HWND, pid: u32) -> Option<Info> {
         let id = id?;
         let target = store_target(&id);
         let name = display_name(&target).unwrap_or_else(|| id.clone());
-        return Some(Info { pid, key: id.to_lowercase(), name, target });
+        return Some(Info::new(pid, id.to_lowercase(), name, target));
     }
     // Tarayicidan kurulan web uygulamalari kendi simgesiyle dursun.
-    if let Some(id) = id.filter(|i| i.to_lowercase().contains("_crx_")) {
-        let target = store_target(&id);
+    if let Some(id) = id.as_ref().filter(|i| web_app(&exe, i)) {
+        let target = store_target(id);
         if let Some(name) = display_name(&target) {
-            return Some(Info { pid, key: id.to_lowercase(), name, target });
+            return Some(Info::new(pid, id.to_lowercase(), name, target));
         }
     }
     if exe.is_empty() {
@@ -136,22 +227,74 @@ fn identify(h: HWND, pid: u32) -> Option<Info> {
     if let Some(id) = process.as_ref().filter(|_| packaged).and_then(package_id) {
         let target = store_target(&id);
         let name = display_name(&target).unwrap_or_else(|| pretty_name(&path));
-        return Some(Info { pid, key: exe, name, target });
+        return Some(Info::new(pid, exe, name, target));
     }
-    Some(Info { pid, name: pretty_name(&path), key: exe, target: path })
+    let page = browser(&exe) && id.as_deref().is_some_and(app_page);
+    if page {
+        // Arayuzunu Edge ya da Chrome ile gosteren program: pencere onundur. Tarayici zaten
+        // aciksa sayfa onun surecine gecer; o sureci baslatan programin bununla ilgisi yoktur.
+        let own = process.as_ref().filter(|p| p.command().is_some_and(|c| app_mode(&c)));
+        if let Some(path) = own.and_then(|p| opener(p, &exe)) {
+            return Some(Info::new(pid, file_name(&path), pretty_name(&path), path));
+        }
+    }
+    if page || runner(&exe) {
+        let icon = window_icon(h);
+        if icon != 0 {
+            let key = format!("{exe}{LIVE}{}", id.unwrap_or_else(|| pid.to_string())).to_lowercase();
+            return Some(Info { icon, live: true, ..Info::new(pid, key, title(h.0 as isize), String::new()) });
+        }
+        // Simge pencere acildiktan sonra gelebilir.
+        return Some(Info { live: true, ..Info::new(pid, exe, pretty_name(&path), path) });
+    }
+    // Exe'nin simgesi yoksa bos bir kagit cikardi.
+    let bare = !image::has_icon(&path);
+    let icon = if bare { window_icon(h) } else { 0 };
+    Some(Info { icon, live: bare && icon == 0, ..Info::new(pid, exe, pretty_name(&path), path) })
 }
 
 impl Tracker {
     fn info(&mut self, h: HWND) -> Option<Info> {
         let (k, p) = (h.0 as isize, pid(h));
         if let Some(i) = self.known.get(&k) {
-            if i.pid == p {
+            if i.pid == p && !i.live {
                 return Some(i.clone());
             }
         }
         let i = identify(h, p)?;
         self.known.insert(k, i.clone());
         Some(i)
+    }
+
+    /// Bu pencerenin basligi ya da simgesi degisince dock da degisir mi?
+    pub fn live(&self, h: isize) -> bool {
+        self.known.get(&h).is_some_and(|i| i.live)
+    }
+
+    /// Simgesi pencereden mi geliyor? Oyleyse exe'ninki istenmez.
+    pub fn shot(&self, key: &str) -> bool {
+        self.shots.contains_key(key)
+    }
+
+    /// Simgeler baska boyda yeniden istensin.
+    pub fn forget_icons(&mut self) {
+        self.icons.clear();
+        self.shots.clear();
+    }
+
+    /// Pencere simgelerinden hangileri istenecek? Bir uygulamanin iki penceresi ayri simge
+    /// tasisa da alinan simge gecerli kaldikca yenisi istenmez.
+    fn ask(&mut self, seen: &[(String, isize)]) {
+        for (k, i) in seen {
+            if !self.shots.get(k).is_some_and(|old| seen.iter().any(|(a, b)| a == k && b == old)) {
+                self.shots.insert(k.clone(), *i);
+                self.fresh.push((k.clone(), *i));
+            }
+        }
+        // Kapanan pencereye bagli simgeler birikmesin.
+        let keep = |k: &String| !k.contains(LIVE) || seen.iter().any(|(a, _)| a == k);
+        self.shots.retain(|k, _| keep(k));
+        self.icons.retain(|k, _| keep(k));
     }
 
     pub fn flash(&mut self, h: isize) {
@@ -182,8 +325,12 @@ impl Tracker {
             })
             .collect();
         let mut running: Vec<App> = Vec::new();
+        let mut seen = Vec::new();
         for h in wins {
             let Some(i) = self.info(h) else { continue };
+            if i.icon != 0 {
+                seen.push((i.key.clone(), i.icon));
+            }
             let id = h.0 as isize;
             let app = match apps.iter_mut().chain(running.iter_mut()).find(|a| a.key == i.key) {
                 Some(a) => a,
@@ -205,6 +352,7 @@ impl Tracker {
             app.active |= id == front;
             app.attention |= self.flashing.contains(&id);
         }
+        self.ask(&seen);
         // Pencereler one arkaya gectikce simgeler yer degistirmesin: ilk gorulme sirasi korunur.
         self.order.retain(|k| running.iter().any(|a| &a.key == k));
         for a in &running {
@@ -254,7 +402,7 @@ fn link_key(path: &str, args: &str, app_id: &str) -> String {
             return file_name(exe);
         }
     }
-    if app_id.contains("_crx_") || args.contains("--app-id") && !app_id.is_empty() {
+    if app_id.contains("_crx_") || args.contains("-taskbar-tab") && !app_id.is_empty() || args.contains("--app-id") && !app_id.is_empty() {
         return app_id.to_lowercase();
     }
     if app_id.eq_ignore_ascii_case("Microsoft.Windows.Explorer") {
@@ -504,6 +652,47 @@ mod tests {
         assert!(!tall(r(200, 0, 900, 500), ana));
         assert!(!tall(r(0, 0, 400, 1010), ana));
         assert!(!tall(r(1950, 200, 3840, 1139), sag));
+    }
+
+    #[test]
+    fn baskasinin_penceresi_taninir() {
+        assert!(app_mode(r#""C:\P\msedge.exe" --app=http://127.0.0.1:8765/ --no-first-run"#));
+        assert!(app_mode(r#"chrome.exe "--app=http://localhost/a b""#));
+        assert!(!app_mode(r#""C:\P\msedge.exe" --no-startup-window --app-id=abc"#));
+        // Gercek Edge'den okunan kimlikler
+        assert!(app_page("MSEdge._/C:/sayfa.html.profil.Default") && app_page("MSEdge.127.0.0.1_/.Default"));
+        assert!(!app_page("MSEdge.profil.Default") && !app_page("MSEdge") && !app_page("Brave"));
+        assert!(runner("javaw.exe") && runner("pythonw3.13.exe") && !runner("discord.exe"));
+        // Kisayoldan ya da komut satirindan acilan sayfanin sahibi acan program degildir.
+        assert!(doorman("explorer.exe") && doorman("bugu.exe") && doorman("python.exe") && doorman("chrome_proxy.exe"));
+        assert!(!doorman("panelim.exe"));
+        let guid = "01234567-89ab-4cde-8f01-23456789abcd";
+        assert!(web_app("firefox.exe", guid) && !web_app("baska.exe", guid) && !web_app("firefox.exe", "308046B0AF4A39CB"));
+        assert!(web_app("chrome.exe", "Chrome._crx_abc"));
+        assert_eq!(link_key(r"C:\P\firefox.exe", &format!("\"-taskbar-tab\" \"{guid}\""), guid), guid);
+    }
+
+    #[test]
+    fn surec_bilgisi_okunur() {
+        let me = Process::open(std::process::id(), PROCESS_QUERY_LIMITED_INFORMATION).unwrap();
+        assert!(me.command().unwrap().to_lowercase().contains("bugu"));
+        let up = Process::open(me.parent().unwrap(), PROCESS_QUERY_LIMITED_INFORMATION).unwrap();
+        assert!(up.born().unwrap() <= me.born().unwrap());
+    }
+
+    #[test]
+    fn pencere_simgesi_bir_kez_istenir() {
+        let mut t = Tracker::default();
+        let s = |k: &str, i| (k.to_string(), i);
+        t.ask(&[s("a.exe|1", 5), s("a.exe|1", 6)]);
+        assert_eq!(std::mem::take(&mut t.fresh), [s("a.exe|1", 5)]);
+        // Pencereler yer degistirdi: ayni simge hala gecerli.
+        t.ask(&[s("a.exe|1", 6), s("a.exe|1", 5)]);
+        assert!(t.fresh.is_empty() && t.shot("a.exe|1"));
+        t.ask(&[s("a.exe|1", 7)]);
+        assert_eq!(std::mem::take(&mut t.fresh), [s("a.exe|1", 7)]);
+        t.ask(&[]);
+        assert!(!t.shot("a.exe|1"), "pencere kapandi");
     }
 
     #[test]

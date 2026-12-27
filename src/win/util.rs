@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 use windows::core::{HSTRING, PCWSTR, PWSTR};
+use windows::Wdk::System::Threading::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Storage::FileSystem::*;
 use windows::Win32::System::Com::CoTaskMemFree;
@@ -66,6 +67,38 @@ impl Process {
             QueryFullProcessImageNameW(self.0, PROCESS_NAME_FORMAT(0), PWSTR(buf.as_mut_ptr()), &mut n).ok()?;
         }
         Some(String::from_utf16_lossy(&buf[..n as usize]))
+    }
+    /// Bu programi baslatan programin numarasi. O program kapanmissa numara baskasina gecmis
+    /// olabilir; `born` ile karsilastirilir.
+    pub fn parent(&self) -> Option<u32> {
+        // PROCESS_BASIC_INFORMATION: alti isaretci boyunda alan, sonuncusu ebeveyn.
+        let mut b = [0usize; 6];
+        let r = unsafe { NtQueryInformationProcess(self.0, ProcessBasicInformation, b.as_mut_ptr() as *mut _, 48, std::ptr::null_mut()) };
+        (r.is_ok() && b[5] != 0).then_some(b[5] as u32)
+    }
+    /// Baslama ani.
+    pub fn born(&self) -> Option<u64> {
+        let mut t = [FILETIME::default(); 4];
+        let [a, b, c, d] = &mut t;
+        unsafe { GetProcessTimes(self.0, a, b, c, d).ok()? };
+        Some((t[0].dwHighDateTime as u64) << 32 | t[0].dwLowDateTime as u64)
+    }
+    pub fn command(&self) -> Option<String> {
+        unsafe {
+            let mut n = 0u32;
+            let _ = NtQueryInformationProcess(self.0, ProcessCommandLineInformation, std::ptr::null_mut(), 0, &mut n);
+            if n == 0 || n > 1 << 17 {
+                return None;
+            }
+            let mut buf = vec![0u64; n as usize / 8 + 1];
+            let p = buf.as_mut_ptr();
+            NtQueryInformationProcess(self.0, ProcessCommandLineInformation, p as *mut _, n, &mut n).ok().ok()?;
+            let s = &*(p as *const UNICODE_STRING);
+            if s.Buffer.is_null() {
+                return None;
+            }
+            Some(String::from_utf16_lossy(std::slice::from_raw_parts(s.Buffer.0, s.Length as usize / 2)))
+        }
     }
 }
 

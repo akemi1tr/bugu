@@ -206,7 +206,28 @@ pub fn thumb(path: &str, size: u32) -> Option<Pixmap> {
 }
 
 fn from_shell(target: &str, size: u32) -> Option<Pixmap> {
-    shell_image(target, size, &[SIIGBF_ICONONLY, SIIGBF_RESIZETOFIT])
+    let get = |n| shell_image(target, n, &[SIIGBF_ICONONLY, SIIGBF_RESIZETOFIT]);
+    let p = get(size)?;
+    if !framed(&p) {
+        return Some(p);
+    }
+    // Simgenin buyugu yok: kabuk onu ince bir cerceveye oturtmus. Kendi boyunu al, cizerken buyur.
+    [48, 32, 24, 16].into_iter().filter(|n| *n < size).find_map(|n| get(n).filter(|p| !framed(p))).or(Some(p))
+}
+
+/// Kabuk, istenenden kucuk simgeyi yari saydam ince bir cercevenin ortasina koyar.
+fn framed(p: &Pixmap) -> bool {
+    let (w, h) = (p.width() as usize, p.height() as usize);
+    if w < 24 || h < 24 {
+        return false;
+    }
+    let at = |x: usize, y: usize| &p.data()[(y * w + x) * 4..][..4];
+    let edge = at(w / 2, 0);
+    let line = |x, y| at(x, y) == edge;
+    let clear = |x, y| at(x, y)[3] == 0;
+    (1..=120).contains(&edge[3])
+        && (4..w - 4).all(|x| line(x, 0) && line(x, h - 1) && clear(x, 3) && clear(x, h - 4))
+        && (4..h - 4).all(|y| line(0, y) && line(w - 1, y) && clear(3, y) && clear(w - 4, y))
 }
 
 fn shell_image(target: &str, size: u32, how: &[SIIGBF]) -> Option<Pixmap> {
@@ -237,17 +258,41 @@ fn from_file(path: &str, index: i32, size: u32) -> Option<Pixmap> {
         if n == 0 || n == u32::MAX || icon[0].is_invalid() {
             return None;
         }
+        let r = from_handle(icon[0]);
+        let _ = DestroyIcon(icon[0]);
+        r
+    }
+}
+
+fn from_handle(icon: HICON) -> Option<Pixmap> {
+    unsafe {
         let mut info = ICONINFO::default();
-        let r = GetIconInfo(icon[0], &mut info).ok().and_then(|_| bits(info.hbmColor));
+        GetIconInfo(icon, &mut info).ok()?;
+        let r = bits(info.hbmColor);
         let _ = DeleteObject(info.hbmColor.into());
         let _ = DeleteObject(info.hbmMask.into());
-        let _ = DestroyIcon(icon[0]);
         let (mut px, w, h) = r?;
         if !premultiply(&mut px) {
             return None;
         }
         pixmap(px, w, h)
     }
+}
+
+/// Acik bir pencerenin tasidigi simge (`HICON`); pencerenin sahibi onu silmis olabilir.
+pub fn window_icon(icon: isize) -> Option<Pixmap> {
+    from_handle(HICON(icon as *mut _))
+}
+
+/// Exe'nin icinde simge var mi?
+pub fn has_icon(path: &str) -> bool {
+    let mut name = [0u16; 260];
+    let wide: Vec<u16> = path.encode_utf16().collect();
+    if wide.len() >= 259 {
+        return true;
+    }
+    name[..wide.len()].copy_from_slice(&wide);
+    unsafe { PrivateExtractIconsW(&name, 0, 0, 0, None, None, 0) != 0 }
 }
 
 pub fn expand(s: &str) -> String {
@@ -320,5 +365,28 @@ pub fn display_name(target: &str) -> Option<String> {
     unsafe {
         let i: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(target), None).ok()?;
         i.GetDisplayName(SIGDN_NORMALDISPLAY).ok().map(take).filter(|s| !s.is_empty())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cerceveli_simge_taninir() {
+        let make = |f: &dyn Fn(u32, u32) -> [u8; 4]| {
+            let mut p = Pixmap::new(64, 64).unwrap();
+            for (n, c) in p.data_mut().chunks_exact_mut(4).enumerate() {
+                c.copy_from_slice(&f(n as u32 % 64, n as u32 / 64));
+            }
+            p
+        };
+        let small = |x: u32, y: u32| (16..48).contains(&x) && (16..48).contains(&y);
+        let ring = |x: u32, y: u32| x == 0 || y == 0 || x == 63 || y == 63;
+        assert!(framed(&make(&|x, y| if ring(x, y) { [32, 32, 32, 51] } else if small(x, y) { [9, 9, 9, 255] } else { [0; 4] })));
+        // Kendi zemini olan, bos kenarli ve kenari dolu simgeler oldugu gibi kalir.
+        assert!(!framed(&make(&|_, _| [40, 40, 40, 255])));
+        assert!(!framed(&make(&|x, y| if small(x, y) { [9, 9, 9, 255] } else { [0; 4] })));
+        assert!(!framed(&make(&|x, y| if ring(x, y) { [3, 2, 1, 4] } else { [40, 40, 40, 255] })));
     }
 }

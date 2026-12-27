@@ -18,6 +18,8 @@ use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 pub enum Job {
     /// Dock simgesi: (anahtar, hedef, boyut)
     Icon(String, String, u32),
+    /// Pencerenin kendi simgesi: (anahtar, HICON)
+    WindowIcon(String, isize),
     /// Arama sonucu simgesi
     EntryIcon(String, u32),
     Wallpaper(RECT),
@@ -53,6 +55,7 @@ pub fn start(ui: Target, msg: u32) -> (Sender<Job>, Receiver<Done>) {
         while let Ok(j) = jobs.recv() {
             let r = match j {
                 Job::Icon(k, t, s) => image::icon(&t, s).map(|p| Done::Icon(k, Arc::new(p))),
+                Job::WindowIcon(k, i) => image::window_icon(i).map(|p| Done::Icon(k, Arc::new(p))),
                 Job::EntryIcon(t, s) => image::icon(&t, s).map(|p| Done::EntryIcon(t, Arc::new(p))),
                 Job::Wallpaper(r) => Some(Done::Wallpaper(r, image::wallpaper(r))),
                 Job::Index => Some(Done::Index(index())),

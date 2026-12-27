@@ -618,7 +618,7 @@ impl App {
         self.scrs = new;
         self.scrs.load(&mut self.ctx);
         self.card_scr = 0;
-        self.tracker.icons.clear();
+        self.tracker.forget_icons();
         self.asked_icons.clear();
         self.scan();
         self.wallpaper();
@@ -675,7 +675,7 @@ impl App {
             self.sky_tick();
         }
         if icons {
-            self.tracker.icons.clear();
+            self.tracker.forget_icons();
             self.asked_icons.clear();
         }
         if (self.ctx.cfg.toasts, self.ctx.cfg.island) != (old.toasts, old.island) {
@@ -768,8 +768,11 @@ impl App {
         let pins: Vec<Pin> = self.ctx.cfg.pins.clone().unwrap_or_default();
         self.ctx.state.apps = self.tracker.scan(&pins);
         let px = self.icon_px();
+        for (k, i) in std::mem::take(&mut self.tracker.fresh) {
+            let _ = self.jobs.send(worker::Job::WindowIcon(k, i));
+        }
         for a in &self.ctx.state.apps {
-            if a.icon.is_none() && self.asked_icons.insert(a.key.clone()) {
+            if a.icon.is_none() && !self.tracker.shot(&a.key) && self.asked_icons.insert(a.key.clone()) {
                 let _ = self.jobs.send(worker::Job::Icon(a.key.clone(), a.target.clone(), px));
             }
         }
@@ -1981,6 +1984,7 @@ impl App {
                         self.tracker.flash(e.l);
                         self.later(T_SCAN, 60);
                     }
+                    HSHELL_REDRAW if self.tracker.live(e.l) => self.later(T_SCAN, 300),
                     _ => {}
                 }
             }
@@ -2116,7 +2120,7 @@ impl App {
                 }
             }
             Action::AppNew(k) => {
-                if let Some(a) = self.ctx.state.apps.iter().find(|a| a.key == k) {
+                if let Some(a) = self.ctx.state.apps.iter().find(|a| a.key == k && !a.target.is_empty()) {
                     launch(&a.target);
                     self.later(T_SCAN, 1500);
                 }
@@ -2408,17 +2412,23 @@ impl App {
     fn app_menu(&mut self, key: &str) {
         let Some(a) = self.ctx.state.apps.iter().find(|a| a.key == key).cloned() else { return };
         let mut m = Menu::new();
-        m.item(1, if a.windows.is_empty() { "Aç" } else { "Yeni pencere" }, false);
-        m.line();
+        // Baska bir programin icinde calisan pencere tek basina acilamaz.
+        let own = !a.target.is_empty();
+        if own {
+            m.item(1, if a.windows.is_empty() { "Aç" } else { "Yeni pencere" }, false);
+            m.line();
+        }
         if a.pinned {
             m.item(3, "Sola taşı", false);
             m.item(4, "Sağa taşı", false);
             m.item(2, "Dock'tan kaldır", false);
-        } else {
+        } else if own {
             m.item(2, "Dock'a sabitle", false);
         }
         if !a.windows.is_empty() {
-            m.line();
+            if own {
+                m.line();
+            }
             m.item(6, "Hep üstte tut", a.windows.iter().any(|h| apps::on_top(*h)));
             m.item(5, if a.windows.len() > 1 { "Bütün pencereleri kapat" } else { "Kapat" }, false);
         }
