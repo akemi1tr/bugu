@@ -26,6 +26,8 @@ pub enum Job {
     Thumb(String, u32),
     /// Bildirimin sahibi olan uygulamanin simgesi
     Note(super::toast::Note, u32),
+    /// Bluetooth kulaklik ve sarji
+    Gear,
 }
 
 pub enum Done {
@@ -37,9 +39,8 @@ pub enum Done {
     /// Raftaki dosya silinmis
     Gone(String),
     Note(super::toast::Note, Option<Arc<Pixmap>>),
+    Gear(Option<crate::state::Headset>),
 }
-
-
 
 pub fn start(ui: Target, msg: u32) -> (Sender<Job>, Receiver<Done>) {
     let (tx, jobs) = channel::<Job>();
@@ -54,6 +55,7 @@ pub fn start(ui: Target, msg: u32) -> (Sender<Job>, Receiver<Done>) {
                 Job::EntryIcon(t, s) => image::icon(&t, s).map(|p| Done::EntryIcon(t, Arc::new(p))),
                 Job::Wallpaper(r) => Some(Done::Wallpaper(image::wallpaper(r))),
                 Job::Index => Some(Done::Index(index())),
+                Job::Gear => Some(Done::Gear(super::gear::headset())),
                 Job::Thumb(p, _) if super::shelf::gone(&p) => Some(Done::Gone(p)),
                 Job::Thumb(p, s) => image::thumb(&p, s).map(|i| Done::Thumb(p, Arc::new(i))),
                 Job::Note(n, s) => {

@@ -63,7 +63,7 @@ pub trait Surface {
         false
     }
     /// Klavye odagi geldi ya da gitti.
-    fn focus(&mut self, _on: bool) -> Option<Action> {
+    fn focus(&mut self, _ctx: &Ctx, _on: bool) -> Option<Action> {
         None
     }
     fn key(&mut self, _ctx: &Ctx, _k: Key) -> Option<Action> {

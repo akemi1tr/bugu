@@ -3,9 +3,14 @@
 mod apps;
 mod desk;
 mod game;
+mod gear;
+mod grab;
 mod image;
 mod media;
 mod mixer;
+mod net;
+mod ocr;
+mod privacy;
 mod sampler;
 mod shelf;
 mod sky;
@@ -15,18 +20,20 @@ mod thumb;
 mod toast;
 mod util;
 mod window;
+mod words;
 mod worker;
 
 use crate::config::{Config, Pin};
 use crate::gfx::{Backdrop, Rgba};
 use crate::icons::Icon;
+use crate::{lyrics, remind};
 use crate::state::*;
 use crate::anim::Spring;
 use crate::text::Text;
 use crate::theme::Look;
 use crate::timer::{Kind, Timer};
 use crate::ui::{self, Button, Key};
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant, SystemTime};
@@ -49,7 +56,8 @@ use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 const M_MEDIA: u32 = WM_APP + 1;
-const M_VOLUME: u32 = WM_APP + 2; // +3: ses aygiti degisti
+const M_VOLUME: u32 = WM_APP + 2;
+const M_DEVICE: u32 = WM_APP + 3;
 const M_NET: u32 = WM_APP + 4;
 const M_WORKER: u32 = WM_APP + 5;
 const M_SAMPLE: u32 = WM_APP + 6;
@@ -64,6 +72,12 @@ const M_DRAG: u32 = WM_APP + 13;
 const M_DROP: u32 = WM_APP + 14;
 const M_TOAST: u32 = WM_APP + 15;
 const M_MIX: u32 = WM_APP + 16;
+const M_MIC: u32 = WM_APP + 17;
+const M_MIC_DEVICE: u32 = WM_APP + 18;
+const M_GEAR: u32 = WM_APP + 19;
+const M_PRIVACY: u32 = WM_APP + 20;
+const M_WORDS: u32 = WM_APP + 21;
+const M_READ: u32 = WM_APP + 22;
 
 const T_CLOCK: usize = 1;
 const T_MEDIA: usize = 2;
@@ -74,10 +88,28 @@ const T_CARD: usize = 6;
 const T_RELOAD: usize = 7;
 const T_ALARM: usize = 8;
 const T_TOAST: usize = 9;
+const T_LINE: usize = 10;
+const T_SONG: usize = 11;
+const T_GEAR: usize = 12;
 
 /// Bir haber adada bu kadar ms durur; arkasinda bekleyen varsa daha kisa.
 const TOAST_MS: u32 = 6500;
 const TOAST_SHORT: u32 = 3500;
+/// Hatirlatma en az bu kadar durur; bilgisayar basinda kimse yoksa donene kadar bekler.
+const TOAST_STAY: u32 = 15_000;
+
+/// Sarki degisince hemen sorma: hizli hizli geciliyor olabilir.
+const SONG_WAIT: u32 = 700;
+/// Bellekte tutulan sarki sozu sayisi
+const SONGS: usize = 30;
+
+/// Kulaklik baglaninca sarji hemen belli olmaz; bagliyken arada bir yeniden okunur.
+const GEAR_WAIT: u32 = 3500;
+const GEAR_RETRY: u32 = 8000;
+const GEAR_EVERY: u32 = 5 * 60_000;
+const GEAR_LOW: u8 = 20;
+/// Ayni uygulama icin mikrofon haberi en sik
+const PRIVACY_EVERY: Duration = Duration::from_secs(5 * 60);
 
 const SKY_EVERY: Duration = Duration::from_secs(30 * 60);
 const SKY_RETRY: Duration = Duration::from_secs(3 * 60);
@@ -150,6 +182,23 @@ struct App {
     mixer: Option<mixer::Mixer>,
     /// Uygulama sesi en son ne zaman bizden degisti
     mix_at: Option<Instant>,
+    /// Hatirlatmalarin en son bakildigi dakika
+    last_min: i64,
+    /// Alt ile tasima ve mikrofon takibi; kapaliyken is parcaciklari da yoktur.
+    grab: Option<grab::Grab>,
+    privacy: Option<privacy::Watch>,
+    /// Ilk tarama haber vermez; sonra her uygulama icin son haber zamani.
+    privacy_seen: Option<HashMap<String, Instant>>,
+    /// Kulaklik: ilk bakis sessiz, kac deneme kaldi, az sarj soylendi mi
+    gear_quiet: bool,
+    gear_tries: u8,
+    gear_low: bool,
+    words: (Sender<(String, Words)>, Receiver<(String, Words)>),
+    /// Calan sarkinin anahtari, sorulmakta olan var mi, daha once bulunanlar
+    song: String,
+    song_busy: bool,
+    songs: VecDeque<(String, Words)>,
+    read: (Sender<ocr::Out>, Receiver<ocr::Out>),
     shell_msg: u32,
     explorer_msg: u32,
     quit: bool,
@@ -184,6 +233,7 @@ pub fn main() {
         game::restore();
     }));
     let ok = std::panic::catch_unwind(run);
+    apps::drop_tops();
     taskbar::restore();
     game::restore();
     if !matches!(ok, Ok(Ok(()))) {
@@ -268,10 +318,12 @@ fn run() -> windows::core::Result<()> {
     let fonts = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into()) + "\\Fonts\\";
     let fonts: Vec<String> = FONTS.iter().map(|f| format!("{fonts}{f}")).collect();
     let fonts: Vec<&str> = fonts.iter().map(String::as_str).collect();
-    let audio = status::Audio::new(ui_, M_VOLUME);
+    let msgs = status::Msgs { volume: M_VOLUME, device: M_DEVICE, mic: M_MIC, mic_device: M_MIC_DEVICE, gear: M_GEAR };
+    let audio = status::Audio::new(ui_, msgs);
     let state = State {
         battery: status::battery(),
         volume: audio.as_ref().and_then(|a| a.get()),
+        mic_off: audio.as_ref().is_some_and(|a| a.mic_off()),
         net: status::net(),
         dark: status::dark(),
         notes: std::fs::read(notes_file()).map(|b| Notes::parse(&String::from_utf8_lossy(&b))).unwrap_or_default(),
@@ -326,6 +378,18 @@ fn run() -> windows::core::Result<()> {
         game_auto: false,
         mixer: None,
         mix_at: None,
+        last_min: 0,
+        grab: None,
+        privacy: None,
+        privacy_seen: None,
+        gear_quiet: true,
+        gear_tries: 1,
+        gear_low: false,
+        words: std::sync::mpsc::channel(),
+        song: String::new(),
+        song_busy: false,
+        songs: VecDeque::new(),
+        read: std::sync::mpsc::channel(),
         shell_msg: unsafe { RegisterWindowMessageW(w!("SHELLHOOK")) },
         explorer_msg: unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
         quit: false,
@@ -338,6 +402,7 @@ fn run() -> windows::core::Result<()> {
     }
     status::watch_net(ui_, M_NET);
     app.hotkeys();
+    app.last_min = app.reminded();
     app.tick_clock();
     app.scan();
     app.wallpaper();
@@ -350,12 +415,15 @@ fn run() -> windows::core::Result<()> {
     app.load_shelf();
     app.build();
     app.watch_toasts();
+    app.helpers();
+    app.later(T_GEAR, 1500);
     let r = app.pump();
     unsafe {
         let _ = UnhookWinEvent(hook);
         let _ = UnhookWinEvent(front);
         let _ = DeregisterShellHookWindow(core);
     }
+    (app.grab, app.privacy) = (None, None);
     app.bars.clear();
     app.wins.clear();
     r
@@ -583,6 +651,20 @@ impl App {
         if (self.ctx.cfg.toasts, self.ctx.cfg.island) != (old.toasts, old.island) {
             self.watch_toasts();
         }
+        let c = &self.ctx.cfg;
+        if (c.privacy, c.alt_move, &c.alt_skip) != (old.privacy, old.alt_move, &old.alt_skip) {
+            // Listesi degismis olabilir: ikisi de yeni ayarla yeniden kurulur.
+            self.grab = None;
+            self.helpers();
+        }
+        if self.ctx.cfg.lyrics != old.lyrics {
+            // Ada boyu degisir; pencere yerinde kalir.
+            self.song.clear();
+            self.song_changed();
+        }
+        if (&self.ctx.cfg.top_key, &self.ctx.cfg.read_key) != (&old.top_key, &old.read_key) {
+            self.hotkeys();
+        }
         self.scan();
         if self.ctx.cfg.layout() != old.layout() {
             self.hotkeys();
@@ -604,8 +686,9 @@ impl App {
     }
 
     fn hotkeys(&self) {
+        let c = &self.ctx.cfg;
         unsafe {
-            for (id, key) in [(1, &self.ctx.cfg.search_key), (2, &self.ctx.cfg.system_key)] {
+            for (id, key) in [(1, &c.search_key), (2, &c.system_key), (3, &c.top_key), (4, &c.read_key)] {
                 let _ = UnregisterHotKey(Some(self.core), id);
                 if let Some((m, vk)) = parse_key(key) {
                     let _ = RegisterHotKey(Some(self.core), id, m | MOD_NOREPEAT, vk);
@@ -633,6 +716,7 @@ impl App {
     // ---- veri ----
 
     fn changed(&mut self) {
+        self.ctx.now = Instant::now();
         for w in &mut self.wins {
             if w.surf.changed(&self.ctx) {
                 w.dirty = true;
@@ -837,6 +921,7 @@ impl App {
             self.ctx.state.clock = c;
             self.changed();
         }
+        self.remind();
         self.later(T_SCAN, 200);
         // Slayt gosterisi haber vermeden degisebiliyor; dakikada bir dosya tarihine bak.
         if self.wallpaper_stamp() != self.wallpaper_time {
@@ -898,7 +983,7 @@ impl App {
         };
         self.timer_changed(next);
         chime(!matches!(next, Some(n) if n.kind == Kind::Rest));
-        self.say(Toast { id: 0, app: app.into(), title, body, icon: None, glyph, act: None });
+        self.say(Toast { stay: true, ..Toast::new(app, title, body, glyph) });
     }
 
     // ---- haberler ----
@@ -924,6 +1009,19 @@ impl App {
         self.next_toast();
     }
 
+    /// Kullanicinin az once yaptigi isin cevabi: sira beklemez, duran haberin yerine gecer.
+    fn reply(&mut self, t: Toast) {
+        if self.ctx.state.toast.as_ref().is_some_and(|t| !t.stay && t.act.is_none()) {
+            self.stop_timer(T_TOAST);
+            self.ctx.state.toast = None;
+        }
+        let rest = std::mem::take(&mut self.toasts);
+        self.say(t);
+        self.toasts.extend(rest);
+        self.ctx.state.toasts_more = self.toasts.len();
+        self.changed();
+    }
+
     /// Ada bossa siradaki haberi gosterir.
     fn next_toast(&mut self) {
         if self.hidden || !self.ctx.cfg.island {
@@ -932,7 +1030,12 @@ impl App {
         if self.ctx.state.toast.is_none() {
             self.ctx.state.toast = self.toasts.pop_front();
             if self.ctx.state.toast.is_some() {
-                self.later(T_TOAST, if self.toasts.is_empty() { TOAST_MS } else { TOAST_SHORT });
+                let ms = match &self.ctx.state.toast {
+                    Some(t) if t.stay => TOAST_STAY,
+                    _ if self.toasts.is_empty() => TOAST_MS,
+                    _ => TOAST_SHORT,
+                };
+                self.later(T_TOAST, ms);
             }
         }
         self.ctx.state.toasts_more = self.toasts.len();
@@ -952,15 +1055,10 @@ impl App {
         }
         match std::mem::take(&mut self.missed) {
             0 => self.next_toast(),
-            n => self.say(Toast {
-                id: 0,
-                app: "Buğu".into(),
-                title: if n == 1 { "Bu arada 1 bildirim geldi".into() } else { format!("Bu arada {n} bildirim geldi") },
-                body: "Görmek için tıkla".into(),
-                icon: None,
-                glyph: Icon::Bell,
-                act: Some(Box::new(Action::Notifications)),
-            }),
+            n => {
+                let t = if n == 1 { "Bu arada 1 bildirim geldi".into() } else { format!("Bu arada {n} bildirim geldi") };
+                self.say(Toast::new("Buğu", t, "Görmek için tıkla", Icon::Bell).on_click(Action::Notifications));
+            }
         }
     }
 
@@ -981,9 +1079,267 @@ impl App {
                         ("Windows bildirimlere izin vermedi", "İzin ayarını açmak için tıkla")
                     };
                     let page = if ok { "ms-settings:notifications" } else { "ms-settings:privacy-notifications" };
-                    let act = Some(Box::new(Action::Open(page.into())));
-                    self.say(Toast { id: 0, app: "Buğu".into(), title: title.into(), body: body.into(), icon: None, glyph: Icon::Bell, act });
+                    self.say(Toast::new("Buğu", title, body, Icon::Bell).on_click(Action::Open(page.into())));
                 }
+            }
+        }
+    }
+
+    // ---- hatirlatmalar ----
+
+    /// Program kapaliyken gecen hatirlatmalar da soylensin: not dosyasinin son yazildigi andan basla.
+    fn reminded(&self) -> i64 {
+        let now = remind::minutes(&status::clock().0);
+        let age = std::fs::metadata(notes_file()).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+        now - age.map_or(0, |a| (a.as_secs() / 60).min(24 * 60) as i64)
+    }
+
+    fn remind(&mut self) {
+        let c = &self.ctx.state.clock;
+        let now = remind::minutes(c);
+        let last = std::mem::replace(&mut self.last_min, now);
+        if now <= last {
+            return;
+        }
+        let year = c.year as i32;
+        let v: Vec<(String, remind::When)> = (self.ctx.state.notes.items.iter().filter(|i| !i.done))
+            .filter_map(|i| Some((i.text.clone(), remind::find(&i.text)?)))
+            .filter(|(_, w)| remind::due(*w, last, now, year))
+            .collect();
+        if v.is_empty() {
+            return;
+        }
+        // Dosyanin tarihi ilerlesin ki yeniden acilista ayni hatirlatma bir daha gelmesin.
+        self.save_notes();
+        chime(true);
+        for (text, w) in v {
+            let t = Toast::new(&format!("Hatırlatma · {}", remind::label(w)), remind::title(&text), "Bitti saymak için tıkla", Icon::Alarm);
+            self.say(Toast { stay: true, ..t.on_click(Action::FinishNote(text)) });
+        }
+    }
+
+    // ---- yardimcilar: Alt ile tasima, mikrofon ve kamera ----
+
+    /// Ayara ve oyuna gore is parcaciklarini acar ya da kapatir.
+    fn helpers(&mut self) {
+        let c = &self.ctx.cfg;
+        if !c.alt_move || self.hidden || self.ctx.state.game {
+            self.grab = None;
+        } else if self.grab.is_none() {
+            self.grab = grab::start(c.alt_skip.clone());
+        }
+        if !c.privacy {
+            self.privacy = None;
+            self.privacy_seen = None;
+            self.ctx.state.uses.clear();
+            self.changed();
+        } else if self.privacy.is_none() {
+            self.privacy = privacy::start(Target::new(self.core), M_PRIVACY);
+        }
+    }
+
+    fn privacy_changed(&mut self) {
+        let Some(p) = &self.privacy else { return };
+        let new = p.out.lock().unwrap().clone();
+        let old = std::mem::replace(&mut self.ctx.state.uses, new.clone());
+        self.changed();
+        let Some(seen) = &mut self.privacy_seen else {
+            self.privacy_seen = Some(HashMap::new());
+            return;
+        };
+        let mut say = Vec::new();
+        for u in &new {
+            let was = old.iter().find(|o| o.key == u.key);
+            let (mic, cam) = (u.mic && !was.is_some_and(|w| w.mic), u.cam && !was.is_some_and(|w| w.cam));
+            if !mic && !cam || seen.get(&u.key).is_some_and(|t| t.elapsed() < PRIVACY_EVERY) {
+                continue;
+            }
+            seen.insert(u.key.clone(), Instant::now());
+            say.push((u.name.clone(), mic, cam));
+        }
+        if self.quiet() {
+            return;
+        }
+        for (name, mic, cam) in say {
+            let what = match (mic, cam) {
+                (true, true) => "mikrofonunu ve kameranı",
+                (true, _) => "mikrofonunu",
+                _ => "kameranı",
+            };
+            let title = format!("{name} {what} açtı");
+            self.say(match (mic, self.ctx.state.mic_off) {
+                (true, false) => Toast::new("Mikrofon", title, "Susturmak için tıkla", Icon::Mic).on_click(Action::ToggleMic),
+                (true, true) => Toast::new("Mikrofon", title, "Mikrofonun kapalı, seni duymuyor", Icon::MicOff),
+                _ => Toast::new("Kamera", title, "Kullanırken adada yeşil simge durur", Icon::Camera),
+            });
+        }
+    }
+
+    /// Mikrofon takildi ya da cikti. Mikrofon kapaliyken yeni takilan da kapali kalir.
+    fn mic_device(&mut self) {
+        if let Some(a) = &mut self.audio {
+            a.rebind_mic();
+            if self.ctx.state.mic_off {
+                a.set_mic(true);
+            }
+        }
+        self.mic_changed();
+    }
+
+    fn mic_changed(&mut self) {
+        let off = self.audio.as_ref().is_some_and(|a| a.mic_off());
+        if off != self.ctx.state.mic_off {
+            self.ctx.state.mic_off = off;
+            self.changed();
+        }
+    }
+
+    // ---- kulaklik ----
+
+    fn gear_came(&mut self, new: Option<Headset>) {
+        let quiet = std::mem::take(&mut self.gear_quiet) || self.quiet();
+        let old = std::mem::replace(&mut self.ctx.state.headset, new.clone());
+        let Some(h) = new else {
+            self.gear_low = false;
+            // Yeni baglanan kulaklik sarjini biraz gec bildirir; bir kez daha bak.
+            if self.gear_tries > 0 {
+                self.gear_tries -= 1;
+                self.later(T_GEAR, GEAR_RETRY);
+            }
+            if old.is_some() {
+                self.changed();
+            }
+            return;
+        };
+        self.later(T_GEAR, GEAR_EVERY);
+        self.changed();
+        let joined = old.is_none_or(|o| o.name != h.name);
+        let low = h.percent <= GEAR_LOW && !std::mem::replace(&mut self.gear_low, h.percent <= GEAR_LOW);
+        if quiet || !joined && !low {
+            return;
+        }
+        let head = if joined { "Kulaklık bağlandı" } else { "Kulaklığın şarjı azaldı" };
+        self.say(Toast::new(head, h.name, format!("Şarjı %{}", h.percent), Icon::Headphones));
+    }
+
+    // ---- sarki sozleri ----
+
+    /// Calan sarki degistiyse sozunu bellekten koyar ya da birazdan sormak uzere sayac kurar.
+    fn song_changed(&mut self) {
+        let on = self.ctx.cfg.lyrics && !self.hidden;
+        let key = match &self.ctx.state.media {
+            Some(m) if on => format!("{}\n{}", m.title, m.artist),
+            _ => String::new(),
+        };
+        if key != self.song {
+            self.stop_timer(T_SONG);
+            self.song = key;
+            self.ctx.state.words = match self.songs.iter().find(|s| s.0 == self.song) {
+                _ if self.song.is_empty() => Words::None,
+                Some((_, w)) => w.clone(),
+                None => {
+                    self.later(T_SONG, SONG_WAIT);
+                    Words::Loading
+                }
+            };
+            self.changed();
+        }
+        self.line_timer();
+    }
+
+    fn song_ask(&mut self) {
+        self.stop_timer(T_SONG);
+        let Some(m) = self.ctx.state.media.as_ref().filter(|_| !self.song.is_empty() && !self.song_busy) else { return };
+        self.song_busy = true;
+        let s = lyrics::clean(&m.title, &m.artist, m.dur);
+        words::ask(Target::new(self.core), M_WORDS, self.words.0.clone(), self.song.clone(), s);
+    }
+
+    fn song_came(&mut self) {
+        while let Ok((key, w)) = self.words.1.try_recv() {
+            self.song_busy = false;
+            if !matches!(w, Words::Failed) {
+                self.songs.push_back((key.clone(), w.clone()));
+                if self.songs.len() > SONGS {
+                    self.songs.pop_front();
+                }
+            }
+            if key == self.song {
+                self.ctx.state.words = w;
+            } else if matches!(self.ctx.state.words, Words::Loading) {
+                // Beklerken sarki degisti: simdi sonuncuyu sor.
+                self.song_ask();
+            }
+        }
+        self.changed();
+        self.line_timer();
+    }
+
+    /// Bir sonraki satirin tam vaktinde uyanir; arada hicbir sey calismaz.
+    fn line_timer(&self) {
+        let s = &self.ctx.state;
+        let wait = match (&s.media, &s.words) {
+            (Some(m), Words::Lines(l)) if m.playing && !self.hidden => lyrics::next_in(l, m.elapsed(Instant::now())),
+            _ => None,
+        };
+        match wait {
+            Some(t) => self.later(T_LINE, (t * 1000.0).ceil().clamp(15.0, 3.6e6) as u32 + 4),
+            None => self.stop_timer(T_LINE),
+        }
+    }
+
+    // ---- hep ustte ve yazi okuma ----
+
+    fn toggle_top(&mut self, windows: &[isize]) {
+        let Some(on) = apps::toggle_top(windows, self.ctx.cfg.accent) else {
+            return self.reply(Toast::new("Hep üstte", "Bu pencere değiştirilemedi", "Yönetici olarak açılmış olabilir", Icon::Pin));
+        };
+        let name = windows.first().map(|h| apps::title(*h)).unwrap_or_default();
+        let head = if on { "Artık hep üstte" } else { "Artık hep üstte değil" };
+        self.reply(Toast::new("Hep üstte", head, name, Icon::Pin));
+    }
+
+    fn read_screen(&mut self) {
+        let open = self.wins.iter().any(|w| w.panel.is_some());
+        self.close_panel();
+        let k = self.ctx.scale;
+        let t = "Yazının üstünü çiz   ·   Esc vazgeçer";
+        let (h, pad) = (38.0, 18.0);
+        let l = self.text.line(t, 14.0 * k, crate::text::Weight::SemiBold);
+        let w = l.width / k + 2.0 * pad + 26.0;
+        let Some(mut m) = tiny_skia::Pixmap::new((w * k).ceil() as u32, (h * k).ceil() as u32) else { return };
+        let mut cache = crate::gfx::GlassCache::default();
+        let (pw, ph) = (m.width(), m.height());
+        if let Some(mut c) = crate::gfx::Canvas::new(m.data_mut(), pw, ph, k, (0.0, 0.0), &mut self.text, &mut cache) {
+            c.fill(crate::gfx::Rect::new(0.0, 0.0, w, h), h / 2.0, Rgba(18, 16, 26, 0.94));
+            c.icon(Icon::Scan, (pad + 7.0, h / 2.0), 17.0, self.ctx.cfg.accent);
+            c.draw(&l, pad + 26.0, h / 2.0, crate::gfx::WHITE);
+        }
+        let at = (self.screen.left + ((self.ctx.screen.0 - w) / 2.0 * k) as i32, self.screen.top + (64.0 * k) as i32);
+        // Acik panel kapanma hareketini bitirsin ki resme girmesin.
+        let wait = Duration::from_millis(if open { 380 } else { 0 });
+        ocr::start(Target::new(self.core), M_READ, self.read.0.clone(), m, at, self.ctx.cfg.accent, k, wait);
+    }
+
+    fn read_came(&mut self) {
+        while let Ok(o) = self.read.1.try_recv() {
+            let t = match o {
+                ocr::Out::Text(s) => {
+                    let ok = put_clipboard(self.core, &s);
+                    if self.hidden && ok {
+                        // Tam ekranda ada gorunmez; sesle haber ver.
+                        chime(true);
+                        continue;
+                    }
+                    let one = s.split_whitespace().collect::<Vec<_>>().join(" ");
+                    Toast::new("Ekrandaki yazı", if ok { "Kopyalandı" } else { "Kopyalanamadı, bir daha dene" }, one, Icon::Scan)
+                }
+                ocr::Out::Empty => Toast::new("Ekrandaki yazı", "Burada yazı bulamadım", "Biraz daha geniş seçmeyi dene", Icon::Scan),
+                ocr::Out::NoEngine => Toast::new("Ekrandaki yazı", "Windows'un yazı okuyucusu yok", "Dil ayarından eklemek için tıkla", Icon::Scan)
+                    .on_click(Action::Open("ms-settings:regionlanguage".into())),
+            };
+            if !self.hidden {
+                self.reply(t);
             }
         }
     }
@@ -1043,6 +1399,7 @@ impl App {
         if on { game::start() } else { game::restore() }
         game::awake(on);
         game::step_back(on && self.hidden);
+        self.helpers();
         self.changed();
         if !on {
             self.back();
@@ -1071,6 +1428,8 @@ impl App {
     }
 
     fn full_changed(&mut self, full: bool) {
+        self.helpers();
+        self.song_changed();
         if let Some(l) = &self.note_link {
             let _ = l.tx.send(toast::Cmd::Slow(full));
         }
@@ -1199,7 +1558,7 @@ impl App {
                 w.dirty = true;
             }
             WM_SETFOCUS | WM_KILLFOCUS => {
-                act = w.surf.focus(e.msg == WM_SETFOCUS);
+                act = w.surf.focus(&self.ctx, e.msg == WM_SETFOCUS);
                 w.dirty |= w.floating;
             }
             WM_CHAR => {
@@ -1275,6 +1634,8 @@ impl App {
                     // Fare uzerindeyken ya da ada acikken haber kaybolmaz.
                     if self.wins.iter().any(|w| w.surf.held()) {
                         self.later(T_TOAST, 1500);
+                    } else if self.ctx.state.toast.as_ref().is_some_and(|t| t.stay) && idle() > TOAST_STAY {
+                        self.later(T_TOAST, TOAST_STAY);
                     } else {
                         self.toast_done();
                     }
@@ -1287,11 +1648,27 @@ impl App {
                     self.stop_timer(T_REBUILD);
                     self.rebuild();
                 }
+                T_LINE => {
+                    self.changed();
+                    self.line_timer();
+                }
+                T_SONG => self.song_ask(),
+                T_GEAR => {
+                    self.stop_timer(T_GEAR);
+                    let _ = self.jobs.send(worker::Job::Gear);
+                }
                 _ => {}
             },
             WM_HOTKEY => match e.w {
                 1 => self.act(Action::Panel(Panel::Launcher)),
                 2 => self.act(Action::Panel(Panel::System)),
+                3 => {
+                    let h = unsafe { GetForegroundWindow() };
+                    if apps::topable(h) {
+                        self.toggle_top(&[h.0 as isize]);
+                    }
+                }
+                4 => self.act(Action::ReadScreen),
                 9 => self.quit = true,
                 _ => {}
             },
@@ -1320,6 +1697,7 @@ impl App {
                 self.ctx.state.media = self.media.now.lock().unwrap().clone();
                 self.changed();
                 self.media_timer();
+                self.song_changed();
             }
             M_VOLUME => {
                 let v = self.audio.as_ref().and_then(|a| a.get());
@@ -1328,12 +1706,24 @@ impl App {
                     self.changed();
                 }
             }
-            m if m == M_VOLUME + 1 => {
+            M_MIC => self.mic_changed(),
+            M_MIC_DEVICE => self.mic_device(),
+            M_GEAR => {
+                self.mic_device();
+                self.gear_tries = 1;
+                self.later(T_GEAR, GEAR_WAIT);
+            }
+            M_PRIVACY => self.privacy_changed(),
+            M_WORDS => self.song_came(),
+            M_READ => self.read_came(),
+            M_DEVICE => {
                 if let Some(a) = &mut self.audio {
                     a.rebind();
                     self.ctx.state.volume = a.get();
                     self.changed();
                 }
+                self.gear_tries = 1;
+                self.later(T_GEAR, GEAR_WAIT);
             }
             M_NET => {
                 let n = status::net();
@@ -1344,6 +1734,10 @@ impl App {
                 if n != Net::Off && self.ctx.state.sky == Sky::Failed {
                     self.sky_try = None;
                     self.sky_tick();
+                }
+                if n != Net::Off && matches!(self.ctx.state.words, Words::Failed) {
+                    self.song.clear();
+                    self.song_changed();
                 }
             }
             M_WORKER => {
@@ -1385,7 +1779,9 @@ impl App {
                             body: n.body,
                             icon,
                             glyph: Icon::Bell,
+                            stay: false,
                         }),
+                        worker::Done::Gear(h) => self.gear_came(h),
                         worker::Done::Index(v) => {
                             self.ctx.state.entries = v.into();
                             self.changed();
@@ -1723,15 +2119,31 @@ impl App {
             Action::ToggleGame => {
                 let on = !self.ctx.state.game;
                 self.set_game(on);
-                self.say(Toast {
-                    id: 0,
-                    app: "Oyun modu".into(),
-                    title: if on { "Açık, iyi oyunlar" } else { "Kapandı" }.into(),
-                    body: if on { "Tam güç, ekran kararmaz, bildirimler susar" } else { "Güç ayarın eski haline döndü" }.into(),
-                    icon: None,
-                    glyph: Icon::Gamepad,
-                    act: None,
-                });
+                let title = if on { "Açık, iyi oyunlar" } else { "Kapandı" };
+                let body = if on { "Tam güç, ekran kararmaz, bildirimler susar" } else { "Güç ayarın eski haline döndü" };
+                self.reply(Toast::new("Oyun modu", title, body, Icon::Gamepad));
+            }
+            Action::ToggleMic => {
+                let off = !self.ctx.state.mic_off;
+                if !self.audio.as_mut().is_some_and(|a| a.set_mic(off)) {
+                    self.reply(Toast::new("Mikrofon", "Mikrofon bulunamadı", "Takılı olduğundan emin ol", Icon::MicOff));
+                }
+                self.mic_changed();
+            }
+            Action::ToggleLyrics => self.change(|c| c.lyrics = !c.lyrics),
+            Action::ReadScreen => self.read_screen(),
+            Action::Copy(t) => {
+                self.close_panel();
+                if put_clipboard(self.core, &t) {
+                    self.reply(Toast::new("Hesap makinesi", format!("{t} kopyalandı"), "İstediğin yere yapıştır", Icon::Calculator));
+                }
+            }
+            Action::FinishNote(t) => {
+                if let Some(i) = self.ctx.state.notes.items.iter_mut().find(|i| !i.done && i.text == t) {
+                    i.done = true;
+                    self.save_notes();
+                    self.changed();
+                }
             }
             Action::SetAppVolume(..) | Action::ToggleAppMute(_) => {
                 let (k, x) = match a {
@@ -1835,6 +2247,7 @@ impl App {
         }
         if !a.windows.is_empty() {
             m.line();
+            m.item(6, "Hep üstte tut", a.windows.iter().any(|h| apps::on_top(*h)));
             m.item(5, if a.windows.len() > 1 { "Bütün pencereleri kapat" } else { "Kapat" }, false);
         }
         match m.show(self.core) {
@@ -1858,6 +2271,7 @@ impl App {
                 apps::close(&a.windows);
                 self.later(T_SCAN, 800);
             }
+            6 => self.toggle_top(&a.windows),
             _ => {}
         }
     }
@@ -1873,10 +2287,14 @@ impl App {
         m.item(8, "Yapılacaklar", self.ctx.state.notes.open);
         m.item(12, "Masaüstü simgelerini göster", self.ctx.state.desk_icons);
         m.item(13, "Uygulama sesleri", false);
+        m.item(17, "Ekrandaki yazıyı kopyala", false);
         m.line();
         m.item(14, "Oyun modu", self.ctx.state.game);
         m.item(15, "Oyun açılınca kendiliğinden açılsın", self.ctx.cfg.auto_game);
         m.item(16, "Windows bildirimleri adada", self.ctx.cfg.toasts);
+        m.item(18, "Şarkı sözleri (şarkının adı lrclib.net'e sorulur)", self.ctx.cfg.lyrics);
+        m.item(19, "Mikrofon ve kamera uyarısı", self.ctx.cfg.privacy);
+        m.item(20, "Alt ile pencere taşı", self.ctx.cfg.alt_move);
         m.line();
         m.item(4, "Ayar dosyasını aç", false);
         m.item(5, "Mac tarzı ada", self.ctx.cfg.mac_island);
@@ -1900,6 +2318,10 @@ impl App {
                 self.tell_access = !self.ctx.cfg.toasts;
                 self.change(|c| c.toasts = !c.toasts);
             }
+            17 => self.act(Action::ReadScreen),
+            18 => self.act(Action::ToggleLyrics),
+            19 => self.change(|c| c.privacy = !c.privacy),
+            20 => self.change(|c| c.alt_move = !c.alt_move),
             6 => self.change(|c| c.hide_taskbar = !c.hide_taskbar),
             7 => status::set_autostart(!auto),
             8 => self.act(Action::ToggleNotes),
@@ -1951,6 +2373,50 @@ fn clipboard() -> String {
         }
         let _ = CloseClipboard();
         out
+    }
+}
+
+fn put_clipboard(owner: HWND, s: &str) -> bool {
+    use windows::Win32::System::DataExchange::*;
+    use windows::Win32::System::Memory::*;
+    const UNICODE_TEXT: u32 = 13;
+    let v: Vec<u16> = s.replace('\n', "\r\n").encode_utf16().chain([0]).collect();
+    unsafe {
+        // Pano o an baska bir programda acik olabilir.
+        if !(0..5).any(|n| {
+            if n > 0 {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            OpenClipboard(Some(owner)).is_ok()
+        }) {
+            return false;
+        }
+        let ok = (|| {
+            EmptyClipboard().ok()?;
+            let g = GlobalAlloc(GMEM_MOVEABLE, v.len() * 2).ok()?;
+            let p = GlobalLock(g) as *mut u16;
+            if p.is_null() {
+                return None;
+            }
+            std::ptr::copy_nonoverlapping(v.as_ptr(), p, v.len());
+            let _ = GlobalUnlock(g);
+            // Bundan sonra bellek panonundur.
+            SetClipboardData(UNICODE_TEXT, Some(HANDLE(g.0))).ok()
+        })();
+        let _ = CloseClipboard();
+        ok.is_some()
+    }
+}
+
+/// Fareye ya da klavyeye en son dokunulali kac ms oldu?
+fn idle() -> u32 {
+    use windows::Win32::System::SystemInformation::GetTickCount;
+    let mut i = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+    unsafe {
+        if !GetLastInputInfo(&mut i).as_bool() {
+            return 0;
+        }
+        GetTickCount().wrapping_sub(i.dwTime)
     }
 }
 

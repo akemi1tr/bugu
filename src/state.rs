@@ -4,6 +4,7 @@ use crate::config::Config;
 use crate::date;
 use crate::gfx::{Backdrop, Glass};
 use crate::icons::Icon;
+use crate::lyrics::Line;
 use crate::theme::Look;
 use crate::timer::{Kind, Timer};
 use crate::weather::{City, Place, Weather};
@@ -39,6 +40,10 @@ impl Media {
     pub fn position(&self, now: Instant) -> f64 {
         let run = if self.playing { now.saturating_duration_since(self.at).as_secs_f64() } else { 0.0 };
         (self.pos + run).clamp(0.0, self.dur.max(0.0))
+    }
+    /// Sarki basindan beri gecen sure; suresi bilinmeyen yayinda da ilerler.
+    pub fn elapsed(&self, now: Instant) -> f64 {
+        self.pos + if self.playing { now.saturating_duration_since(self.at).as_secs_f64() } else { 0.0 }
     }
     pub fn fraction(&self, now: Instant) -> f32 {
         if self.dur > 0.5 { (self.position(now) / self.dur) as f32 } else { 0.0 }
@@ -274,6 +279,49 @@ pub struct Toast {
     pub glyph: Icon,
     /// Uzerine tiklaninca
     pub act: Option<Box<Action>>,
+    /// Bilgisayar basinda kimse yoksa gorulene kadar beklesin (hatirlatma gibi).
+    pub stay: bool,
+}
+
+impl Toast {
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn new(app: &str, title: impl Into<String>, body: impl Into<String>, glyph: Icon) -> Self {
+        Self { id: 0, app: app.into(), title: title.into(), body: body.into(), icon: None, glyph, act: None, stay: false }
+    }
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn on_click(mut self, a: Action) -> Self {
+        self.act = Some(Box::new(a));
+        self
+    }
+}
+
+/// Su an mikrofonu ya da kamerayi kullanan uygulama.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Use {
+    pub key: String,
+    pub name: String,
+    pub mic: bool,
+    pub cam: bool,
+}
+
+/// Bagli Bluetooth kulaklik.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Headset {
+    pub name: String,
+    pub percent: u8,
+}
+
+/// Calan sarkinin sozleri.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub enum Words {
+    #[default]
+    None,
+    Loading,
+    /// Serviste yok
+    Missing,
+    /// Servise ulasilamadi
+    Failed,
+    Lines(Arc<Vec<Line>>),
 }
 
 /// Ses panelindeki bir uygulama.
@@ -331,6 +379,27 @@ pub struct State {
     pub voices: Vec<Voice>,
     /// Ses listesi okundu mu?
     pub voices_ready: bool,
+    pub uses: Vec<Use>,
+    /// Butun mikrofonlar susturuldu
+    pub mic_off: bool,
+    pub headset: Option<Headset>,
+    pub words: Words,
+}
+
+impl State {
+    /// Sarkinin o anda soylenen satiri: (sira, satirlar). Ilk satirdan once None.
+    pub fn verse(&self, now: Instant) -> Option<(usize, &[Line])> {
+        match (&self.media, &self.words) {
+            (Some(m), Words::Lines(l)) => Some((crate::lyrics::at(l, m.elapsed(now))?, l)),
+            _ => None,
+        }
+    }
+    pub fn mic_used(&self) -> bool {
+        self.uses.iter().any(|u| u.mic)
+    }
+    pub fn cam_used(&self) -> bool {
+        self.uses.iter().any(|u| u.cam)
+    }
 }
 
 impl Default for State {
@@ -363,6 +432,10 @@ impl Default for State {
             game: false,
             voices: Vec::new(),
             voices_ready: false,
+            uses: Vec::new(),
+            mic_off: false,
+            headset: None,
+            words: Words::None,
         }
     }
 }
@@ -491,6 +564,15 @@ pub enum Action {
     Tray,
     VolumeStep(i32),
     VolumeMute,
+    /// Butun mikrofonlari sustur / ac
+    ToggleMic,
+    ToggleLyrics,
+    /// Ekrandan yer sectirip icindeki yaziyi kopyala
+    ReadScreen,
+    /// Panoya yaz
+    Copy(String),
+    /// Hatirlatmadaki isi bitmis say
+    FinishNote(String),
 }
 
 #[cfg(test)]

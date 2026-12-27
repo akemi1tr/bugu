@@ -297,6 +297,55 @@ pub fn front(h: isize) {
     }
 }
 
+// ---- hep ustte ----
+
+/// Bizim ustte tuttugumuz pencereler; program kapanirken eski hallerine doner.
+static TOPS: std::sync::Mutex<Vec<isize>> = std::sync::Mutex::new(Vec::new());
+
+pub fn on_top(h: isize) -> bool {
+    unsafe { GetWindowLongPtrW(HWND(h as *mut _), GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0 }
+}
+
+/// Kisayolla ustte tutulabilir mi? Masaustu, bizim pencerelerimiz ve tam ekran oyunlar haric.
+pub fn topable(h: HWND) -> bool {
+    pid(h) != std::process::id() && is_app_window(h)
+}
+
+fn set_top(h: isize, on: bool, edge: u32) -> bool {
+    let w = HWND(h as *mut _);
+    unsafe {
+        let z = if on { HWND_TOPMOST } else { HWND_NOTOPMOST };
+        if SetWindowPos(w, Some(z), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS).is_err() {
+            return false;
+        }
+        // Hangi pencerenin ustte oldugu kenar renginden belli olsun (Windows 11).
+        let _ = DwmSetWindowAttribute(w, DWMWA_BORDER_COLOR, &edge as *const _ as *const _, 4);
+    }
+    true
+}
+
+const NO_EDGE: u32 = 0xFFFF_FFFF;
+
+/// Hicbiri ustte degilse hepsini ustte tutar, yoksa hepsini birakir. Yeni hali doner; olmadiysa None.
+pub fn toggle_top(windows: &[isize], accent: crate::gfx::Rgba) -> Option<bool> {
+    let on = !windows.iter().any(|h| on_top(*h));
+    let edge = if on { accent.0 as u32 | (accent.1 as u32) << 8 | (accent.2 as u32) << 16 } else { NO_EDGE };
+    let ok: Vec<isize> = windows.iter().copied().filter(|h| set_top(*h, on, edge)).collect();
+    if let Ok(mut t) = TOPS.lock() {
+        t.retain(|h| !windows.contains(h));
+        if on {
+            t.extend(&ok);
+        }
+    }
+    (!ok.is_empty()).then_some(on)
+}
+
+pub fn drop_tops() {
+    for h in TOPS.lock().map(|mut t| std::mem::take(&mut *t)).unwrap_or_default() {
+        set_top(h, false, NO_EDGE);
+    }
+}
+
 pub fn title(h: isize) -> String {
     let mut b = [0u16; 200];
     let n = unsafe { GetWindowTextW(HWND(h as *mut _), &mut b) };

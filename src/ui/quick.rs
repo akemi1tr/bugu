@@ -9,7 +9,7 @@ use crate::text::Weight;
 const W: f32 = 340.0;
 const IN: f32 = 14.0;
 const TILE: f32 = 58.0;
-const ROWS: f32 = 4.0;
+const ROWS: f32 = 5.0;
 const SLIDE: f32 = 40.0;
 const POWER: f32 = 44.0;
 const RED: Rgba = Rgba(255, 105, 115, 1.0);
@@ -24,6 +24,8 @@ enum Hit {
     Desk,
     Game,
     Mixer,
+    Mic,
+    Read,
     Volume(f32),
     Bright(f32),
     Pow(Power),
@@ -69,7 +71,7 @@ impl Quick {
     }
     fn hit(&self, ctx: &Ctx, p: (f32, f32)) -> Option<Hit> {
         let r = self.panel(ctx);
-        for (n, h) in [Hit::Dark, Hit::Mute, Hit::Net, Hit::Shot, Hit::Themes, Hit::Desk, Hit::Game, Hit::Mixer].into_iter().enumerate() {
+        for (n, h) in [Hit::Dark, Hit::Mute, Hit::Net, Hit::Shot, Hit::Themes, Hit::Desk, Hit::Game, Hit::Mixer, Hit::Mic, Hit::Read].into_iter().enumerate() {
             if Self::tile(r, n).has(p) {
                 return Some(h);
             }
@@ -131,6 +133,8 @@ impl Surface for Quick {
             Hit::Desk => Action::ToggleDesk,
             Hit::Game => Action::ToggleGame,
             Hit::Mixer => Action::Panel(Panel::Mixer),
+            Hit::Mic => Action::ToggleMic,
+            Hit::Read => Action::ReadScreen,
             Hit::Volume(_) | Hit::Bright(_) => return None,
             // Kapatma ve yeniden baslatma yanlislikla basilmasin diye iki tiklama ister.
             Hit::Pow(k @ (Power::Off | Power::Restart)) if was != Some(k) => {
@@ -161,6 +165,8 @@ impl Surface for Quick {
                 (Icon::Grid, "Simgeler", if s.desk_icons { "Masaüstünde açık" } else { "Gizli" }, s.desk_icons, Hit::Desk),
                 (Icon::Gamepad, "Oyun modu", if s.game { "Açık" } else if ctx.cfg.auto_game { "Kendiliğinden" } else { "Kapalı" }, s.game, Hit::Game),
                 (Icon::Sliders, "Sesler", "Uygulama başına", false, Hit::Mixer),
+                (if s.mic_off { Icon::MicOff } else { Icon::Mic }, "Mikrofon", if s.mic_off { "Susturuldu" } else { "Açık" }, !s.mic_off, Hit::Mic),
+                (Icon::Scan, "Yazı kopyala", "Ekrandan seç", false, Hit::Read),
             ];
             for (n, (icon, name, sub, on, h)) in tiles.into_iter().enumerate() {
                 let q = Self::tile(r, n);

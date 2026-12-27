@@ -1,9 +1,10 @@
 //! Ada sayfasi: calan sarki.
 
-use super::Page;
+use super::{Page, TABS, WORDS};
+use crate::anim::Spring;
 use crate::gfx::{Canvas, Rect, WHITE};
 use crate::icons::Icon;
-use crate::state::{Action, Ctx, Media};
+use crate::state::{Action, Ctx, Media, Words};
 use crate::text::Weight;
 use crate::ui::center;
 
@@ -14,10 +15,14 @@ const PREV: usize = 0;
 const TOGGLE: usize = 1;
 const NEXT: usize = 2;
 const SEEK: usize = 3;
+const LYRICS: usize = 4;
 
 pub struct Music {
     key: String,
     bars: [f32; BARS],
+    /// Soylenen satir ve bir sonrakine gecis
+    line: Option<usize>,
+    turn: Spring,
 }
 
 fn key(m: &Option<Media>) -> String {
@@ -37,13 +42,17 @@ fn track(r: Rect) -> Rect {
     Rect::new(r.x + LEFT, r.y + 60.0, r.w - LEFT - 14.0, 22.0)
 }
 
+fn words_at(r: Rect) -> (f32, f32) {
+    (r.x + r.w - 20.0, r.y + 24.0)
+}
+
 fn button(r: Rect, n: usize) -> (f32, f32) {
     (r.x + LEFT + (r.w - LEFT - 14.0) / 2.0 + (n as f32 - 1.0) * 42.0, r.y + 102.0)
 }
 
 impl Music {
     pub fn new() -> Self {
-        Self { key: "\0".into(), bars: [0.5; BARS] }
+        Self { key: "\0".into(), bars: [0.5; BARS], line: None, turn: Spring::new(1.0, 0.36, 0.0) }
     }
 }
 
@@ -52,7 +61,21 @@ impl Page for Music {
         Icon::Music
     }
 
+    fn extra(&self, ctx: &Ctx) -> f32 {
+        if ctx.cfg.lyrics && ctx.state.media.is_some() { WORDS } else { 0.0 }
+    }
+
+    fn tick(&mut self, dt: f32) -> bool {
+        self.turn.step(dt)
+    }
+
     fn changed(&mut self, ctx: &Ctx) -> bool {
+        let line = ctx.state.verse(ctx.now).map(|v| v.0);
+        if line != self.line {
+            self.line = line;
+            self.turn.jump(0.0);
+            self.turn.to(1.0);
+        }
         let k = key(&ctx.state.media);
         if k == self.key {
             return false;
@@ -72,6 +95,10 @@ impl Page for Music {
 
     fn spot(&self, ctx: &Ctx, r: Rect, p: (f32, f32)) -> Option<usize> {
         let m = ctx.state.media.as_ref()?;
+        let b = words_at(r);
+        if (p.0 - b.0).abs() < 15.0 && (p.1 - b.1).abs() < 15.0 {
+            return Some(LYRICS);
+        }
         for n in [PREV, TOGGLE, NEXT] {
             let b = button(r, n);
             if (p.0 - b.0).abs() < 18.0 && (p.1 - b.1).abs() < 16.0 {
@@ -87,6 +114,7 @@ impl Page for Music {
             PREV => Action::MediaPrev,
             TOGGLE => Action::MediaToggle,
             NEXT => Action::MediaNext,
+            LYRICS => Action::ToggleLyrics,
             _ => Action::MediaSeek(((p.0 - t.x) / t.w).clamp(0.0, 1.0)),
         })
     }
@@ -99,9 +127,24 @@ impl Page for Music {
         art(c, m, Rect::new(r.x + 14.0, r.y + 14.0, 94.0, 100.0), 14.0);
         let x = r.x + LEFT;
         let w = r.w - LEFT - 14.0;
-        c.label_fit(&m.title, x, r.y + 24.0, 16.0, Weight::Bold, WHITE, w);
+        c.label_fit(&m.title, x, r.y + 24.0, 16.0, Weight::Bold, WHITE, w - 30.0);
+        let k = words_at(r);
+        if hot == Some(LYRICS) {
+            c.fill(Rect::new(k.0 - 14.0, k.1 - 14.0, 28.0, 28.0), 14.0, WHITE.a(0.15));
+        }
+        c.icon(Icon::Quotes, k, 15.0, if ctx.cfg.lyrics { ctx.cfg.accent } else { WHITE.a(0.6) });
+        let mut room = w;
+        if let Some(h) = &ctx.state.headset {
+            // Bagli kulakligin sarji
+            let l = c.text.line_tabular(&format!("%{}", h.percent), 12.0 * c.s, Weight::SemiBold);
+            let q = x + w - l.width / c.s;
+            let ink = if h.percent <= 20 { crate::ui::bar::MIC_OFF } else { WHITE.a(0.72) };
+            c.draw(&l, q, r.y + 44.5, ink);
+            c.icon(Icon::Headphones, (q - 11.0, r.y + 44.0), 14.0, ink);
+            room = q - 26.0 - x;
+        }
         let by = if m.artist.is_empty() { "Bilinmeyen sanatçı" } else { &m.artist };
-        c.label_fit(by, x, r.y + 44.0, 13.0, Weight::Medium, WHITE.a(0.66), w);
+        c.label_fit(by, x, r.y + 44.0, 13.0, Weight::Medium, WHITE.a(0.66), room);
 
         let t = track(r);
         let f = m.fraction(ctx.now);
@@ -131,6 +174,50 @@ impl Page for Music {
             }
             c.icon(i, p, if n == TOGGLE { 21.0 } else { 17.0 }, WHITE.a(0.95));
         }
+        if ctx.cfg.lyrics {
+            self.paint_words(ctx, c, Rect::new(r.x + 16.0, r.y + r.h, r.w + TABS - 32.0, WORDS));
+        }
+    }
+}
+
+impl Music {
+    /// Altta soylenen satir ve ondan sonraki.
+    fn paint_words(&self, ctx: &Ctx, c: &mut Canvas, r: Rect) {
+        c.fill(Rect::new(r.x, r.y - 3.0, r.w, 1.0), 0.0, WHITE.a(0.10));
+        let lines = match &ctx.state.words {
+            Words::Lines(l) => l,
+            w => {
+                let t = match w {
+                    Words::Missing => "Bu şarkının sözleri bulunamadı",
+                    Words::Failed => "Sözlere ulaşılamadı, internete bak",
+                    _ => "Sözler aranıyor…",
+                };
+                return center(c, t, r.cx(), r.y + 21.0, 13.0, Weight::Medium, WHITE.a(0.6));
+            }
+        };
+        let t = self.turn.x.clamp(0.0, 1.0);
+        let shift = (1.0 - t) * 14.0;
+        let mut put = |n: usize, y: f32, size: f32, w: Weight, a: f32| {
+            let Some(l) = lines.get(n) else { return };
+            if l.text.is_empty() {
+                return c.icon(Icon::Music, (r.cx(), y), size, ctx.cfg.accent.a(a));
+            }
+            let mut z = size;
+            let mut k = c.text.line(&l.text, z * c.s, w);
+            if k.width > r.w * c.s {
+                z = 12.0;
+                k = c.text.line_fit(&l.text, z * c.s, w, r.w * c.s);
+            }
+            c.draw(&k, r.cx() - k.width / c.s / 2.0, y, WHITE.a(a));
+        };
+        let next = match self.line {
+            Some(n) => {
+                put(n, r.y + 12.0 + shift, 14.5, Weight::Bold, 0.5 + 0.5 * t);
+                n + 1
+            }
+            None => 0,
+        };
+        put(next, r.y + 34.0 + shift, 12.5, Weight::Medium, 0.5 * t);
     }
 }
 

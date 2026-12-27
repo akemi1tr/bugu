@@ -45,9 +45,19 @@ pub struct Config {
     /// Odak dongusu, dakika
     pub focus: u32,
     pub rest: u32,
+    /// Calan sarkinin sozleri; acikken sarkinin adi internete sorulur.
+    pub lyrics: bool,
+    /// Bir uygulama mikrofonu ya da kamerayi acinca haber ver.
+    pub privacy: bool,
+    /// Alt basiliyken pencere neresinden tutulursa oradan tasinir.
+    pub alt_move: bool,
+    /// Bunun calismayacagi programlar, exe adi
+    pub alt_skip: Vec<String>,
     /// Hizli arama kisayolu, ornek "ctrl+space". Bos = kapali.
     pub search_key: String,
     pub system_key: String,
+    pub top_key: String,
+    pub read_key: String,
     /// None = dosyada hic `uygulama` satiri ve isaret yok, ilk acilis.
     pub pins: Option<Vec<Pin>>,
 }
@@ -78,8 +88,14 @@ impl Default for Config {
             auto_game: false,
             focus: 25,
             rest: 5,
+            lyrics: false,
+            privacy: true,
+            alt_move: true,
+            alt_skip: ALT_SKIP.split(", ").map(String::from).collect(),
             search_key: "ctrl+space".into(),
             system_key: "ctrl+shift+space".into(),
+            top_key: "win+ctrl+t".into(),
+            read_key: "win+ctrl+y".into(),
             pins: None,
         }
     }
@@ -97,6 +113,9 @@ fn color(s: &str) -> Option<(u8, u8, u8)> {
 fn shortcut(s: &str) -> String {
     s.to_lowercase().chars().filter(|c| !c.is_whitespace()).collect()
 }
+
+/// Alt ile suruklemeyi kendi isi icin kullanan programlar.
+const ALT_SKIP: &str = "photoshop.exe, illustrator.exe, afterfx.exe, blender.exe, maya.exe, 3dsmax.exe, figma.exe, krita.exe";
 
 impl Config {
     /// Hatali ya da eksik deger varsayilana duser; bozuk dosya programi durdurmaz.
@@ -176,6 +195,14 @@ impl Config {
                 "yer_ayir" => c.reserve = yes(true),
                 "arama_tusu" => c.search_key = shortcut(v),
                 "sistem_tusu" => c.system_key = shortcut(v),
+                "ustte_tut_tusu" => c.top_key = shortcut(v),
+                "yazi_oku_tusu" => c.read_key = shortcut(v),
+                "sarki_sozleri" => c.lyrics = yes(false),
+                "mikrofon_uyarisi" => c.privacy = yes(true),
+                "alt_tasima" => c.alt_move = yes(true),
+                "alt_tasima_haric" => {
+                    c.alt_skip = v.split(',').map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty() && s != "yok").collect();
+                }
                 "renk_duvardan" => c.wallpaper_colors = yes(false),
                 "pencere_onizleme" => c.peek = yes(true),
                 "bildirimler" => c.toasts = yes(true),
@@ -215,6 +242,10 @@ impl Config {
             auto_game: false,
             focus: 0,
             rest: 0,
+            lyrics: false,
+            privacy: true,
+            alt_move: true,
+            alt_skip: Vec::new(),
             pins: None,
             ..self.clone()
         }
@@ -256,18 +287,28 @@ impl Config {
              bildirimler = {}\n\
              # odak döngüsü: kaç dakika çalışma, kaç dakika mola\n\
              odak_dakika = {}\n\
-             mola_dakika = {}\n\n\
+             mola_dakika = {}\n\
+             # sarki_sozleri: evet dersen çalan şarkının adı ve sanatçısı lrclib.net'e sorulur\n\
+             sarki_sozleri = {}\n\
+             # mikrofon_uyarisi: bir uygulama mikrofonu ya da kamerayı açınca haber ver\n\
+             mikrofon_uyarisi = {}\n\n\
              [oyun]\n\
              # oyun_otomatik: tam ekran oyun açılınca oyun modu kendiliğinden açılsın\n\
              oyun_otomatik = {}\n\n\
              [windows]\n\
              gorev_cubugunu_gizle = {}\n\
              # yer_ayir: büyütülen pencereler dock'un ve üst barın altına girmesin.\n\
-             yer_ayir = {}\n\n\
+             yer_ayir = {}\n\
+             # alt_tasima: Alt'a basılı tutup pencereyi neresinden istersen sürükle.\n\
+             # Bu programlarda çalışmaz, çünkü Alt'ı kendileri kullanıyor:\n\
+             alt_tasima = {}\n\
+             alt_tasima_haric = {}\n\n\
              [kisayollar]\n\
              # örnek: ctrl+space, alt+space, ctrl+shift+a. Kapatmak için: yok\n\
              arama_tusu = {}\n\
-             sistem_tusu = {}\n\n\
+             sistem_tusu = {}\n\
+             ustte_tut_tusu = {}\n\
+             yazi_oku_tusu = {}\n\n\
              [uygulamalar]\n\
              # uygulama = görünen ad | açılacak dosya | exe adı\n\
              sabitler_hazir = {}\n",
@@ -292,11 +333,17 @@ impl Config {
             yn(self.toasts),
             self.focus,
             self.rest,
+            yn(self.lyrics),
+            yn(self.privacy),
             yn(self.auto_game),
             yn(self.hide_taskbar),
             yn(self.reserve),
+            yn(self.alt_move),
+            if self.alt_skip.is_empty() { "yok".into() } else { self.alt_skip.join(", ") },
             self.search_key,
             self.system_key,
+            self.top_key,
+            self.read_key,
             yn(self.pins.is_some()),
         );
         for p in self.pins.iter().flatten() {
@@ -328,6 +375,11 @@ mod tests {
         c.auto_game = true;
         c.focus = 50;
         c.rest = 10;
+        c.lyrics = true;
+        c.privacy = false;
+        c.alt_move = false;
+        c.alt_skip = vec!["oyun.exe".into()];
+        c.top_key = "f9".into();
         assert_eq!(Config::parse(&c.render()), c);
         let mut e = Config::default();
         e.pins = Some(vec![]);

@@ -4,13 +4,16 @@
 //! Yeni sayfa eklemek icin: `Page` arayuzunu uygulayan bir dosya yaz, `Island::new` icindeki listeye ekle.
 
 mod count;
+mod live;
 mod music;
 mod shelf;
 
+use super::bar::{CAM, MIC, MIC_OFF};
 use super::{center, Button, Surface, PAD, PILL, TOP};
 use crate::anim::{lerp, Spring};
 use crate::gfx::{Canvas, Rect, WHITE};
 use crate::icons::Icon;
+use crate::lyrics;
 use crate::state::{Action, Ctx, Toast};
 use crate::text::Weight;
 use crate::timer::Kind;
@@ -34,6 +37,9 @@ const SHOW_DROP: f32 = 1.6;
 const MUSIC: usize = 0;
 const COUNT: usize = 1;
 const SHELF: usize = 2;
+const LIVE: usize = 3;
+/// Sarki sozleri acikken muzik sayfasi bu kadar uzar.
+const WORDS: f32 = 50.0;
 
 /// Acik adanin bir sayfasi. `r`: sayfanin alani. `spot`: farenin altindaki dugmenin numarasi.
 trait Page {
@@ -41,6 +47,14 @@ trait Page {
     /// Dugmesinde kucuk bir nokta yansin mi?
     fn badge(&self, _: &Ctx) -> bool {
         false
+    }
+    /// Dugmesi gorunsun mu?
+    fn shown(&self, _: &Ctx) -> bool {
+        true
+    }
+    /// Sayfanin altina eklenecek yukseklik
+    fn extra(&self, _: &Ctx) -> f32 {
+        0.0
     }
     /// Icerik tamamen degistiyse true: yumusak gecis yapilir.
     fn changed(&mut self, _: &Ctx) -> bool {
@@ -91,8 +105,14 @@ pub struct Island {
     fade: Spring,
     small: f32,
     measured: bool,
-    /// Kapali adada sayac ve raf nerede (sola gore)
-    parts: [Option<(f32, f32)>; 2],
+    /// Kapali adada sayac, raf ve mikrofon nerede (sola gore)
+    parts: [Option<(f32, f32)>; 3],
+    /// Kapali adada akan soz, bir onceki soz ve aralarindaki gecis
+    verse: String,
+    verse_old: String,
+    turn: Spring,
+    /// Sarki boyunca gorulen en uzun soz; ada her satirda daralip genislemesin.
+    verse_w: f32,
     inside: bool,
     linger: f32,
     hot: Option<Hot>,
@@ -104,7 +124,7 @@ pub struct Island {
 impl Island {
     pub fn new(ctx: &Ctx) -> Self {
         let mut i = Self {
-            pages: vec![Box::new(music::Music::new()), Box::new(count::Count), Box::new(shelf::Shelf::new())],
+            pages: vec![Box::new(music::Music::new()), Box::new(count::Count), Box::new(shelf::Shelf::new()), Box::new(live::Live)],
             page: MUSIC,
             open: false,
             from: Stage::Small,
@@ -116,7 +136,11 @@ impl Island {
             fade: Spring::new(1.0, 0.25, 0.0),
             small: 0.0,
             measured: false,
-            parts: [None; 2],
+            parts: [None; 3],
+            verse: String::new(),
+            verse_old: String::new(),
+            turn: Spring::new(1.0, 0.36, 0.0),
+            verse_w: 0.0,
             inside: false,
             linger: 0.0,
             hot: None,
@@ -169,7 +193,7 @@ impl Island {
             Stage::Small => (self.small, if ctx.cfg.mac_island { NOTCH_H } else { PILL }),
             Stage::Toast => (TOAST.0, TOAST.1 + if self.long() { LINE } else { 0.0 }),
             Stage::Drop => DROP,
-            Stage::Page(_) => BIG,
+            Stage::Page(n) => (BIG.0, BIG.1 + self.pages[n].extra(ctx)),
         }
     }
 
@@ -197,9 +221,13 @@ impl Island {
         Rect::new(r.x, r.y, r.w - TABS, BIG.1)
     }
 
-    fn tab(&self, r: Rect, n: usize) -> (f32, f32) {
-        let mid = (self.pages.len() - 1) as f32 / 2.0;
-        (r.x + r.w - TABS / 2.0 - 3.0, r.y + BIG.1 / 2.0 + (n as f32 - mid) * 35.0)
+    /// Gorunen sayfa dugmeleri ve yerleri.
+    fn tabs(&self, ctx: &Ctx, r: Rect) -> Vec<(usize, (f32, f32))> {
+        let v: Vec<usize> = (0..self.pages.len()).filter(|n| *n == self.page || self.pages[*n].shown(ctx)).collect();
+        let mid = (v.len() - 1) as f32 / 2.0;
+        let step = if v.len() > 3 { 29.5 } else { 35.0 };
+        let x = r.x + r.w - TABS / 2.0 - 3.0;
+        v.into_iter().enumerate().map(|(k, n)| (n, (x, r.y + BIG.1 / 2.0 + (k as f32 - mid) * step))).collect()
     }
 
     fn toast_close(r: Rect) -> (f32, f32) {
@@ -210,9 +238,9 @@ impl Island {
         let r = self.inner(ctx, self.to);
         let near = |k: (f32, f32), d: f32| (p.0 - k.0).abs() < d && (p.1 - k.1).abs() < d;
         match self.to {
-            Stage::Page(n) => (0..self.pages.len())
-                .find(|n| near(self.tab(r, *n), 17.0))
-                .map(Hot::Tab)
+            Stage::Page(n) => (self.tabs(ctx, r).into_iter())
+                .find(|t| near(t.1, 15.0))
+                .map(|t| Hot::Tab(t.0))
                 .or_else(|| self.pages[n].spot(ctx, Self::sheet(r), p).map(Hot::Spot)),
             Stage::Toast => near(Self::toast_close(r), 13.0).then_some(Hot::Close),
             _ => None,
@@ -222,7 +250,7 @@ impl Island {
     /// Kapali adaya tiklaninca hangi sayfa acilsin?
     fn first(&self, ctx: &Ctx, p: (f32, f32)) -> usize {
         let x = p.0 - self.panel(ctx).x;
-        for (part, page) in self.parts.iter().zip([COUNT, SHELF]) {
+        for (part, page) in self.parts.iter().zip([COUNT, SHELF, LIVE]) {
             if part.is_some_and(|(a, b)| x >= a && x < b) {
                 return page;
             }
@@ -240,7 +268,7 @@ impl Island {
         let cy = r.y + if mac { NOTCH_H } else { PILL } / 2.0;
         let s = &ctx.state;
         let accent = ctx.cfg.accent;
-        self.parts = [None; 2];
+        self.parts = [None; 3];
         let mut x;
         // Birden cok sey varsa sarkinin adi kisalir.
         let tight = s.timer.is_some() || !s.shelf.is_empty();
@@ -248,12 +276,19 @@ impl Island {
             Some(m) => {
                 music::art(c, m, Rect::new(r.x + 6.0, cy - 12.0, 24.0, 24.0), if mac { 7.0 } else { 12.0 });
                 x = 40.0;
-                let max = if tight { 160.0 } else { 230.0 };
-                let w = c.label_fit(&m.title, r.x + x, cy - 0.5, 13.5, Weight::SemiBold, WHITE, max);
-                x += w;
-                if !m.artist.is_empty() && w < max - 30.0 {
-                    let s = format!(" · {}", m.artist);
-                    x += c.label_fit(&s, r.x + x, cy - 0.5, 13.5, Weight::Medium, WHITE.a(0.68), max - w);
+                if self.verse.is_empty() {
+                    let max = if tight { 160.0 } else { 230.0 };
+                    let from = x;
+                    let k = self.turn.x.clamp(0.0, 1.0);
+                    let w = c.label_fit(&m.title, r.x + x, cy - 0.5, 13.5, Weight::SemiBold, WHITE.a(k), max);
+                    x += w;
+                    if !m.artist.is_empty() && w < max - 30.0 {
+                        let s = format!(" · {}", m.artist);
+                        x += c.label_fit(&s, r.x + x, cy - 0.5, 13.5, Weight::Medium, WHITE.a(0.68 * k), max - w);
+                    }
+                    self.verse_w = self.verse_w.max(x - from);
+                } else {
+                    x += self.paint_verse(c, r.x + x, cy - 0.5, if tight { 230.0 } else { 340.0 });
                 }
                 if mac && s.timer.is_none() {
                     let p = (r.x + x + 22.0, cy);
@@ -295,6 +330,15 @@ impl Island {
             x += 31.0 + l.width / c.s;
             self.parts[1] = Some((from, x + 18.0));
         }
+        if live::busy(ctx) {
+            let from = x + 5.0;
+            let mic = if s.mic_off { Some((Icon::MicOff, MIC_OFF)) } else { s.mic_used().then_some((Icon::Mic, MIC)) };
+            for (i, k) in [s.cam_used().then_some((Icon::Camera, CAM)), mic].into_iter().flatten() {
+                c.icon(i, (r.x + x + 17.0, cy), 14.5, k);
+                x += 20.0;
+            }
+            self.parts[2] = Some((from, x + 18.0));
+        }
         if !mac {
             if let Some(m) = s.media.as_ref().filter(|m| m.dur > 0.5) {
                 // Alt kenarda ince ilerleme cizgisi.
@@ -304,6 +348,44 @@ impl Island {
             }
         }
         x + if s.media.is_some() && mac && !tight { 12.0 } else { 18.0 }
+    }
+
+    /// Soylenen satir ortada durur; eskisi yukari kayip soner, yenisi alttan gelir.
+    fn paint_verse(&mut self, c: &mut Canvas, x: f32, cy: f32, max: f32) -> f32 {
+        let fit = |c: &mut Canvas, s: &str| {
+            let l = c.text.line(s, 13.5 * c.s, Weight::SemiBold);
+            // Uzun satir once kuculur, yine sigmazsa kesilir.
+            if l.width <= max * c.s { l } else { c.text.line_fit(s, 12.0 * c.s, Weight::SemiBold, max * c.s) }
+        };
+        let new = fit(c, &self.verse);
+        self.verse_w = self.verse_w.max(new.width / c.s).min(max);
+        let (w, t) = (self.verse_w, self.turn.x.clamp(0.0, 1.0));
+        let at = |l: &crate::text::Line, c: &Canvas| x + (w - l.width / c.s) / 2.0;
+        if t < 0.98 && !self.verse_old.is_empty() {
+            let old = fit(c, &self.verse_old);
+            let p = at(&old, c);
+            c.with_alpha(1.0 - t * 1.6, |c| c.draw(&old, p, cy - 9.0 * t, WHITE));
+        }
+        let p = at(&new, c);
+        c.with_alpha(t, |c| c.draw(&new, p, cy + 9.0 * (1.0 - t), WHITE));
+        w
+    }
+
+    /// Calan sarkinin o anki satirina gecer.
+    fn follow(&mut self, ctx: &Ctx, new_song: bool) {
+        if new_song {
+            self.verse_w = 0.0;
+        }
+        let on = ctx.cfg.lyrics && ctx.state.media.as_ref().is_some_and(|m| m.playing);
+        let now = ctx.state.verse(ctx.now).filter(|_| on).map_or("", |(n, l)| lyrics::text(l, n));
+        if now != self.verse {
+            self.verse_old = std::mem::replace(&mut self.verse, now.into());
+            if self.verse.is_empty() != self.verse_old.is_empty() {
+                self.verse_w = 0.0;
+            }
+            self.turn.jump(0.0);
+            self.turn.to(1.0);
+        }
     }
 
     fn paint_toast(&self, ctx: &Ctx, c: &mut Canvas, r: Rect) {
@@ -349,10 +431,10 @@ impl Island {
     fn paint_page(&mut self, ctx: &Ctx, c: &mut Canvas, r: Rect, n: usize) {
         let hot = |h: Option<Hot>| if let Some(Hot::Spot(s)) = h { Some(s) } else { None };
         self.pages[n].paint(ctx, c, Self::sheet(r), hot(self.hot));
-        for (m, p) in self.pages.iter().enumerate() {
-            let k = self.tab(r, m);
+        for (m, k) in self.tabs(ctx, r) {
+            let p = &self.pages[m];
             let a = if m == n { 0.18 } else if self.hot == Some(Hot::Tab(m)) { 0.1 } else { 0.0 };
-            c.fill(Rect::new(k.0 - 15.0, k.1 - 15.0, 30.0, 30.0), 15.0, WHITE.a(a));
+            c.fill(Rect::new(k.0 - 14.0, k.1 - 14.0, 28.0, 28.0), 14.0, WHITE.a(a));
             c.icon(p.icon(), k, 15.5, WHITE.a(if m == n { 1.0 } else { 0.55 }));
             if m != n && p.badge(ctx) {
                 c.fill(Rect::new(k.0 + 7.0, k.1 - 11.0, 6.0, 6.0), 3.0, ctx.cfg.accent);
@@ -387,15 +469,19 @@ impl Island {
 impl Surface for Island {
     fn bounds(&self, ctx: &Ctx) -> Rect {
         let w = (BIG.0 * 1.08 + 2.0 * PAD).round();
-        Rect::new((ctx.screen.0 - w) / 2.0, 0.0, w, TOP + BIG.1 * 1.08 + PAD + 4.0)
+        let words = if ctx.cfg.lyrics { WORDS } else { 0.0 };
+        Rect::new((ctx.screen.0 - w) / 2.0, 0.0, w, TOP + (BIG.1 + words) * 1.08 + PAD + 4.0)
     }
 
     fn changed(&mut self, ctx: &Ctx) -> bool {
         let mut fresh = false;
+        let mut song = false;
         for (n, p) in self.pages.iter_mut().enumerate() {
             let new = p.changed(ctx);
+            song |= new && n == MUSIC;
             fresh |= new && matches!(self.to, Stage::Small | Stage::Page(MUSIC)) && n == MUSIC;
         }
+        self.follow(ctx, song);
         if let Some(t) = &ctx.state.toast {
             fresh |= self.to == Stage::Toast && self.toast.as_ref().is_some_and(|o| o.id != t.id);
             self.toast = Some(t.clone());
@@ -429,7 +515,7 @@ impl Surface for Island {
         for p in &mut self.pages {
             m |= p.tick(dt);
         }
-        m | self.w.step(dt) | self.h.step(dt) | self.grow.step(dt) | self.mix.step(dt) | self.fade.step(dt)
+        m | self.turn.step(dt) | self.w.step(dt) | self.h.step(dt) | self.grow.step(dt) | self.mix.step(dt) | self.fade.step(dt)
     }
 
     fn hover(&mut self, ctx: &Ctx, p: Option<(f32, f32)>) -> bool {

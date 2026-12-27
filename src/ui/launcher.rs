@@ -1,7 +1,8 @@
 //! Hizli arama: yaz, Enter'a bas, acilsin.
 
 use super::{panel_glass, Button, Key, Surface, PAD};
-use crate::gfx::{Canvas, Rect, WHITE};
+use crate::calc::{self, Answer};
+use crate::gfx::{Canvas, Rect, Rgba, WHITE};
 use crate::icons::Icon;
 use crate::state::{Action, Ctx, Entry};
 use crate::text::Weight;
@@ -13,6 +14,8 @@ const MAX: usize = 7;
 
 pub struct Launcher {
     query: String,
+    /// Yazilan bir hesapsa sonucu; ilk satirda durur.
+    sum: Option<Answer>,
     found: Vec<Entry>,
     sel: usize,
     asked: Vec<String>,
@@ -78,17 +81,18 @@ pub fn search(all: &[Entry], query: &str, max: usize) -> Vec<Entry> {
 
 impl Launcher {
     pub fn new(ctx: &Ctx) -> Self {
-        let mut l = Self { query: String::new(), found: Vec::new(), sel: 0, asked: Vec::new() };
+        let mut l = Self { query: String::new(), sum: None, found: Vec::new(), sel: 0, asked: Vec::new() };
         l.refresh(ctx);
         l
     }
     fn refresh(&mut self, ctx: &Ctx) {
-        self.found = search(&ctx.state.entries, &self.query, MAX);
+        self.sum = calc::answer(&self.query);
+        self.found = search(&ctx.state.entries, &self.query, MAX - self.sum.is_some() as usize);
         self.sel = self.sel.min(self.rows().saturating_sub(1));
     }
     /// Son satir her zaman "dosyalarda ara".
     fn rows(&self) -> usize {
-        self.found.len() + !self.query.trim().is_empty() as usize
+        self.sum.is_some() as usize + self.found.len() + !self.query.trim().is_empty() as usize
     }
     fn panel(&self) -> Rect {
         let n = self.rows();
@@ -99,9 +103,14 @@ impl Launcher {
         Rect::new(r.x + 8.0, r.y + HEAD + n as f32 * ROW, r.w - 16.0, ROW)
     }
     fn open(&self, n: usize) -> Option<Action> {
+        let n = match &self.sum {
+            Some(a) if n == 0 => return Some(Action::Copy(a.plain.clone())),
+            Some(_) => n - 1,
+            None => n,
+        };
         match self.found.get(n) {
             Some(e) => Some(Action::Launch(e.target.clone())),
-            None if n < self.rows() => Some(Action::FindFiles(self.query.trim().to_string())),
+            None if n == self.found.len() && !self.query.trim().is_empty() => Some(Action::FindFiles(self.query.trim().to_string())),
             None => None,
         }
     }
@@ -182,7 +191,7 @@ impl Surface for Launcher {
             let x = r.x + 54.0;
             if self.query.is_empty() {
                 c.fill(Rect::new(x, y - 11.0, 2.0, 22.0), 1.0, ctx.cfg.accent);
-                c.label("Uygulama ara…", x + 7.0, y, 18.0, Weight::Medium, WHITE.a(0.42));
+                c.label("Uygulama ara ya da hesapla…", x + 7.0, y, 18.0, Weight::Medium, WHITE.a(0.42));
             } else {
                 let w = c.label_fit(&self.query, x, y, 18.0, Weight::SemiBold, WHITE, W - 90.0);
                 let space = if self.query.ends_with(' ') { 5.0 } else { 0.0 };
@@ -200,7 +209,19 @@ impl Surface for Launcher {
                 }
                 let i = Rect::new(q.x + 10.0, q.cy() - 14.0, 28.0, 28.0);
                 let ink = WHITE.a(if on { 1.0 } else { 0.86 });
-                match self.found.get(n) {
+                if let (Some(a), 0) = (&self.sum, n) {
+                    c.fill(i, 9.0, ctx.cfg.accent);
+                    c.icon(Icon::Calculator, (i.cx(), i.cy()), 17.0, Rgba(20, 16, 30, 1.0));
+                    let hint = "Enter: kopyala";
+                    let room = if on { 150.0 } else { 0.0 };
+                    c.label_fit(&format!("= {}", a.shown), q.x + 50.0, q.cy(), 19.0, Weight::Bold, WHITE, q.w - 70.0 - room);
+                    if on {
+                        let l = c.text.line(hint, 12.5 * c.s, Weight::Medium);
+                        c.draw(&l, q.x + q.w - 38.0 - l.width / c.s, q.cy(), WHITE.a(0.55));
+                    }
+                    continue;
+                }
+                match self.found.get(n - self.sum.is_some() as usize) {
                     Some(e) => {
                         match ctx.state.entry_icons.get(&e.target) {
                             Some(m) => c.image(m.as_ref().as_ref(), i, 0.0),

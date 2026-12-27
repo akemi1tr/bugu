@@ -9,6 +9,10 @@ use crate::text::Weight;
 use crate::weather;
 
 const SIDE: f32 = 12.0;
+/// Mikrofon, kamera ve susturulmus mikrofonun renkleri; adada da ayni.
+pub const MIC: Rgba = Rgba(255, 170, 60, 1.0);
+pub const CAM: Rgba = Rgba(80, 220, 120, 1.0);
+pub const MIC_OFF: Rgba = Rgba(255, 105, 115, 1.0);
 
 pub struct Active {
     width: Spring,
@@ -79,6 +83,7 @@ impl Surface for Active {
 enum Part {
     Tray,
     Game,
+    Mic,
     Desk,
     Notes,
     System,
@@ -115,7 +120,7 @@ impl Status {
 
 impl Surface for Status {
     fn bounds(&self, ctx: &Ctx) -> Rect {
-        let w = 500.0;
+        let w = 540.0;
         Rect::new(ctx.screen.0 - w, 0.0, w, TOP + PILL + PAD + 4.0)
     }
     fn changed(&mut self, _: &Ctx) -> bool {
@@ -158,6 +163,7 @@ impl Surface for Status {
             (Part::Clock | Part::Weather, _) => Action::Panel(Panel::Calendar),
             (Part::Desk, _) => Action::ToggleDesk,
             (Part::Game, _) => Action::ToggleGame,
+            (Part::Mic, _) => Action::ToggleMic,
             (Part::Notes, _) => Action::ToggleNotes,
             (Part::System, _) => Action::Panel(Panel::System),
             _ => Action::Panel(Panel::Quick),
@@ -202,6 +208,9 @@ impl Surface for Status {
         if s.game {
             put(Part::Game, 29.0);
         }
+        if s.mic_off || s.mic_used() {
+            put(Part::Mic, 29.0);
+        }
         put(Part::Tray, 28.0);
         let r = Rect::new(x - 5.0, TOP, right - x + 5.0, PILL);
         c.glass(r, PILL / 2.0, &ctx.back, &ctx.glass());
@@ -218,6 +227,10 @@ impl Surface for Status {
             match p {
                 Part::Tray => c.icon(Icon::Caret, m, 13.0, ink),
                 Part::Game => c.icon(Icon::Gamepad, m, 18.0, ctx.cfg.accent),
+                Part::Mic => {
+                    let (i, k) = if s.mic_off { (Icon::MicOff, MIC_OFF) } else { (Icon::Mic, MIC) };
+                    c.icon(i, m, 17.0, k);
+                }
                 Part::Notes => c.icon(Icon::Notes, m, 17.0, if s.notes.open { ctx.cfg.accent } else { ink }),
                 // Simgeler gizliyken soluk durur.
                 Part::Desk => c.icon(Icon::Grid, m, 17.0, if s.desk_icons { ink } else { WHITE.a(0.4) }),

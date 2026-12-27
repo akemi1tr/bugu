@@ -104,7 +104,7 @@ pub fn demo(screen: (u32, u32), scale: f32, text: &mut Text) -> (Ctx, Pixmap) {
     };
     state.notes = Notes {
         open: true,
-        items: [("Sunucuyu yedekle", true), ("Yeni bölümü yükle", false), ("Akşam için market alışverişi yap, süt ve ekmeği unutma", false), ("Kargoyu ver", false)]
+        items: [("Sunucuyu yedekle", true), ("Yeni bölümü yükle", false), ("28 Aralık 09:30 dişçi randevusu", false), ("Akşam için market alışverişi yap, süt ve ekmeği unutma", false), ("18:00 kargoyu ver", false)]
             .map(|(t, done)| Note { text: t.into(), done })
             .to_vec(),
         ..Default::default()
@@ -261,7 +261,7 @@ pub fn main() {
         let (mut ctx, _) = demo(size, scale, &mut text);
         ctx.state.brightness = Some(0.72);
         demo_panels(&mut ctx);
-        for (name, which) in [("sistem", Panel::System), ("hizli", Panel::Quick), ("arama", Panel::Launcher), ("takvim", Panel::Calendar), ("tema", Panel::Themes), ("sehir", Panel::Calendar), ("mikser", Panel::Mixer)] {
+        for (name, which) in [("sistem", Panel::System), ("hizli", Panel::Quick), ("arama", Panel::Launcher), ("takvim", Panel::Calendar), ("tema", Panel::Themes), ("sehir", Panel::Calendar), ("mikser", Panel::Mixer), ("hesap", Panel::Launcher)] {
             let mut m = wp.clone();
             ctx.state.notes.open = false;
             for s in ui::all(&ctx).iter_mut() {
@@ -271,6 +271,7 @@ pub fn main() {
             let b = p.bounds(&ctx);
             match which {
                 Panel::System => drop(p.hover(&ctx, Some((b.w - 60.0, 118.0 + 36.0 * 2.0 + 20.0)))),
+                Panel::Launcher if name == "hesap" => "250*18 + %20".chars().for_each(|c| drop(p.key(&ctx, ui::Key::Char(c)))),
                 Panel::Launcher => "st".chars().for_each(|c| drop(p.key(&ctx, ui::Key::Char(c)))),
                 Panel::Quick | Panel::Themes => {}
                 Panel::Calendar if name == "sehir" => {
@@ -309,8 +310,8 @@ pub fn main() {
                     3 => (c.state.media, c.state.timer, c.state.shelf) = (song.clone(), Some(Timer::new(Kind::Count, 10, ago(137))), shelf[..3].to_vec()),
                     4 => c.state.shelf = shelf[..2].to_vec(),
                     5 => c.state.dropping = Some(3),
-                    6 => c.state.toast = Some(Toast { id: 1, app: "Sohbet".into(), title: "Ayşe".into(), body: "Akşam geliyor musun? Bilet aldım, yedide kapıda ol, geç kalırsan ararım".into(), icon: c.state.apps[3].icon.clone(), glyph: Icon::Bell, act: None }),
-                    7 => (c.state.toast, c.state.toasts_more) = (Some(Toast { id: 2, app: "Odak".into(), title: "Mola vakti, 5 dakika".into(), body: String::new(), icon: None, glyph: Icon::Coffee, act: None }), 2),
+                    6 => c.state.toast = Some(Toast { id: 1, app: "Sohbet".into(), title: "Ayşe".into(), body: "Akşam geliyor musun? Bilet aldım, yedide kapıda ol, geç kalırsan ararım".into(), icon: c.state.apps[3].icon.clone(), glyph: Icon::Bell, act: None, stay: false }),
+                    7 => (c.state.toast, c.state.toasts_more) = (Some(Toast { id: 2, app: "Odak".into(), title: "Mola vakti, 5 dakika".into(), body: String::new(), icon: None, glyph: Icon::Coffee, act: None, stay: false }), 2),
                     8 => open = Some(1),
                     9 => (c.state.timer, open) = (Some(Timer::new(Kind::Focus, 25, ago(400))), Some(1)),
                     10 => (c.state.timer, open) = (Some(Timer::new(Kind::Count, 90, ago(137))), Some(1)),
@@ -335,6 +336,51 @@ pub fn main() {
                 m.draw_pixmap(dx as i32, ((n % 7) as f32 * step) as i32, one.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
             }
             save(m, &format!("{out}/{file}-{name}.png"));
+        }
+        // Sozler, mikrofon, kulaklik, hatirlatma
+        {
+            let mut m = wp.clone();
+            let (mut c, _) = demo(size, scale, &mut text);
+            let song = c.state.media.take();
+            let lines = |s: &str| Words::Lines(Arc::new(crate::lyrics::lrc(s)));
+            let words = lines("[02:00.00] Işıklar sönerken yola çıktım\n[02:10.50] Gece uzun, yol bizim\n[02:20.00] Rüzgâr anlatır gerisini\n[03:00.00] son");
+            let long = lines("[02:10.50] Bu satır öyle uzun ki adaya sığmıyor, önce küçülüyor sonra kesiliyor işte\n[02:20.00] kısa");
+            let one = |n: &str, mic, cam| Use { key: n.into(), name: n.into(), mic, cam };
+            let set = Some(Headset { name: "Kulaklık".into(), percent: 80 });
+            let toast = |a: &str, t: &str, b: &str, g| Some(Toast::new(a, t, b, g));
+            for n in 0..15usize {
+                let s = &mut c.state;
+                (s.media, s.timer, s.toast, s.headset) = (None, None, None, None);
+                (s.uses, s.mic_off, s.words) = (Vec::new(), false, Words::None);
+                c.cfg.lyrics = false;
+                let mut open = None;
+                match n {
+                    0 => (s.media, s.words, c.cfg.lyrics) = (song.clone(), words.clone(), true),
+                    1 => (s.media, s.words, c.cfg.lyrics, s.uses) = (song.clone(), words.clone(), true, vec![one("Discord", true, false)]),
+                    2 => (s.media, s.words, c.cfg.lyrics) = (song.clone(), long.clone(), true),
+                    3 => (s.media, s.words, c.cfg.lyrics, open, s.headset) = (song.clone(), words.clone(), true, Some(0), set.clone()),
+                    4 => (s.media, s.words, c.cfg.lyrics, open) = (song.clone(), Words::Missing, true, Some(0)),
+                    5 => (s.media, s.headset, open) = (song.clone(), set.clone(), Some(0)),
+                    6 => (s.uses, open) = (vec![one("Discord", true, false), one("Google Chrome", true, true)], Some(3)),
+                    7 => (s.mic_off, s.uses, open) = (true, ["Discord", "Zoom", "Steam", "OBS Studio"].iter().map(|n| one(n, true, false)).collect(), Some(3)),
+                    8 => s.mic_off = true,
+                    9 => (s.uses, s.timer) = (vec![one("Discord", true, true)], Some(Timer::new(Kind::Count, 10, ago(137)))),
+                    10 => s.toast = toast("Hatırlatma · 18:00", "kargoyu ver", "Bitti saymak için tıkla", Icon::Alarm),
+                    11 => s.toast = toast("Kulaklık bağlandı", "WH-1000XM4", "Şarjı %80", Icon::Headphones),
+                    12 => s.toast = toast("Mikrofon", "Discord mikrofonunu açtı", "Susturmak için tıkla", Icon::Mic),
+                    13 => s.toast = toast("Ekrandaki yazı", "Kopyalandı", "Wi-Fi şifresi: kahve2027, misafir ağı akşam 11'de kapanır", Icon::Scan),
+                    _ => (s.media, open) = (song.clone(), Some(0)),
+                }
+                let mut i = ui::island::Island::new(&c);
+                if let Some(p) = open {
+                    i.force_open(&c, p);
+                }
+                let mut one = Pixmap::new(wp.width(), wp.height()).unwrap();
+                stamp(&mut one, &c, &mut i, &mut text);
+                let dx = ((n % 3) as f32 - 1.0) * wp.width() as f32 / 3.0;
+                m.draw_pixmap(dx as i32, ((n / 3) as f32 * 205.0 * scale) as i32, one.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+            }
+            save(m, &format!("{out}/{file}-ada-yeni.png"));
         }
         // Ada acilirken ve kapanirken ara kareler
         for mac in [true, false] {

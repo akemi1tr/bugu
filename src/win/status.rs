@@ -70,18 +70,33 @@ pub fn clock() -> (Clock, u32) {
 #[implement(IAudioEndpointVolumeCallback, IMMNotificationClient)]
 struct Watch {
     ui: Target,
-    msg: u32,
+    msg: Msgs,
+    /// Mikrofonu mu dinliyor, hoparloru mu?
+    mic: bool,
+}
+
+#[derive(Clone, Copy)]
+pub struct Msgs {
+    pub volume: u32,
+    /// Varsayilan cikis degisti
+    pub device: u32,
+    pub mic: u32,
+    /// Varsayilan mikrofon degisti
+    pub mic_device: u32,
+    /// Bir ses aygiti takildi ya da cikti
+    pub gear: u32,
 }
 
 impl IAudioEndpointVolumeCallback_Impl for Watch_Impl {
     fn OnNotify(&self, _: *mut AUDIO_VOLUME_NOTIFICATION_DATA) -> Result<()> {
-        self.ui.post(self.msg);
+        self.ui.post(if self.mic { self.msg.mic } else { self.msg.volume });
         Ok(())
     }
 }
 
 impl IMMNotificationClient_Impl for Watch_Impl {
     fn OnDeviceStateChanged(&self, _: &PCWSTR, _: DEVICE_STATE) -> Result<()> {
+        self.ui.post(self.msg.gear);
         Ok(())
     }
     fn OnDeviceAdded(&self, _: &PCWSTR) -> Result<()> {
@@ -93,7 +108,10 @@ impl IMMNotificationClient_Impl for Watch_Impl {
     fn OnDefaultDeviceChanged(&self, flow: EDataFlow, role: ERole, _: &PCWSTR) -> Result<()> {
         // Kulaklik takildi/cikti: yeni aygita baglan.
         if flow == eRender && role == eMultimedia {
-            self.ui.post(self.msg + 1);
+            self.ui.post(self.msg.device);
+        }
+        if flow == eCapture && role == eMultimedia {
+            self.ui.post(self.msg.mic_device);
         }
         Ok(())
     }
@@ -106,20 +124,25 @@ pub struct Audio {
     list: IMMDeviceEnumerator,
     cb: IAudioEndpointVolumeCallback,
     vol: Option<IAudioEndpointVolume>,
+    mic_cb: IAudioEndpointVolumeCallback,
+    mics: Vec<IAudioEndpointVolume>,
+    /// Bizim susturdugumuz mikrofonlar; acarken yalnizca bunlar acilir.
+    ours: Vec<IAudioEndpointVolume>,
 }
 
 impl Audio {
-    /// `msg`: ses degisti, `msg + 1`: varsayilan aygit degisti.
-    pub fn new(ui: Target, msg: u32) -> Option<Self> {
+    pub fn new(ui: Target, msg: Msgs) -> Option<Self> {
         unsafe {
             let list: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
-            let cb: IAudioEndpointVolumeCallback = Watch { ui, msg }.into();
-            let dev: IMMNotificationClient = Watch { ui, msg }.into();
+            let cb: IAudioEndpointVolumeCallback = Watch { ui, msg, mic: false }.into();
+            let mic_cb: IAudioEndpointVolumeCallback = Watch { ui, msg, mic: true }.into();
+            let dev: IMMNotificationClient = Watch { ui, msg, mic: false }.into();
             let _ = list.RegisterEndpointNotificationCallback(&dev);
             // Bildirimler program boyunca surer.
             std::mem::forget(dev);
-            let mut a = Self { list, cb, vol: None };
+            let mut a = Self { list, cb, vol: None, mic_cb, mics: Vec::new(), ours: Vec::new() };
             a.rebind();
+            a.rebind_mic();
             Some(a)
         }
     }
@@ -137,6 +160,45 @@ impl Audio {
                 let _ = v.RegisterControlChangeNotify(&self.cb);
             }
         }
+    }
+    /// Takili mikrofonlari bulur ve baska yerden acilip kapanmalarini dinler.
+    pub fn rebind_mic(&mut self) {
+        unsafe {
+            for m in self.mics.drain(..) {
+                let _ = m.UnregisterControlChangeNotify(&self.mic_cb);
+            }
+            let Ok(all) = self.list.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE) else { return };
+            for i in 0..all.GetCount().unwrap_or(0) {
+                if let Ok(m) = all.Item(i).and_then(|d| d.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None)) {
+                    let _ = m.RegisterControlChangeNotify(&self.mic_cb);
+                    self.mics.push(m);
+                }
+            }
+        }
+    }
+    /// Takili mikrofonlarin hepsi susturulmus mu?
+    pub fn mic_off(&self) -> bool {
+        !self.mics.is_empty() && self.mics.iter().all(|m| unsafe { m.GetMute() }.is_ok_and(|b| b.as_bool()))
+    }
+    /// Butun mikrofonlari birden susturur ya da acar. Olmadiysa false (mikrofon yok gibi).
+    pub fn set_mic(&mut self, off: bool) -> bool {
+        let set = |m: &IAudioEndpointVolume, b: bool| unsafe { m.SetMute(b, std::ptr::null()).is_ok() };
+        if off {
+            for m in &self.mics {
+                if unsafe { m.GetMute() }.is_ok_and(|b| !b.as_bool()) && set(m, true) {
+                    self.ours.push(m.clone());
+                }
+            }
+        } else {
+            for m in std::mem::take(&mut self.ours) {
+                set(&m, false);
+            }
+            // Baska yerden susturulmus olabilir: hala hepsi kapaliysa hepsini ac.
+            if self.mic_off() {
+                self.mics.iter().for_each(|m| { let _ = set(m, false); });
+            }
+        }
+        self.mic_off() == off
     }
     pub fn get(&self) -> Option<Volume> {
         unsafe {

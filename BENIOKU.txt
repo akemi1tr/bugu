@@ -2,7 +2,8 @@ BUĞU
 ====
 Windows'un üstüne giydirilen hafif bir arayüz: dock, dinamik ada, üst bar,
 hızlı arama, sistem paneli, hızlı ayarlar, takvim, hava durumu, temalar,
-yapılacaklar kutusu, sayaç, dosya rafı, oyun modu ve uygulama sesleri.
+yapılacaklar kutusu, hatırlatma, sayaç, dosya rafı, oyun modu, uygulama
+sesleri, şarkı sözleri, mikrofon uyarısı ve ekrandan yazı kopyalama.
 Windows dosyalarına dokunmaz. Kapatınca eski görünüm geri gelir.
 
 BAŞLATMA
@@ -19,6 +20,9 @@ KAPATMA
 KISAYOLLAR
   Ctrl + Boşluk           Hızlı arama
   Ctrl + Shift + Boşluk   Sistem paneli (ne ne kadar kullanıyor)
+  Win + Ctrl + Y          Ekrandaki yazıyı kopyala
+  Win + Ctrl + T          Öndeki pencereyi hep üstte tut / bırak
+  Alt basılı + sürükle    Pencereyi neresinden tutarsan oradan taşı
   Ctrl + Boşluk'u VS Code gibi programlar da kullanıyor. Çakışırsa ayardan değiştir.
 
 FARE
@@ -37,6 +41,43 @@ SAYAÇ VE ODAK
   Üstünde fare tekerleği: bir dakika ekle / çıkar.
   Odak: 25 dakika çalış, 5 dakika mola, böyle döner. Süreleri ayardan değişir.
   Süre bitince ada haber verir ve kısa bir zil çalar.
+
+HESAP MAKİNESİ
+  Arama kutusuna (Ctrl + Boşluk) işlemi yaz: 250*18, 1.200/3, 450 + %20.
+  Sonuç altında çıkar, Enter'a basınca kopyalanır.
+
+ŞARKI SÖZLERİ
+  Adayı aç, müzik sayfasında sağ üstteki tırnak düğmesine bas.
+  Sözler şarkıyla birlikte adada akar; bir daha basınca kapanır.
+  Açıkken çalan şarkının adı, sanatçısı ve süresi lrclib.net'e sorulur.
+  Kapalıyken hiçbir şey gitmez. Az bilinen şarkılarda söz çıkmayabilir.
+
+MİKROFON VE KAMERA
+  Bir uygulama mikrofonunu ya da kameranı açınca ada haber verir; kullandığı
+  sürece adada ve üst barda turuncu mikrofon, kamera için adada yeşil simge durur.
+  Üst bardaki simgeye tıkla: mikrofon bütün uygulamalar için susar, bir daha
+  tıkla: açılır. Adadaki simge kimin dinlediğini gösterir. Hızlı ayarlarda da
+  düğmesi var. Buğu'yu kapatsan da mikrofon son halinde kalır.
+
+KULAKLIK ŞARJI
+  Bluetooth kulaklık bağlanınca adada şarjı görünür, %20'ye inince haber verir.
+  Müzik sayfasında da yazar. Kulaklığın şarjını Windows'un kendi Bluetooth
+  ayarında göremiyorsan burada da çıkmaz.
+
+EKRANDAKİ YAZIYI KOPYALAMA
+  Win + Ctrl + Y'ye bas ya da Hızlı ayarlar > Yazı kopyala. Ekran donar;
+  yazının üstünü fareyle çiz, yazı kopyalanır. Esc ya da sağ tık: vazgeç.
+  Resimde, videoda, seçilemeyen her yerde olur. Görüntü bilgisayarından çıkmaz,
+  Windows'un kendi okuyucusu okur. En iyi, Windows'un dilindeki yazıları tanır.
+
+ALT İLE TAŞIMA VE HEP ÜSTTE TUTMA
+  Sol Alt'a basılı tut, pencereyi neresinden istersen tutup sürükle.
+  Tam boy pencere küçülüp farenin altına gelir. Oyunda ve tam ekranda kapanır.
+  Photoshop gibi Alt'ı kendisi kullanan programlarda çalışmaz; listeyi ayar
+  dosyasında alt_tasima_haric satırından değiştirebilirsin.
+  Hep üstte: Win + Ctrl + T, ya da dock'ta simgeye sağ tık > Hep üstte tut.
+  Windows 11'de o pencerenin kenarı renkli olur.
+  Yönetici olarak açılmış programlarda bu ikisi çalışmaz.
 
 DOSYA RAFI
   Dosyayı adanın üstüne sürükleyip bırak, orada beklesin.
@@ -67,8 +108,9 @@ TAKVİM VE HAVA DURUMU
   Saate bas. Oklarla ya da fare tekerleğiyle aylar arasında gez,
   ay adına bas: bugüne dön. Resmî tatiller renkli görünür.
   Hava durumu için alttaki satıra bas, şehrini yaz, Enter'a bas, listeden seç.
-  Şehir seçmezsen program internete hiç bağlanmaz. Seçersen yarım saatte bir
-  Open-Meteo.com'dan bakar; oraya yalnızca şehrin adı ve konumu gider.
+  Şehir seçersen yarım saatte bir Open-Meteo.com'dan bakar; oraya yalnızca
+  şehrin adı ve konumu gider. Şehir seçmez, şarkı sözlerini de açmazsan
+  program internete hiç bağlanmaz.
 
 TEMALAR
   Hızlı ayarlar > Temalar, ya da dock'ta boş yere sağ tık > Temalar.
@@ -85,6 +127,12 @@ YAPILACAKLAR
   Yazıya tıkla: düzenle. Satırın sağındaki çarpı: sil.
   Çöp kutusu bitenleri temizler, iğne kutuyu hep üstte tutar.
   Başlığından tutup istediğin yere sürükle.
+  Hatırlatma: işin içine saat yaz, saati gelince ada haber verir ve zil çalar.
+    18:00 kargoyu ver            yarın 09:00 toplantı
+    28 Aralık 14:30 dişçi        cuma 20:00 maç
+  Habere tıklarsan iş bitti sayılır. Günü olmayan hatırlatma, sen bitirene
+  kadar her gün aynı saatte tekrar gelir. Bilgisayar kapalıyken saati geçerse
+  açılınca söyler.
 
 AYARLAR
   Dock'ta boş yere sağ tık > Ayar dosyasını aç. Kaydettiğin an uygulanır.
@@ -97,6 +145,10 @@ AYARLAR
   bildirimler         hayir yaparsan Windows bildirimleri adada çıkmaz
   odak_dakika = 25    mola_dakika = 5
   oyun_otomatik       evet yaparsan oyun modu kendiliğinden açılır
+  sarki_sozleri       evet yaparsan sözler adada akar
+  mikrofon_uyarisi    hayir yaparsan mikrofon ve kamera takip edilmez
+  alt_tasima          hayir yaparsan Alt ile taşıma kapanır
+  ustte_tut_tusu      yazi_oku_tusu   kısayolları değiştirir, yok: kapalı
   Eski ayarların durur, yeni satırlar dosyana kendiliğinden eklenir.
   Dosyalar: %APPDATA%\Bugu  (ayarlar.ini, notlar.txt, raf.txt;
   hata olursa hata.txt)
@@ -113,4 +165,4 @@ KAYNAK KOD
   istediği Visual Studio derleme araçlarıyla birlikte)
 
 Yazı tipi Urbanist (OFL), simgeler Phosphor (MIT). Metinleri lisanslar klasöründe.
-Hava durumu verisi: Open-Meteo.com (CC BY 4.0).
+Hava durumu verisi: Open-Meteo.com (CC BY 4.0). Şarkı sözleri: lrclib.net.
