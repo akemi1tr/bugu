@@ -1,0 +1,116 @@
+BUĞU
+====
+Windows'un üstüne giydirilen hafif bir arayüz: dock, dinamik ada, üst bar,
+hızlı arama, sistem paneli, hızlı ayarlar, takvim, hava durumu, temalar,
+yapılacaklar kutusu, sayaç, dosya rafı, oyun modu ve uygulama sesleri.
+Windows dosyalarına dokunmaz. Kapatınca eski görünüm geri gelir.
+
+BAŞLATMA
+  Klasörü istediğin yere çıkar, bugu.exe'ye çift tıkla.
+  Program imzalı olmadığı için Windows ilk açılışta uyarabilir:
+  "Ek bilgi" > "Yine de çalıştır".
+
+KAPATMA
+  Dock'ta boş bir yere sağ tık > Buğu'yu kapat
+  ya da Ctrl + Alt + Shift + Q
+  ya da bugu.exe'yi ikinci kez aç, "Kapatılsın mı?" diye sorar.
+  Görev çubuğu bir sebeple gelmezse: gorev-cubugunu-geri-getir.bat
+
+KISAYOLLAR
+  Ctrl + Boşluk           Hızlı arama
+  Ctrl + Shift + Boşluk   Sistem paneli (ne ne kadar kullanıyor)
+  Ctrl + Boşluk'u VS Code gibi programlar da kullanıyor. Çakışırsa ayardan değiştir.
+
+FARE
+  Dock simgesi     sol tık aç / küçült, orta tık yeni pencere, sağ tık menü
+                   üstünde biraz bekle: açık pencerelerin önizlemesi çıkar.
+                   Önizlemeye tıkla, o pencere gelsin; çarpıya bas, kapansın.
+  Ada              tıkla, büyüsün. Sağındaki üç düğme: müzik, sayaç, dosya rafı
+  Üst bar, sağdan  zil bildirimler, saat takvim ve hava durumu,
+                   ağ ve ses hızlı ayarlar, gösterge sistem paneli,
+                   tik yapılacaklar, dört kare masaüstü simgelerini
+                   gizler / geri getirir, ok asıl görev çubuğunu gösterir.
+                   Ses simgesine sağ tık: uygulama sesleri
+
+SAYAÇ VE ODAK
+  Adaya tıkla, saat düğmesine bas. Bir dakikaya bas, başlasın.
+  Üstünde fare tekerleği: bir dakika ekle / çıkar.
+  Odak: 25 dakika çalış, 5 dakika mola, böyle döner. Süreleri ayardan değişir.
+  Süre bitince ada haber verir ve kısa bir zil çalar.
+
+DOSYA RAFI
+  Dosyayı adanın üstüne sürükleyip bırak, orada beklesin.
+  Sonra adadan tutup istediğin yere sürükle; "Hepsini sürükle" hepsini taşır.
+  Bıraktığın yere kopyası gider. Shift'e basılı tutarsan taşınır.
+  Çift tık dosyayı açar. Çarpı ve "Boşalt" yalnızca raftan çıkarır,
+  dosyanın kendisi silinmez.
+
+WINDOWS BİLDİRİMLERİ
+  Gelen bildirim adada görünür. Tıkla: açılsın. Çarpı: kapansın.
+  Windows ilk seferde izin isteyebilir. İzin yoksa ada bunu söyler,
+  tıklayınca izin ayarı açılır.
+  Aynı bildirim sağ altta da çıkıyorsa Windows'ta "Rahatsız etme"yi aç.
+  İstemezsen: dock'ta boş yere sağ tık > Windows bildirimleri adada.
+
+OYUN MODU
+  Hızlı ayarlar > Oyun modu. Windows'u en yüksek güce alır, ekran kararmaz,
+  bildirimler susar. Kapatınca güç ayarın eski haline döner.
+  Oyun açılınca kendiliğinden açılsın istersen: dock'ta boş yere sağ tık >
+  Oyun açılınca kendiliğinden açılsın.
+
+UYGULAMA SESLERİ
+  Üst bardaki ses simgesine sağ tık, ya da Hızlı ayarlar > Sesler.
+  Çubuğu sürükle ya da üstünde tekerleği çevir. Simgeye bas: sustur.
+  Listede yalnızca o an sesi açık olan uygulamalar çıkar.
+
+TAKVİM VE HAVA DURUMU
+  Saate bas. Oklarla ya da fare tekerleğiyle aylar arasında gez,
+  ay adına bas: bugüne dön. Resmî tatiller renkli görünür.
+  Hava durumu için alttaki satıra bas, şehrini yaz, Enter'a bas, listeden seç.
+  Şehir seçmezsen program internete hiç bağlanmaz. Seçersen yarım saatte bir
+  Open-Meteo.com'dan bakar; oraya yalnızca şehrin adı ve konumu gider.
+
+TEMALAR
+  Hızlı ayarlar > Temalar, ya da dock'ta boş yere sağ tık > Temalar.
+  "Duvar kâğıdı" teması rengini duvar kâğıdından alır, o değişince uyar.
+  Saydamlık ve ada biçimi de aynı yerden ayarlanır.
+
+MASAÜSTÜ SİMGELERİ
+  Üst bardaki dört kareli düğme simgeleri tek tıkla gizler, bir daha basınca
+  geri getirir. Dosyaların silinmez, yerinden oynamaz. Buğu'yu gizliyken
+  kapatırsan: masaüstünde sağ tık > Görünüm > Masaüstü simgelerini göster.
+
+YAPILACAKLAR
+  Alttaki satıra yaz, Enter'a bas. Kutucuğa tıkla: bitti.
+  Yazıya tıkla: düzenle. Satırın sağındaki çarpı: sil.
+  Çöp kutusu bitenleri temizler, iğne kutuyu hep üstte tutar.
+  Başlığından tutup istediğin yere sürükle.
+
+AYARLAR
+  Dock'ta boş yere sağ tık > Ayar dosyasını aç. Kaydettiğin an uygulanır.
+  saydamlik = 45      0 buzlu cam, 90 neredeyse tamamen saydam
+  vurgu_rengi         tiklerin ve çizgilerin rengi
+  animasyon_hizi      100 normal, 200 iki kat hızlı
+  ada_stili           mac ya da cam
+  pencere_onizleme    hayir yaparsan dock önizlemesi çıkmaz
+  sehir               hava durumu şehri, boşsa kapalı
+  bildirimler         hayir yaparsan Windows bildirimleri adada çıkmaz
+  odak_dakika = 25    mola_dakika = 5
+  oyun_otomatik       evet yaparsan oyun modu kendiliğinden açılır
+  Eski ayarların durur, yeni satırlar dosyana kendiliğinden eklenir.
+  Dosyalar: %APPDATA%\Bugu  (ayarlar.ini, notlar.txt, raf.txt;
+  hata olursa hata.txt)
+
+BİLİNEN SINIRLAR
+  Yalnızca ana ekranda çalışır.
+  Harici ekranda parlaklık, ekran DDC/CI destekliyorsa görünür.
+
+KAYNAK KOD
+  kaynak.zip içinde. Yeni parça eklemek için: src/ui altına yeni dosya aç,
+  Surface özelliğini yaz, src/ui/mod.rs içindeki all() ya da panel() listesine ekle.
+  Windows işlemleri src/win altında, ekrana çizilen her şey src/ui altında.
+  Derleme: cargo build --release   (Rust: https://rustup.rs, Windows'ta kurarken
+  istediği Visual Studio derleme araçlarıyla birlikte)
+
+Yazı tipi Urbanist (OFL), simgeler Phosphor (MIT). Metinleri lisanslar klasöründe.
+Hava durumu verisi: Open-Meteo.com (CC BY 4.0).

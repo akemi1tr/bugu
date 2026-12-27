@@ -1,0 +1,347 @@
+//! Saydam pencere: icerik bizim bellegimizde cizilir, Windows onu ekran kartinda birlestirir.
+
+use crate::gfx::{Canvas, GlassCache};
+use crate::state::{Ctx, Panel};
+use crate::text::Text;
+use crate::ui::{Appear, Surface};
+use std::cell::RefCell;
+use windows::core::w;
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+/// Pencere yordami is yapmaz, yalnizca olayi siraya koyar. Boylece menu acikken gelen
+/// olaylar programin durumuna ic ice giremez.
+#[derive(Clone, Copy)]
+pub struct Event {
+    pub hwnd: HWND,
+    pub msg: u32,
+    pub w: usize,
+    pub l: isize,
+}
+
+thread_local! {
+    static QUEUE: RefCell<Vec<Event>> = const { RefCell::new(Vec::new()) };
+}
+
+pub fn push(e: Event) {
+    QUEUE.with_borrow_mut(|q| {
+        // Ust uste binen fare hareketlerinin yalnizca sonuncusu onemli.
+        if e.msg == WM_MOUSEMOVE {
+            if let Some(l) = q.last_mut() {
+                if l.msg == WM_MOUSEMOVE && l.hwnd == e.hwnd {
+                    *l = e;
+                    return;
+                }
+            }
+        }
+        q.push(e);
+    });
+}
+
+/// Islenmeyi bekleyen olay var mi? Windows bazi olaylari cizim sirasinda da iletebilir.
+pub fn pending() -> bool {
+    QUEUE.with_borrow(|q| !q.is_empty())
+}
+
+pub fn events() -> Vec<Event> {
+    QUEUE.with_borrow_mut(std::mem::take)
+}
+
+unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    let ev = Event { hwnd, msg, w: wp.0, l: lp.0 };
+    match msg {
+        WM_MOUSEACTIVATE => {
+            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+            LRESULT(if ex & WS_EX_NOACTIVATE.0 != 0 { MA_NOACTIVATE } else { MA_ACTIVATE } as isize)
+        }
+        // Oturum kapaniyor: siraya koyacak vakit yok, cubugu hemen geri getir.
+        WM_ENDSESSION => {
+            if wp.0 != 0 {
+                super::taskbar::restore();
+                super::game::restore();
+            }
+            LRESULT(0)
+        }
+        WM_CLOSE => {
+            push(ev);
+            LRESULT(0)
+        }
+        WM_SYSCHAR | WM_SYSKEYDOWN if wp.0 != VK_F4 => LRESULT(0),
+        _ => {
+            if msg != WM_PAINT && msg != WM_NCHITTEST && msg != WM_SETCURSOR {
+                push(ev);
+            }
+            DefWindowProcW(hwnd, msg, wp, lp)
+        }
+    }
+}
+
+const VK_F4: usize = 0x73;
+
+pub fn register_class() {
+    unsafe {
+        let c = WNDCLASSEXW {
+            cbSize: size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(wndproc),
+            hInstance: GetModuleHandleW(None).unwrap_or_default().into(),
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            lpszClassName: w!("BuguPencere"),
+            ..Default::default()
+        };
+        RegisterClassExW(&c);
+    }
+}
+
+pub fn create(ex: WINDOW_EX_STYLE) -> windows::core::Result<HWND> {
+    unsafe {
+        CreateWindowExW(
+            ex,
+            w!("BuguPencere"),
+            w!("Buğu"),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            Some(GetModuleHandleW(None)?.into()),
+            None,
+        )
+    }
+}
+
+/// Windows'un dogrudan okuyabildigi piksel tamponu.
+struct Dib {
+    dc: HDC,
+    bmp: HBITMAP,
+    old: HGDIOBJ,
+    bits: *mut u8,
+    w: u32,
+    h: u32,
+}
+
+impl Dib {
+    fn new(w: u32, h: u32) -> Option<Self> {
+        unsafe {
+            let bi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: w as i32,
+                    biHeight: -(h as i32),
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let dc = CreateCompatibleDC(None);
+            let mut bits = std::ptr::null_mut();
+            let Ok(bmp) = CreateDIBSection(Some(dc), &bi, DIB_RGB_COLORS, &mut bits, None, 0) else {
+                let _ = DeleteDC(dc);
+                return None;
+            };
+            let old = SelectObject(dc, bmp.into());
+            Some(Self { dc, bmp, old, bits: bits as *mut u8, w, h })
+        }
+    }
+}
+
+impl Drop for Dib {
+    fn drop(&mut self) {
+        unsafe {
+            SelectObject(self.dc, self.old);
+            let _ = DeleteObject(self.bmp.into());
+            let _ = DeleteDC(self.dc);
+        }
+    }
+}
+
+pub struct Win {
+    pub hwnd: HWND,
+    pub surf: Box<dyn Surface>,
+    pub panel: Option<Panel>,
+    pub dirty: bool,
+    /// Not kutusu gibi serbest pencere.
+    pub floating: bool,
+    /// Dock'un ustundeki pencere onizleme karti.
+    pub card: bool,
+    on_top: bool,
+    /// Acilis ve kapanis hareketi; yeniden cizim gerektirmez, Windows pencereyi kaydirir.
+    life: Appear,
+    pub tracking: bool,
+    pub pressed: bool,
+    /// Ekrandaki sol ust kose, fiziksel piksel.
+    pub pos: (i32, i32),
+    dib: Option<Dib>,
+    cache: GlassCache,
+    shown: bool,
+}
+
+impl Win {
+    pub fn new(surf: Box<dyn Surface>, panel: Option<Panel>, ctx: &Ctx) -> windows::core::Result<Self> {
+        let floating = surf.floating(ctx);
+        let mut ex = WS_EX_LAYERED | WS_EX_TOOLWINDOW;
+        if floating != Some(false) {
+            ex |= WS_EX_TOPMOST;
+        }
+        if panel.is_none() && floating.is_none() {
+            // Dock'a basmak calistigin pencerenin odagini calmasin.
+            ex |= WS_EX_NOACTIVATE;
+        }
+        let b = surf.bounds(ctx);
+        let life = Appear::new(match panel {
+            Some(_) => -14.0,
+            None if floating.is_some() => -14.0,
+            // Dock alttan, ust bar ve ada ustten gelir.
+            None if b.y > ctx.screen.1 / 2.0 => 70.0,
+            None => -50.0,
+        });
+        let hwnd = create(ex)?;
+        if surf.takes_files() {
+            super::shelf::accept(hwnd);
+        }
+        Ok(Self {
+            life,
+            hwnd,
+            surf,
+            panel,
+            dirty: true,
+            on_top: floating != Some(false),
+            floating: floating.is_some(),
+            card: false,
+            tracking: false,
+            pressed: false,
+            pos: (0, 0),
+            dib: None,
+            cache: GlassCache::default(),
+            shown: false,
+        })
+    }
+
+    pub fn card(surf: Box<dyn Surface>, ctx: &Ctx) -> windows::core::Result<Self> {
+        let mut w = Self::new(surf, None, ctx)?;
+        w.card = true;
+        w.life = Appear::new(12.0);
+        Ok(w)
+    }
+
+    /// Acilis/kapanis hareketinin su anki hali: gorunurluk ve dikey kayma (piksel).
+    pub fn pose(&self, ctx: &Ctx) -> (f32, i32) {
+        (self.life.alpha(), (self.life.slide() * ctx.scale).round() as i32)
+    }
+
+    /// Animasyonu ilerletir, gerekiyorsa cizer. Hareket suruyorsa true.
+    pub fn frame(&mut self, ctx: &Ctx, screen: (i32, i32), text: &mut Text, dt: f32) -> bool {
+        let mut moving = self.surf.tick(ctx, dt);
+        self.dirty |= moving;
+        let mut place = self.life.tick(ctx, dt);
+        moving |= place;
+        let (alpha, dy) = (self.life.alpha(), self.life.slide());
+        if self.dirty && self.floating {
+            // Kutudaki igneye basildiysa ustte durma ozelligini degistir.
+            let top = self.surf.floating(ctx) == Some(true);
+            if top != self.on_top {
+                self.on_top = top;
+                unsafe {
+                    let z = if top { HWND_TOPMOST } else { HWND_NOTOPMOST };
+                    let _ = SetWindowPos(self.hwnd, Some(z), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                }
+            }
+        }
+        if self.dirty {
+            self.dirty = false;
+            self.paint(ctx, screen, text);
+            place = true;
+            // Cizim sirasinda baslayan hareket de (ornegin kutunun boyu) devam etsin.
+            moving |= self.surf.tick(ctx, 0.0);
+        }
+        if place {
+            self.present(alpha, (dy * ctx.scale).round() as i32);
+        }
+        moving
+    }
+
+    fn paint(&mut self, ctx: &Ctx, screen: (i32, i32), text: &mut Text) {
+        let b = self.surf.bounds(ctx);
+        let (w, h) = ((b.w * ctx.scale).ceil().max(1.0) as u32, (b.h * ctx.scale).ceil().max(1.0) as u32);
+        let local = ((b.x * ctx.scale).round(), (b.y * ctx.scale).round());
+        self.pos = (screen.0 + local.0 as i32, screen.1 + local.1 as i32);
+        if self.dib.as_ref().is_none_or(|d| (d.w, d.h) != (w, h)) {
+            self.dib = Dib::new(w, h);
+        }
+        let Some(d) = &mut self.dib else { return };
+        let px = unsafe { std::slice::from_raw_parts_mut(d.bits, (w * h * 4) as usize) };
+        if let Some(mut c) = Canvas::new(px, w, h, ctx.scale, local, text, &mut self.cache) {
+            self.surf.paint(ctx, &mut c);
+        }
+    }
+
+    fn present(&mut self, alpha: f32, dy: i32) {
+        let Some(d) = &self.dib else { return };
+        unsafe {
+            let blend = BLENDFUNCTION {
+                BlendOp: AC_SRC_OVER as u8,
+                SourceConstantAlpha: (alpha * 255.0).round() as u8,
+                AlphaFormat: AC_SRC_ALPHA as u8,
+                ..Default::default()
+            };
+            let _ = UpdateLayeredWindow(
+                self.hwnd,
+                None,
+                Some(&POINT { x: self.pos.0, y: self.pos.1 + dy }),
+                Some(&SIZE { cx: d.w as i32, cy: d.h as i32 }),
+                Some(d.dc),
+                Some(&POINT::default()),
+                COLORREF(0),
+                Some(&blend),
+                ULW_ALPHA,
+            );
+            if !self.shown {
+                self.shown = true;
+                let _ = ShowWindow(self.hwnd, if self.panel.is_some() { SW_SHOW } else { SW_SHOWNOACTIVATE });
+            }
+        }
+    }
+
+    pub fn close(&mut self) {
+        if !self.life.closing() {
+            self.life.close();
+        }
+    }
+    pub fn closing(&self) -> bool {
+        self.life.closing()
+    }
+    pub fn closed(&self) -> bool {
+        self.life.closed()
+    }
+
+    pub fn set_visible(&mut self, on: bool) {
+        if self.shown == on {
+            return;
+        }
+        self.shown = on;
+        unsafe {
+            let _ = ShowWindow(self.hwnd, if on { SW_SHOWNOACTIVATE } else { SW_HIDE });
+        }
+        if on {
+            // Oyundan donunce parcalar yine suzulerek gelir.
+            let from = self.life.from();
+            self.life = Appear::new(from);
+        }
+        self.dirty |= on;
+    }
+}
+
+impl Drop for Win {
+    fn drop(&mut self) {
+        unsafe {
+            if self.surf.takes_files() {
+                super::shelf::refuse(self.hwnd);
+            }
+            let _ = DestroyWindow(self.hwnd);
+        }
+    }
+}

@@ -1,0 +1,2075 @@
+//! Windows katmani: ana dongu ve olaylarin parcalara dagitilmasi.
+
+mod apps;
+mod desk;
+mod game;
+mod image;
+mod media;
+mod mixer;
+mod sampler;
+mod shelf;
+mod sky;
+mod status;
+mod taskbar;
+mod thumb;
+mod toast;
+mod util;
+mod window;
+mod worker;
+
+use crate::config::{Config, Pin};
+use crate::gfx::{Backdrop, Rgba};
+use crate::icons::Icon;
+use crate::state::*;
+use crate::anim::Spring;
+use crate::text::Text;
+use crate::theme::Look;
+use crate::timer::{Kind, Timer};
+use crate::ui::{self, Button, Key};
+use std::collections::{HashSet, VecDeque};
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, Sender};
+use std::time::{Duration, Instant, SystemTime};
+use util::*;
+use window::{Event, Win};
+use windows::core::{w, HSTRING, PCWSTR};
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Dwm::DwmFlush;
+use windows::Win32::Storage::FileSystem::*;
+use windows::Win32::System::LibraryLoader::*;
+use windows::Win32::System::Ole::OleInitialize;
+use windows::Win32::System::Power::*;
+use windows::Win32::System::Shutdown::LockWorkStation;
+use windows::Win32::System::SystemServices::*;
+use windows::Win32::System::Threading::*;
+use windows::Win32::UI::Accessibility::*;
+use windows::Win32::UI::HiDpi::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::Shell::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+const M_MEDIA: u32 = WM_APP + 1;
+const M_VOLUME: u32 = WM_APP + 2; // +3: ses aygiti degisti
+const M_NET: u32 = WM_APP + 4;
+const M_WORKER: u32 = WM_APP + 5;
+const M_SAMPLE: u32 = WM_APP + 6;
+const M_BRIGHT: u32 = WM_APP + 7;
+const M_APPBAR: u32 = WM_APP + 8;
+const M_TRAY: u32 = WM_APP + 9;
+const M_QUIT: u32 = WM_APP + 10;
+const M_FRONT: u32 = WM_APP + 11;
+const M_SKY: u32 = WM_APP + 12;
+/// Adanin ustunde dosya surukleniyor; w: kac dosya, 0 = ayrildi
+const M_DRAG: u32 = WM_APP + 13;
+const M_DROP: u32 = WM_APP + 14;
+const M_TOAST: u32 = WM_APP + 15;
+const M_MIX: u32 = WM_APP + 16;
+
+const T_CLOCK: usize = 1;
+const T_MEDIA: usize = 2;
+const T_SCAN: usize = 3;
+const T_REBUILD: usize = 4;
+const T_PEEK: usize = 5;
+const T_CARD: usize = 6;
+const T_RELOAD: usize = 7;
+const T_ALARM: usize = 8;
+const T_TOAST: usize = 9;
+
+/// Bir haber adada bu kadar ms durur; arkasinda bekleyen varsa daha kisa.
+const TOAST_MS: u32 = 6500;
+const TOAST_SHORT: u32 = 3500;
+
+const SKY_EVERY: Duration = Duration::from_secs(30 * 60);
+const SKY_RETRY: Duration = Duration::from_secs(3 * 60);
+/// Bundan eski hava durumu gosterilmez.
+const SKY_OLD: Duration = Duration::from_secs(3 * 60 * 60);
+
+const FONTS: [&str; 6] = ["segoeui.ttf", "seguisym.ttf", "YuGothM.ttc", "malgun.ttf", "msyh.ttc", "seguiemj.ttf"];
+
+/// Tema degisirken eski renkten yeniye yumusak gecis.
+struct Fade {
+    from: Look,
+    to: Look,
+    t: Spring,
+    /// Son adimdan beri gecen sure
+    since: f32,
+}
+
+/// Renk degisince butun camlar bastan cizilir; saniyede 30 adim goze ayni gorunur, isi cok azaltir.
+const FADE_STEP: f32 = 1.0 / 30.0;
+
+struct App {
+    ctx: Ctx,
+    text: Text,
+    wins: Vec<Win>,
+    core: HWND,
+    screen: RECT,
+    tracker: apps::Tracker,
+    asked_icons: HashSet<String>,
+    media: media::Link,
+    audio: Option<status::Audio>,
+    jobs: Sender<worker::Job>,
+    done: Receiver<worker::Done>,
+    sampler: Option<sampler::Sampler>,
+    bright: Option<worker::Brightness>,
+    /// Kibarca kapanmasi istenen programlar.
+    asked: HashSet<String>,
+    bars: Vec<taskbar::AppBar>,
+    config_file: PathBuf,
+    wallpaper_time: Option<SystemTime>,
+    hidden: bool,
+    was_full: bool,
+    /// Asil gorev cubugu gecici olarak gosteriliyor.
+    peek: bool,
+    /// Asil gorev cubugu acikken kac kontroldur baska yerde calisiliyor.
+    away: u32,
+    last: Option<Instant>,
+    fade: Option<Fade>,
+    /// Onizleme karti: farenin ustunde durdugu uygulama, fare kartin icinde mi,
+    /// ve tiklandigi icin yeniden acilmamasi gereken uygulama.
+    card_want: Option<(String, f32)>,
+    card_in: bool,
+    card_off: Option<String>,
+    thumbs: Vec<thumb::Thumb>,
+    sky: (Sender<sky::Out>, Receiver<sky::Out>),
+    sky_busy: bool,
+    /// Son deneme ve son basarili cevap
+    sky_try: Option<Instant>,
+    sky_ok: Option<Instant>,
+    find_seq: u32,
+    /// Siradaki haberler, son verilen numara, oyun sirasinda gelip gosterilmeyen bildirimler
+    toasts: VecDeque<Toast>,
+    toast_id: u64,
+    missed: u32,
+    notes: (Sender<toast::Out>, Receiver<toast::Out>),
+    note_link: Option<toast::Link>,
+    /// Bildirimler menuden acildi: sonucu soyle.
+    tell_access: bool,
+    /// Oyun modu kendiliginden acildi; oyun kapaninca kapanir.
+    game_auto: bool,
+    mixer: Option<mixer::Mixer>,
+    /// Uygulama sesi en son ne zaman bizden degisti
+    mix_at: Option<Instant>,
+    shell_msg: u32,
+    explorer_msg: u32,
+    quit: bool,
+}
+
+pub fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    match args.get(1).map(String::as_str) {
+        Some("--bekci") => return taskbar::guard(args.get(2).and_then(|p| p.parse().ok()).unwrap_or(0)),
+        Some("--geri-al") => {
+            game::restore();
+            return taskbar::restore();
+        }
+        _ => {}
+    }
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let _m = CreateMutexW(None, false, w!("BuguTekKopya"));
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            return already_running();
+        }
+        // Surukle birak icin OLE gerekir; ayni zamanda COM'u da kurar.
+        let _ = OleInitialize(None);
+    }
+    // Gecen sefer yarim kalan bir oyun modu varsa guc ayarini duzelt.
+    game::restore();
+    // Hata olursa sebebi dosyaya yaz ve gorev cubugunu her durumda geri getir.
+    let log = data_dir().join("hata.txt");
+    std::panic::set_hook(Box::new(move |i| {
+        let _ = std::fs::write(&log, format!("Buğu {}\n{i}\n", env!("CARGO_PKG_VERSION")));
+        taskbar::restore();
+        game::restore();
+    }));
+    let ok = std::panic::catch_unwind(run);
+    taskbar::restore();
+    game::restore();
+    if !matches!(ok, Ok(Ok(()))) {
+        let m = format!("Buğu beklenmedik şekilde kapandı. Görev çubuğun geri getirildi.\n\nAyrıntı: {}", data_dir().join("hata.txt").display());
+        unsafe { MessageBoxW(None, &HSTRING::from(m), w!("Buğu"), MB_ICONERROR) };
+    }
+}
+
+fn already_running() {
+    unsafe {
+        let t = w!("Buğu zaten çalışıyor. Kapatılsın mı?");
+        if MessageBoxW(None, t, w!("Buğu"), MB_YESNO | MB_ICONQUESTION) == IDYES {
+            if let Ok(h) = FindWindowW(w!("BuguPencere"), w!("BuguMerkez")) {
+                let _ = PostMessageW(Some(h), M_QUIT, WPARAM(0), LPARAM(0));
+            }
+        }
+    }
+}
+
+fn notes_file() -> PathBuf {
+    data_dir().join("notlar.txt")
+}
+
+fn read_config(file: &PathBuf) -> String {
+    std::fs::read(file).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default()
+}
+
+fn load_config(file: &PathBuf) -> Config {
+    Config::parse(&read_config(file))
+}
+
+fn save_config(file: &PathBuf, c: &Config) {
+    // Once yan dosyaya yaz: elektrik giderse ayarlar yarim kalmasin.
+    let tmp = file.with_extension("yeni");
+    if std::fs::write(&tmp, c.render().replace('\n', "\r\n")).is_ok() {
+        let _ = std::fs::rename(&tmp, file);
+    }
+}
+
+fn scale() -> f32 {
+    let (_, m) = apps::primary();
+    let (mut x, mut y) = (96, 96);
+    unsafe {
+        let _ = GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut x, &mut y);
+    }
+    (x as f32 / 96.0).clamp(0.5, 5.0)
+}
+
+unsafe extern "system" fn tray_event(_: HWINEVENTHOOK, _: u32, h: HWND, obj: i32, _: i32, _: u32, _: u32) {
+    if obj == 0 {
+        window::push(Event { hwnd: h, msg: M_TRAY, w: 0, l: 0 });
+    }
+}
+
+/// Baska bir pencere one geldi. Kabuk bildirimi gelmese de dock guncel kalir.
+unsafe extern "system" fn front_event(_: HWINEVENTHOOK, _: u32, h: HWND, _: i32, _: i32, _: u32, _: u32) {
+    window::push(Event { hwnd: h, msg: M_FRONT, w: 0, l: 0 });
+}
+
+fn run() -> windows::core::Result<()> {
+    window::register_class();
+    dark_menus();
+    let core = window::create(WS_EX_TOOLWINDOW)?;
+    unsafe {
+        let _ = SetWindowTextW(core, w!("BuguMerkez"));
+    }
+    let ui_ = Target::new(core);
+    let config_file = data_dir().join("ayarlar.ini");
+    let mut cfg = load_config(&config_file);
+    let first = !config_file.exists() || cfg.pins.is_none();
+    if first {
+        cfg.pins = Some(apps::import_pins());
+        save_config(&config_file, &cfg);
+    } else if Config::outdated(&read_config(&config_file)) {
+        // Eski surumun dosyasi: ayarlarin durur, yeni satirlar eklenir.
+        save_config(&config_file, &cfg);
+    }
+    let (jobs, done) = worker::start(ui_, M_WORKER);
+    let (screen, _) = apps::primary();
+    let k = scale();
+    let (sw, sh) = ((screen.right - screen.left) as u32, (screen.bottom - screen.top) as u32);
+    let fonts = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into()) + "\\Fonts\\";
+    let fonts: Vec<String> = FONTS.iter().map(|f| format!("{fonts}{f}")).collect();
+    let fonts: Vec<&str> = fonts.iter().map(String::as_str).collect();
+    let audio = status::Audio::new(ui_, M_VOLUME);
+    let state = State {
+        battery: status::battery(),
+        volume: audio.as_ref().and_then(|a| a.get()),
+        net: status::net(),
+        dark: status::dark(),
+        notes: std::fs::read(notes_file()).map(|b| Notes::parse(&String::from_utf8_lossy(&b))).unwrap_or_default(),
+        ..Default::default()
+    };
+    let mut app = App {
+        ctx: Ctx {
+            cfg,
+            state,
+            back: Backdrop::plain(sw, sh, Rgba(40, 36, 56, 1.0)),
+            screen: (sw as f32 / k, sh as f32 / k),
+            scale: k,
+            now: Instant::now(),
+        },
+        text: Text::new(&fonts, map_file),
+        wins: Vec::new(),
+        core,
+        screen,
+        tracker: Default::default(),
+        asked_icons: HashSet::new(),
+        media: media::start(ui_, M_MEDIA),
+        audio,
+        jobs,
+        done,
+        sampler: None,
+        bright: None,
+        asked: HashSet::new(),
+        bars: Vec::new(),
+        config_file,
+        wallpaper_time: None,
+        hidden: false,
+        was_full: false,
+        peek: false,
+        away: 0,
+        last: None,
+        fade: None,
+        card_want: None,
+        card_in: false,
+        card_off: None,
+        thumbs: Vec::new(),
+        sky: std::sync::mpsc::channel(),
+        sky_busy: false,
+        sky_try: None,
+        sky_ok: None,
+        find_seq: 0,
+        toasts: VecDeque::new(),
+        toast_id: 0,
+        missed: 0,
+        notes: std::sync::mpsc::channel(),
+        note_link: None,
+        tell_access: false,
+        game_auto: false,
+        mixer: None,
+        mix_at: None,
+        shell_msg: unsafe { RegisterWindowMessageW(w!("SHELLHOOK")) },
+        explorer_msg: unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
+        quit: false,
+    };
+    unsafe {
+        let _ = RegisterShellHookWindow(core);
+        for g in [&GUID_BATTERY_PERCENTAGE_REMAINING, &GUID_ACDC_POWER_SOURCE] {
+            let _ = RegisterPowerSettingNotification(HANDLE(core.0), g, DEVICE_NOTIFY_WINDOW_HANDLE);
+        }
+    }
+    status::watch_net(ui_, M_NET);
+    app.hotkeys();
+    app.tick_clock();
+    app.scan();
+    app.wallpaper();
+    taskbar::spawn_guard();
+    let hook = app.watch_tray();
+    let front = unsafe {
+        let out = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
+        SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(front_event), 0, 0, out)
+    };
+    app.load_shelf();
+    app.build();
+    app.watch_toasts();
+    let r = app.pump();
+    unsafe {
+        let _ = UnhookWinEvent(hook);
+        let _ = UnhookWinEvent(front);
+        let _ = DeregisterShellHookWindow(core);
+    }
+    app.bars.clear();
+    app.wins.clear();
+    r
+}
+
+impl App {
+    fn pump(&mut self) -> windows::core::Result<()> {
+        let watch = unsafe {
+            FindFirstChangeNotificationW(
+                &HSTRING::from(data_dir().as_os_str()),
+                false,
+                FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_FILE_NAME,
+            )
+            .ok()
+        };
+        let mut msg = MSG::default();
+        loop {
+            unsafe {
+                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                    if msg.message == WM_QUIT {
+                        return Ok(());
+                    }
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+            for e in window::events() {
+                self.handle(e);
+            }
+            if self.quit {
+                return Ok(());
+            }
+            if self.frame() {
+                self.wait_frame();
+                continue;
+            }
+            if window::pending() {
+                continue;
+            }
+            // Hareket yok: bir olay gelene kadar uyu. Bu sirada islemci kullanimi sifirdir.
+            self.last = None;
+            let handles: Vec<HANDLE> = watch.into_iter().collect();
+            let r = unsafe {
+                MsgWaitForMultipleObjectsEx(Some(&handles), INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE)
+            };
+            if !handles.is_empty() && r == WAIT_OBJECT_0 {
+                unsafe {
+                    let _ = FindNextChangeNotification(handles[0]);
+                }
+                // Duzenleyiciler dosyayi iki adimda yazar; yarim okumayalim.
+                self.later(T_RELOAD, 60);
+            }
+        }
+    }
+
+    /// Hareket suruyorsa true.
+    fn frame(&mut self) -> bool {
+        let now = Instant::now();
+        let dt = self.last.map_or(1.0 / 60.0, |l| (now - l).as_secs_f32()).min(0.05);
+        self.last = Some(now);
+        self.ctx.now = now;
+        if self.hidden {
+            return false;
+        }
+        let mut moving = false;
+        if let Some(f) = &mut self.fade {
+            f.since += dt;
+            moving = true;
+            if f.since >= FADE_STEP {
+                moving = f.t.step(f.since * self.ctx.cfg.speed);
+                f.since = 0.0;
+                Look::mix(f.from, f.to, f.t.x).put(&mut self.ctx.cfg);
+                if !moving {
+                    f.to.put(&mut self.ctx.cfg);
+                    self.fade = None;
+                }
+                self.wins.iter_mut().for_each(|w| w.dirty = true);
+            }
+        }
+        for w in &mut self.wins {
+            moving |= w.frame(&self.ctx, (self.screen.left, self.screen.top), &mut self.text, dt);
+        }
+        self.place_thumbs();
+        let before = self.wins.len();
+        self.wins.retain(|w| !w.closed());
+        if !self.thumbs.is_empty() && !self.wins.iter().any(|w| w.card) {
+            self.thumbs.clear();
+        }
+        if self.wins.len() != before && !self.wins.iter().any(|w| w.panel.is_some()) {
+            self.panel_gone();
+        }
+        moving
+    }
+
+    fn wait_frame(&self) {
+        let start = self.last.unwrap_or_else(Instant::now);
+        let t = Instant::now();
+        let ok = unsafe { DwmFlush().is_ok() };
+        // Ekran kapaliyken DwmFlush beklemeden donebilir; islemciyi bosuna dondurmeyelim.
+        let min = if self.ctx.cfg.max_fps > 0 {
+            Duration::from_secs_f32(1.0 / self.ctx.cfg.max_fps as f32)
+        } else if !ok || t.elapsed() < Duration::from_micros(300) {
+            Duration::from_micros(6900)
+        } else {
+            Duration::ZERO
+        };
+        if let Some(left) = min.checked_sub(start.elapsed()) {
+            std::thread::sleep(left);
+        }
+    }
+
+    // ---- kurulum ----
+
+    fn build(&mut self) {
+        self.bars.clear();
+        self.wins.clear();
+        self.drop_card();
+        self.panel_gone();
+        for s in ui::all(&self.ctx) {
+            if let Ok(w) = Win::new(s, None, &self.ctx) {
+                self.wins.push(w);
+            }
+        }
+        if self.ctx.cfg.hide_taskbar && self.ctx.cfg.dock {
+            taskbar::hide();
+        } else {
+            taskbar::restore();
+        }
+        self.reserve();
+        // Yeni pencerelerin hepsi gorunur baslar.
+        (self.hidden, self.peek) = (false, false);
+        // Ada bastan kuruldu; surukleme yarim kaldiysa unut.
+        self.ctx.state.dropping = None;
+        self.check_fullscreen();
+    }
+
+    fn reserve(&mut self) {
+        self.bars.clear();
+        let (top, bottom) = (ui::reserved_top(&self.ctx), ui::reserved_bottom(&self.ctx));
+        // Tam ekran uygulama haberini de bu kayit sayesinde aliyoruz.
+        let hwnds: Vec<HWND> = self.wins.iter().filter(|w| !w.floating && !w.card).map(|w| w.hwnd).collect();
+        let mut free = hwnds.into_iter().rev();
+        for (size, is_top) in [(top, true), (bottom, false)] {
+            if size <= 0.0 {
+                continue;
+            }
+            let Some(h) = free.next() else { return };
+            let b = taskbar::AppBar::new(h, M_APPBAR);
+            if self.ctx.cfg.reserve {
+                b.reserve(self.screen, is_top, (size * self.ctx.scale).ceil() as i32);
+            }
+            self.bars.push(b);
+        }
+    }
+
+    fn rebuild(&mut self) {
+        let (r, _) = apps::primary();
+        if r.right <= r.left || r.bottom <= r.top {
+            return;
+        }
+        self.screen = r;
+        self.ctx.scale = scale();
+        let (w, h) = ((r.right - r.left) as f32, (r.bottom - r.top) as f32);
+        self.ctx.screen = (w / self.ctx.scale, h / self.ctx.scale);
+        self.tracker.icons.clear();
+        self.asked_icons.clear();
+        self.scan();
+        self.wallpaper();
+        self.build();
+    }
+
+    fn reload(&mut self) {
+        let mut c = load_config(&self.config_file);
+        if c.pins.is_none() {
+            c.pins = self.ctx.cfg.pins.clone();
+        }
+        self.wallpaper_look(&mut c);
+        let mut now = self.ctx.cfg.clone();
+        if let Some(f) = &self.fade {
+            f.to.put(&mut now);
+        }
+        if c == now {
+            return;
+        }
+        let shown = self.settle();
+        self.apply(c, shown);
+    }
+
+    /// Renk gecisini bitirir; o an ekranda gorunen renkleri doner.
+    fn settle(&mut self) -> Look {
+        let shown = Look::of(&self.ctx.cfg);
+        if let Some(f) = self.fade.take() {
+            f.to.put(&mut self.ctx.cfg);
+        }
+        shown
+    }
+
+    fn wallpaper_look(&self, c: &mut Config) {
+        if c.wallpaper_colors {
+            Look::from_wallpaper(self.ctx.back.hue, Look::of(c)).put(c);
+        }
+    }
+
+    fn apply(&mut self, c: Config, shown: Look) {
+        let old = self.ctx.cfg.clone();
+        let icons = c.icon != self.ctx.cfg.icon || c.zoom != self.ctx.cfg.zoom;
+        self.ctx.cfg = c;
+        let to = Look::of(&self.ctx.cfg);
+        if to != shown {
+            let mut t = Spring::new(0.0, 0.45, 0.0);
+            t.to(1.0);
+            self.fade = Some(Fade { from: shown, to, t, since: FADE_STEP });
+            shown.put(&mut self.ctx.cfg);
+        }
+        if self.ctx.cfg.city != old.city {
+            self.ctx.state.weather = None;
+            self.ctx.state.sky = Sky::Idle;
+            self.sky_try = None;
+            self.sky_tick();
+        }
+        if icons {
+            self.tracker.icons.clear();
+            self.asked_icons.clear();
+        }
+        if (self.ctx.cfg.toasts, self.ctx.cfg.island) != (old.toasts, old.island) {
+            self.watch_toasts();
+        }
+        self.scan();
+        if self.ctx.cfg.layout() != old.layout() {
+            self.hotkeys();
+            self.build();
+        } else {
+            // Yalnizca gorunum degisti: pencereler yerinde kalir, yeniden cizilir.
+            self.wins.iter_mut().for_each(|w| w.dirty = true);
+        }
+    }
+
+    /// Program icinden yapilan ayar degisikligi: dosyaya da yaz.
+    fn change(&mut self, f: impl FnOnce(&mut Config)) {
+        let shown = self.settle();
+        let mut c = self.ctx.cfg.clone();
+        f(&mut c);
+        self.wallpaper_look(&mut c);
+        save_config(&self.config_file, &c);
+        self.apply(c, shown);
+    }
+
+    fn hotkeys(&self) {
+        unsafe {
+            for (id, key) in [(1, &self.ctx.cfg.search_key), (2, &self.ctx.cfg.system_key)] {
+                let _ = UnregisterHotKey(Some(self.core), id);
+                if let Some((m, vk)) = parse_key(key) {
+                    let _ = RegisterHotKey(Some(self.core), id, m | MOD_NOREPEAT, vk);
+                }
+            }
+            // Acil cikis: gorev cubugunu geri getirip kapanir.
+            let _ = RegisterHotKey(Some(self.core), 9, MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, b'Q' as u32);
+        }
+    }
+
+    fn watch_tray(&self) -> HWINEVENTHOOK {
+        unsafe {
+            let (mut pid, mut tid) = (0, 0);
+            if let Some(h) = taskbar::tray() {
+                tid = GetWindowThreadProcessId(h, Some(&mut pid));
+            }
+            if tid == 0 {
+                return HWINEVENTHOOK::default();
+            }
+            // Yalnizca gorev cubugunun kendi is parcacigi dinlenir, yuku yok denecek kadar az.
+            SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, None, Some(tray_event), pid, tid, WINEVENT_OUTOFCONTEXT)
+        }
+    }
+
+    // ---- veri ----
+
+    fn changed(&mut self) {
+        for w in &mut self.wins {
+            if w.surf.changed(&self.ctx) {
+                w.dirty = true;
+            }
+        }
+    }
+
+    fn icon_px(&self) -> u32 {
+        (self.ctx.cfg.icon * self.ctx.cfg.zoom * self.ctx.scale).ceil() as u32
+    }
+
+    fn scan(&mut self) {
+        let pins: Vec<Pin> = self.ctx.cfg.pins.clone().unwrap_or_default();
+        self.ctx.state.apps = self.tracker.scan(&pins);
+        let px = self.icon_px();
+        for a in &self.ctx.state.apps {
+            if a.icon.is_none() && self.asked_icons.insert(a.key.clone()) {
+                let _ = self.jobs.send(worker::Job::Icon(a.key.clone(), a.target.clone(), px));
+            }
+        }
+        let front = unsafe { GetForegroundWindow() };
+        // Kendi panelimiz ondeyken soldaki ad degismesin.
+        if apps::pid(front) != std::process::id() {
+            let a = self.ctx.state.apps.iter().find(|a| a.active);
+            self.ctx.state.active_name = a.map(|a| a.name.clone()).unwrap_or_default();
+            self.ctx.state.active_icon = a.and_then(|a| a.icon.clone());
+        }
+        let d = desk::shown();
+        self.ctx.state.desk_icons = d;
+        self.changed();
+        // Onizlenen uygulamanin pencereleri degismis olabilir.
+        if let Some(p) = &self.ctx.state.peek {
+            let (k, x) = (p.key.clone(), p.x);
+            self.open_card(k, x);
+        }
+    }
+
+    // ---- pencere onizleme ----
+
+    /// Fare dock'ta baska bir simgeye gecti ya da ayrildi.
+    fn aim(&mut self, want: Option<(String, f32)>) {
+        if want.as_ref().map(|w| &w.0) != self.card_off.as_ref() {
+            self.card_off = None;
+        }
+        let want = want.filter(|w| self.ctx.cfg.peek && self.card_off.as_ref() != Some(&w.0));
+        if want.as_ref().map(|w| &w.0) != self.card_want.as_ref().map(|w| &w.0) {
+            self.card_want = want;
+            self.card_timer();
+        }
+    }
+
+    fn card_timer(&mut self) {
+        let open = self.ctx.state.peek.as_ref().map(|p| &p.key);
+        let ms = match (&self.card_want, open) {
+            (Some(w), Some(o)) if w.0 == *o => 0,
+            (Some(_), Some(_)) => 110,
+            // Dock'un ustunden gecip gidene kart acilmasin.
+            (Some(_), None) => 380,
+            // Karta dogru giderken aradaki bosluktan gecmeye yetecek sure.
+            (None, Some(_)) if !self.card_in => 260,
+            _ => 0,
+        };
+        if ms > 0 { self.later(T_CARD, ms) } else { self.stop_timer(T_CARD) }
+    }
+
+    fn open_card(&mut self, key: String, x: f32) {
+        let Some(a) = self.ctx.state.apps.iter().find(|a| a.key == key && !a.windows.is_empty()) else {
+            return self.close_card();
+        };
+        if self.hidden || self.wins.iter().any(|w| w.panel.is_some() && !w.closing()) {
+            return self.close_card();
+        }
+        let icon = a.icon.clone();
+        // One gelen pencere kartta yer degistirmesin: siralama sabit.
+        let mut ids = a.windows.clone();
+        ids.sort_unstable();
+        ids.truncate(10);
+        self.thumbs.retain(|t| ids.contains(&t.id));
+        let mut list = Vec::new();
+        for id in ids {
+            if !self.thumbs.iter().any(|t| t.id == id) {
+                self.thumbs.extend(thumb::Thumb::new(id));
+            }
+            let t = self.thumbs.iter().find(|t| t.id == id);
+            list.push(PeekWin { id, title: apps::title(id), ratio: t.map_or(1.5, |t| t.ratio), live: t.is_some() });
+        }
+        let fresh = self.ctx.state.peek.is_none();
+        let p = Peek { key, icon, x, wins: list };
+        self.ctx.state.peek = Some(p.clone());
+        if fresh {
+            self.wins.retain(|w| !w.card);
+            if let Ok(w) = Win::card(Box::new(ui::peek::Card::new(&self.ctx, p)), &self.ctx) {
+                self.wins.push(w);
+            }
+        }
+        self.changed();
+    }
+
+    fn close_card(&mut self) {
+        self.card_in = false;
+        self.stop_timer(T_CARD);
+        if self.ctx.state.peek.take().is_some() {
+            self.wins.iter_mut().filter(|w| w.card).for_each(|w| w.close());
+            self.changed();
+        }
+    }
+
+    /// Karti animasyonsuz kaldirir (oyun acildi, ekran yeniden kuruluyor).
+    fn drop_card(&mut self) {
+        self.close_card();
+        self.wins.retain(|w| !w.card);
+        self.thumbs.clear();
+        self.card_want = None;
+    }
+
+    /// Canli goruntuleri kartin o anki yerine koyar.
+    fn place_thumbs(&mut self) {
+        if self.thumbs.is_empty() {
+            return;
+        }
+        let Some(w) = self.wins.iter().find(|w| w.card) else { return };
+        let (alpha, dy) = w.pose(&self.ctx);
+        let k = self.ctx.scale;
+        for (id, r, a) in w.surf.holes() {
+            if let Some(t) = self.thumbs.iter_mut().find(|t| t.id == *id) {
+                let (x, y) = (self.screen.left + (r.x * k).round() as i32, self.screen.top + (r.y * k).round() as i32 + dy);
+                let r = RECT { left: x, top: y, right: x + (r.w * k).round() as i32, bottom: y + (r.h * k).round() as i32 };
+                t.place(r, (alpha * a * 255.0).round() as u8);
+            }
+        }
+    }
+
+    // ---- hava durumu ----
+
+    /// Dakikada bir (saatle birlikte) ve internet gelince bakilir; vakti geldiyse istek atilir.
+    fn sky_tick(&mut self) {
+        if self.sky_ok.is_some_and(|t| t.elapsed() > SKY_OLD) && self.ctx.state.weather.take().is_some() {
+            self.changed();
+        }
+        let Some(city) = self.ctx.cfg.city.clone() else { return };
+        let wait = if self.ctx.state.sky == Sky::Failed { SKY_RETRY } else { SKY_EVERY };
+        // Oyun sirasinda internete de dokunma.
+        if self.hidden || self.sky_busy || self.sky_try.is_some_and(|t| t.elapsed() < wait) {
+            return;
+        }
+        self.sky_try = Some(Instant::now());
+        self.sky_busy = true;
+        self.ctx.state.sky = Sky::Loading;
+        sky::forecast(Target::new(self.core), M_SKY, self.sky.0.clone(), city);
+    }
+
+    fn sky_done(&mut self) {
+        while let Ok(o) = self.sky.1.try_recv() {
+            match o {
+                sky::Out::Places(n, v) if n == self.find_seq => {
+                    self.ctx.state.places = v.map_or(Places::Failed, Places::Found);
+                }
+                sky::Out::Places(..) => {}
+                sky::Out::Weather(asked, got) => {
+                    self.sky_busy = false;
+                    if self.ctx.cfg.city.as_ref() != Some(&asked) {
+                        // Beklerken sehir degisti.
+                        self.sky_try = None;
+                        self.sky_tick();
+                        continue;
+                    }
+                    match got {
+                        Some((city, w)) => {
+                            if city != asked {
+                                // Konum yeni bulundu, hava zaten elimizde; ikinci kez sorma.
+                                self.sky_busy = true;
+                                self.change(|c| c.city = Some(city));
+                                self.sky_busy = false;
+                                self.sky_try = Some(Instant::now());
+                            }
+                            self.ctx.state.weather = Some(w);
+                            self.ctx.state.sky = Sky::Idle;
+                            self.sky_ok = Some(Instant::now());
+                        }
+                        None => self.ctx.state.sky = Sky::Failed,
+                    }
+                }
+            }
+        }
+        self.changed();
+    }
+
+    fn later(&self, id: usize, ms: u32) {
+        unsafe { SetTimer(Some(self.core), id, ms, None) };
+    }
+
+    fn stop_timer(&self, id: usize) {
+        unsafe {
+            let _ = KillTimer(Some(self.core), id);
+        }
+    }
+
+    fn tick_clock(&mut self) {
+        let (c, next) = status::clock();
+        self.later(T_CLOCK, next);
+        if c != self.ctx.state.clock {
+            self.ctx.state.clock = c;
+            self.changed();
+        }
+        self.later(T_SCAN, 200);
+        // Slayt gosterisi haber vermeden degisebiliyor; dakikada bir dosya tarihine bak.
+        if self.wallpaper_stamp() != self.wallpaper_time {
+            self.wallpaper();
+        }
+        self.sky_tick();
+    }
+
+    fn wallpaper_stamp(&self) -> Option<SystemTime> {
+        let p = PathBuf::from(std::env::var_os("APPDATA")?).join("Microsoft\\Windows\\Themes\\TranscodedWallpaper");
+        std::fs::metadata(p).ok()?.modified().ok()
+    }
+
+    fn wallpaper(&mut self) {
+        self.wallpaper_time = self.wallpaper_stamp();
+        let _ = self.jobs.send(worker::Job::Wallpaper(self.screen));
+    }
+
+    /// Sarki ya da sayac ilerlerken saniyede bir cizim. Sayac varsa tam rakam degisirken uyanilir.
+    fn media_timer(&self) {
+        let s = &self.ctx.state;
+        let count = s.timer.filter(|t| t.running()).map(|t| t.next_change(Instant::now()) + 8);
+        let song = s.media.as_ref().filter(|m| m.playing && m.dur > 0.5).map(|_| 1000);
+        match count.or(song) {
+            Some(ms) if !self.hidden && self.wins.iter().any(|w| w.surf.each_second()) => self.later(T_MEDIA, ms),
+            _ => self.stop_timer(T_MEDIA),
+        }
+    }
+
+    // ---- sayac ----
+
+    fn timer_changed(&mut self, t: Option<Timer>) {
+        self.ctx.state.timer = t;
+        self.arm();
+        self.media_timer();
+        self.changed();
+    }
+
+    /// Bitis icin tek bir alarm kurar; oyun sirasinda da calar.
+    fn arm(&self) {
+        match self.ctx.state.timer.filter(|t| t.running()) {
+            Some(t) => self.later(T_ALARM, t.left(Instant::now()).as_millis() as u32 + 5),
+            None => self.stop_timer(T_ALARM),
+        }
+    }
+
+    fn alarm(&mut self) {
+        let now = Instant::now();
+        let Some(t) = self.ctx.state.timer.filter(|t| t.running()) else { return self.stop_timer(T_ALARM) };
+        if !t.done(now) {
+            // Bilgisayar uyumus ya da sure uzatilmis olabilir.
+            return self.arm();
+        }
+        let next = t.next(self.ctx.cfg.focus, self.ctx.cfg.rest, now);
+        let (app, title, body, glyph) = match &next {
+            Some(n) if n.kind == Kind::Rest => ("Odak", format!("Mola vakti, {} dakika", n.minutes()), format!("{}. tur bitti, biraz dinlen", t.round), Icon::Coffee),
+            Some(n) => ("Odak", "Mola bitti".into(), format!("{}. tur başladı", n.round), Icon::Target),
+            None => ("Sayaç", "Süre doldu".into(), format!("{} dakika bitti", t.minutes()), Icon::Timer),
+        };
+        self.timer_changed(next);
+        chime(!matches!(next, Some(n) if n.kind == Kind::Rest));
+        self.say(Toast { id: 0, app: app.into(), title, body, icon: None, glyph, act: None });
+    }
+
+    // ---- haberler ----
+
+    fn watch_toasts(&mut self) {
+        self.note_link = None;
+        if self.ctx.cfg.toasts && self.ctx.cfg.island {
+            self.note_link = Some(toast::start(self.notes.0.clone(), Target::new(self.core), M_TOAST));
+        }
+    }
+
+    fn quiet(&self) -> bool {
+        self.hidden || self.ctx.state.game
+    }
+
+    fn say(&mut self, mut t: Toast) {
+        self.toast_id += 1;
+        t.id = self.toast_id;
+        self.toasts.push_back(t);
+        if self.toasts.len() > 20 {
+            self.toasts.pop_front();
+        }
+        self.next_toast();
+    }
+
+    /// Ada bossa siradaki haberi gosterir.
+    fn next_toast(&mut self) {
+        if self.hidden || !self.ctx.cfg.island {
+            return;
+        }
+        if self.ctx.state.toast.is_none() {
+            self.ctx.state.toast = self.toasts.pop_front();
+            if self.ctx.state.toast.is_some() {
+                self.later(T_TOAST, if self.toasts.is_empty() { TOAST_MS } else { TOAST_SHORT });
+            }
+        }
+        self.ctx.state.toasts_more = self.toasts.len();
+        self.changed();
+    }
+
+    fn toast_done(&mut self) {
+        self.stop_timer(T_TOAST);
+        self.ctx.state.toast = None;
+        self.next_toast();
+    }
+
+    /// Oyundan ya da tam ekrandan donuldu.
+    fn back(&mut self) {
+        if self.quiet() {
+            return self.next_toast();
+        }
+        match std::mem::take(&mut self.missed) {
+            0 => self.next_toast(),
+            n => self.say(Toast {
+                id: 0,
+                app: "Buğu".into(),
+                title: if n == 1 { "Bu arada 1 bildirim geldi".into() } else { format!("Bu arada {n} bildirim geldi") },
+                body: "Görmek için tıkla".into(),
+                icon: None,
+                glyph: Icon::Bell,
+                act: Some(Box::new(Action::Notifications)),
+            }),
+        }
+    }
+
+    fn notes_came(&mut self) {
+        while let Ok(o) = self.notes.1.try_recv() {
+            match o {
+                toast::Out::Note(_) if self.quiet() => self.missed += 1,
+                toast::Out::Note(n) => {
+                    let _ = self.jobs.send(worker::Job::Note(n, (40.0 * self.ctx.scale).ceil() as u32));
+                }
+                toast::Out::Access(ok) => {
+                    if !std::mem::take(&mut self.tell_access) {
+                        continue;
+                    }
+                    let (title, body) = if ok {
+                        ("Bildirimler artık adada", "Çift görünmesin diye Rahatsız Etme'yi aç")
+                    } else {
+                        ("Windows bildirimlere izin vermedi", "İzin ayarını açmak için tıkla")
+                    };
+                    let page = if ok { "ms-settings:notifications" } else { "ms-settings:privacy-notifications" };
+                    let act = Some(Box::new(Action::Open(page.into())));
+                    self.say(Toast { id: 0, app: "Buğu".into(), title: title.into(), body: body.into(), icon: None, glyph: Icon::Bell, act });
+                }
+            }
+        }
+    }
+
+    // ---- dosya rafi ----
+
+    fn load_shelf(&mut self) {
+        let s = std::fs::read(shelf::file()).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+        let v: Vec<String> = s.lines().map(String::from).collect();
+        put_on_shelf(&mut self.ctx.state.shelf, &v);
+        self.shelf_icons();
+    }
+
+    fn shelf_icons(&self) {
+        let px = (48.0 * self.ctx.scale).ceil() as u32;
+        for i in self.ctx.state.shelf.iter().filter(|i| i.icon.is_none()) {
+            let _ = self.jobs.send(worker::Job::Thumb(i.path.clone(), px));
+        }
+    }
+
+    fn shelf_changed(&mut self) {
+        let s: String = self.ctx.state.shelf.iter().map(|i| format!("{}\r\n", i.path)).collect();
+        let f = shelf::file();
+        let _ = if s.is_empty() { std::fs::remove_file(f) } else { std::fs::write(f, s) };
+        self.changed();
+    }
+
+    fn drag_out(&mut self, n: Option<usize>) {
+        let v: Vec<String> = match n {
+            Some(n) => self.ctx.state.shelf.get(n).map(|i| i.path.clone()).into_iter().collect(),
+            None => self.ctx.state.shelf.iter().map(|i| i.path.clone()).collect(),
+        };
+        let v: Vec<String> = v.into_iter().filter(|p| !shelf::gone(p)).collect();
+        // Fare artik Windows'un suruklemesine ait; bizdeki basili durumu birak.
+        for w in &mut self.wins {
+            (w.pressed, w.tracking) = (false, false);
+        }
+        unsafe {
+            let _ = ReleaseCapture();
+        }
+        let done = !v.is_empty() && shelf::drag_out(self.core, &v);
+        self.ctx.state.shelf.retain(|i| !(done && v.contains(&i.path)) && !shelf::gone(&i.path));
+        for w in &mut self.wins {
+            w.dirty |= w.surf.hover(&self.ctx, None);
+        }
+        self.shelf_changed();
+    }
+
+    // ---- oyun modu ----
+
+    fn set_game(&mut self, on: bool) {
+        self.game_auto = false;
+        if on == self.ctx.state.game {
+            return;
+        }
+        self.ctx.state.game = on;
+        if on { game::start() } else { game::restore() }
+        game::awake(on);
+        game::step_back(on && self.hidden);
+        self.changed();
+        if !on {
+            self.back();
+        }
+    }
+
+    fn check_fullscreen(&mut self) {
+        let full = apps::fullscreen(self.screen);
+        let peek = taskbar::peeking() && self.ctx.cfg.hide_taskbar;
+        if (full, peek) == (self.hidden, self.peek) {
+            return;
+        }
+        (self.hidden, self.peek) = (full, peek);
+        self.drop_card();
+        // Tam ekran acilmasi ya da kapanmasi; asil cubuga bakmak da buraya duser.
+        let was = std::mem::replace(&mut self.was_full, full);
+        for w in &mut self.wins {
+            // Asil cubuga bakarken yalnizca dock cekilir, ust bar kalir.
+            let dock = w.panel.is_none() && !w.floating && w.surf.bounds(&self.ctx).y > self.ctx.screen.1 / 2.0;
+            w.set_visible(!full && !(peek && dock));
+        }
+        self.media_timer();
+        if was != full {
+            self.full_changed(full);
+        }
+    }
+
+    fn full_changed(&mut self, full: bool) {
+        if let Some(l) = &self.note_link {
+            let _ = l.tx.send(toast::Cmd::Slow(full));
+        }
+        if full && self.ctx.cfg.auto_game && !self.ctx.state.game && apps::front_exe().is_none_or(|e| game::is_game(&e)) {
+            self.set_game(true);
+            self.game_auto = true;
+        } else if !full && self.game_auto {
+            return self.set_game(false);
+        }
+        if self.ctx.state.game {
+            game::step_back(full);
+        }
+        if !full {
+            self.back();
+        }
+    }
+
+    // ---- olaylar ----
+
+    fn handle(&mut self, e: Event) {
+        if e.msg == M_TRAY {
+            taskbar::shown_again(e.hwnd);
+            return;
+        }
+        if e.msg == M_FRONT {
+            return self.front_changed(e.hwnd);
+        }
+        if e.msg == M_DRAG {
+            self.ctx.state.dropping = (e.w > 0).then_some(e.w);
+            return self.changed();
+        }
+        if e.msg == M_DROP {
+            self.ctx.state.dropping = None;
+            put_on_shelf(&mut self.ctx.state.shelf, &shelf::dropped());
+            self.shelf_icons();
+            return self.shelf_changed();
+        }
+        if e.hwnd == self.core {
+            return self.handle_core(e);
+        }
+        let Some(n) = self.wins.iter().position(|w| w.hwnd == e.hwnd) else { return };
+        let k = self.ctx.scale;
+        let at = ((e.l as i16) as f32 / k, ((e.l >> 16) as i16) as f32 / k);
+        let w = &mut self.wins[n];
+        let mut act = None;
+        match e.msg {
+            M_APPBAR => {
+                match e.w as u32 {
+                    ABN_FULLSCREENAPP => self.check_fullscreen(),
+                    ABN_POSCHANGED => {}
+                    _ => {}
+                }
+                return;
+            }
+            WM_MOUSEMOVE => {
+                if !w.tracking {
+                    let mut t = TRACKMOUSEEVENT {
+                        cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                        dwFlags: TME_LEAVE,
+                        hwndTrack: w.hwnd,
+                        dwHoverTime: 0,
+                    };
+                    unsafe {
+                        w.tracking = TrackMouseEvent(&mut t).is_ok();
+                    }
+                }
+                w.dirty |= w.surf.hover(&self.ctx, Some(at));
+                if w.pressed {
+                    act = w.surf.drag(&self.ctx, at);
+                    w.dirty |= w.surf.moved();
+                }
+                let (over, card) = (w.surf.over_app(&self.ctx), w.card);
+                if let Some(o) = over {
+                    self.aim(o);
+                } else if card && !self.card_in {
+                    self.card_in = true;
+                    self.card_timer();
+                }
+            }
+            windows::Win32::UI::Controls::WM_MOUSELEAVE => {
+                w.tracking = false;
+                w.dirty |= w.surf.hover(&self.ctx, None);
+                let (over, card) = (w.surf.over_app(&self.ctx), w.card);
+                if let Some(o) = over {
+                    self.aim(o);
+                } else if card {
+                    self.card_in = false;
+                    self.card_timer();
+                }
+            }
+            WM_LBUTTONDOWN => {
+                w.pressed = true;
+                unsafe { SetCapture(w.hwnd) };
+                act = w.surf.drag(&self.ctx, at);
+            }
+            WM_LBUTTONUP if w.pressed => {
+                w.pressed = false;
+                unsafe {
+                    let _ = ReleaseCapture();
+                }
+                act = w.surf.click(&self.ctx, at, Button::Left);
+                w.dirty = true;
+            }
+            WM_RBUTTONUP | WM_MBUTTONUP => {
+                let b = if e.msg == WM_RBUTTONUP { Button::Right } else { Button::Middle };
+                act = w.surf.click(&self.ctx, at, b);
+                w.dirty = true;
+            }
+            WM_MOUSEWHEEL => {
+                let steps = ((e.w >> 16) as i16 / 120) as i32;
+                let p = (
+                    ((e.l as i16) as i32 - w.pos.0) as f32 / k,
+                    (((e.l >> 16) as i16) as i32 - w.pos.1) as f32 / k,
+                );
+                if steps != 0 {
+                    act = w.surf.wheel(&self.ctx, p, steps);
+                    w.dirty |= w.floating;
+                }
+            }
+            // Ctrl+V: pano yazisini tek tek yazilmis gibi aktar.
+            WM_CHAR if e.w == 0x16 => {
+                for c in clipboard().chars().take(300) {
+                    let c = if c.is_control() { ' ' } else { c };
+                    act = w.surf.key(&self.ctx, Key::Char(c)).or(act);
+                }
+                w.dirty = true;
+            }
+            WM_SETFOCUS | WM_KILLFOCUS => {
+                act = w.surf.focus(e.msg == WM_SETFOCUS);
+                w.dirty |= w.floating;
+            }
+            WM_CHAR => {
+                if let Some(c) = char::from_u32(e.w as u32).filter(|c| !c.is_control()) {
+                    act = w.surf.key(&self.ctx, Key::Char(c));
+                    w.dirty = true;
+                }
+            }
+            WM_KEYDOWN => {
+                let key = match VIRTUAL_KEY(e.w as u16) {
+                    VK_ESCAPE => Some(Key::Esc),
+                    VK_RETURN => Some(Key::Enter),
+                    VK_BACK => Some(Key::Back),
+                    VK_UP => Some(Key::Up),
+                    VK_DOWN | VK_TAB => Some(Key::Down),
+                    VK_LEFT => Some(Key::Left),
+                    VK_RIGHT => Some(Key::Right),
+                    _ => None,
+                };
+                if let Some(key) = key {
+                    act = w.surf.key(&self.ctx, key);
+                    w.dirty = true;
+                }
+            }
+            // Panelin disina tiklandi.
+            WM_ACTIVATE if e.w & 0xffff == 0 && w.panel.is_some() => act = Some(Action::ClosePanel),
+            WM_CLOSE if w.panel.is_some() => act = Some(Action::ClosePanel),
+            WM_DPICHANGED => self.later(T_REBUILD, 250),
+            _ => {}
+        }
+        if let Some(a) = act {
+            self.act(a);
+        }
+    }
+
+    fn handle_core(&mut self, e: Event) {
+        match e.msg {
+            WM_TIMER => match e.w {
+                T_CLOCK => self.tick_clock(),
+                T_MEDIA => {
+                    for w in &mut self.wins {
+                        w.dirty |= w.surf.each_second();
+                    }
+                    if self.ctx.state.timer.is_some() {
+                        self.media_timer();
+                    }
+                }
+                T_SCAN => {
+                    self.stop_timer(T_SCAN);
+                    self.scan();
+                    self.check_fullscreen();
+                }
+                T_PEEK => {
+                    self.away = if taskbar::in_use() { 0 } else { self.away + 1 };
+                    if self.away >= 3 {
+                        taskbar::peek(false);
+                        self.check_fullscreen();
+                    }
+                    if !taskbar::peeking() {
+                        self.stop_timer(T_PEEK);
+                    }
+                }
+                T_CARD => {
+                    self.stop_timer(T_CARD);
+                    match self.card_want.clone() {
+                        Some((k, x)) => self.open_card(k, x),
+                        None if !self.card_in => self.close_card(),
+                        None => {}
+                    }
+                }
+                T_ALARM => self.alarm(),
+                T_TOAST => {
+                    // Fare uzerindeyken ya da ada acikken haber kaybolmaz.
+                    if self.wins.iter().any(|w| w.surf.held()) {
+                        self.later(T_TOAST, 1500);
+                    } else {
+                        self.toast_done();
+                    }
+                }
+                T_RELOAD => {
+                    self.stop_timer(T_RELOAD);
+                    self.reload();
+                }
+                T_REBUILD => {
+                    self.stop_timer(T_REBUILD);
+                    self.rebuild();
+                }
+                _ => {}
+            },
+            WM_HOTKEY => match e.w {
+                1 => self.act(Action::Panel(Panel::Launcher)),
+                2 => self.act(Action::Panel(Panel::System)),
+                9 => self.quit = true,
+                _ => {}
+            },
+            WM_POWERBROADCAST => {
+                // Uykudan uyaninca sayacin kalan suresi yeniden hesaplansin.
+                self.arm();
+                let b = status::battery();
+                if b != self.ctx.state.battery {
+                    self.ctx.state.battery = b;
+                    self.changed();
+                }
+            }
+            WM_SETTINGCHANGE => {
+                if e.w as u32 == SPI_SETDESKWALLPAPER.0 {
+                    self.wallpaper();
+                }
+                let d = status::dark();
+                if d != self.ctx.state.dark {
+                    self.ctx.state.dark = d;
+                    self.changed();
+                }
+            }
+            WM_DISPLAYCHANGE => self.later(T_REBUILD, 400),
+            WM_CLOSE | M_QUIT => self.quit = true,
+            M_MEDIA => {
+                self.ctx.state.media = self.media.now.lock().unwrap().clone();
+                self.changed();
+                self.media_timer();
+            }
+            M_VOLUME => {
+                let v = self.audio.as_ref().and_then(|a| a.get());
+                if v != self.ctx.state.volume {
+                    self.ctx.state.volume = v;
+                    self.changed();
+                }
+            }
+            m if m == M_VOLUME + 1 => {
+                if let Some(a) = &mut self.audio {
+                    a.rebind();
+                    self.ctx.state.volume = a.get();
+                    self.changed();
+                }
+            }
+            M_NET => {
+                let n = status::net();
+                if n != self.ctx.state.net {
+                    self.ctx.state.net = n;
+                    self.changed();
+                }
+                if n != Net::Off && self.ctx.state.sky == Sky::Failed {
+                    self.sky_try = None;
+                    self.sky_tick();
+                }
+            }
+            M_WORKER => {
+                while let Ok(d) = self.done.try_recv() {
+                    match d {
+                        worker::Done::Icon(k, p) => {
+                            self.tracker.icons.insert(k, p);
+                            self.later(T_SCAN, 20);
+                        }
+                        worker::Done::EntryIcon(t, p) => {
+                            self.ctx.state.entry_icons.insert(t, p);
+                            self.mark(Panel::Launcher);
+                        }
+                        worker::Done::Wallpaper(b) => {
+                            self.ctx.back = b;
+                            self.wins.iter_mut().for_each(|w| w.dirty = true);
+                            let mut c = self.ctx.cfg.clone();
+                            self.wallpaper_look(&mut c);
+                            if c != self.ctx.cfg {
+                                self.change(|_| {});
+                            }
+                        }
+                        worker::Done::Thumb(p, i) => {
+                            for f in self.ctx.state.shelf.iter_mut().filter(|f| f.path == p) {
+                                f.icon = Some(i.clone());
+                            }
+                            self.changed();
+                        }
+                        worker::Done::Gone(p) => {
+                            self.ctx.state.shelf.retain(|f| f.path != p);
+                            self.shelf_changed();
+                        }
+                        worker::Done::Note(..) if self.quiet() => self.missed += 1,
+                        worker::Done::Note(n, icon) => self.say(Toast {
+                            id: 0,
+                            act: Some(Box::new(Action::OpenNote(n.from, n.app.clone(), n.id))),
+                            app: n.app,
+                            title: n.title,
+                            body: n.body,
+                            icon,
+                            glyph: Icon::Bell,
+                        }),
+                        worker::Done::Index(v) => {
+                            self.ctx.state.entries = v.into();
+                            self.changed();
+                        }
+                    }
+                }
+            }
+            M_SAMPLE => {
+                if let Some(s) = &self.sampler {
+                    let mut sys = s.out.lock().unwrap().clone();
+                    self.asked.retain(|k| sys.rows.iter().any(|r| &r.key == k));
+                    for r in &mut sys.rows {
+                        r.asked = self.asked.contains(&r.key);
+                    }
+                    self.ctx.state.sys = sys;
+                    if let Some(w) = self.wins.iter_mut().find(|w| w.panel == Some(Panel::System)) {
+                        w.dirty |= w.surf.changed(&self.ctx);
+                    }
+                }
+            }
+            M_SKY => self.sky_done(),
+            M_TOAST => self.notes_came(),
+            M_MIX => {
+                // Kaydirici cekilirken eski deger geri gelip titretmesin; bir saniye sonra zaten yenisi gelir.
+                if self.mix_at.is_some_and(|t| t.elapsed() < Duration::from_millis(300)) {
+                    return;
+                }
+                if let Some(m) = &self.mixer {
+                    self.ctx.state.voices = m.out.lock().unwrap().clone();
+                    self.ctx.state.voices_ready = true;
+                    self.mark(Panel::Mixer);
+                }
+            }
+            M_BRIGHT => {
+                if let Some(b) = &self.bright {
+                    self.ctx.state.brightness = *b.level.lock().unwrap();
+                    self.mark(Panel::Quick);
+                }
+            }
+            m if m == self.shell_msg => {
+                match (e.w as u32) & 0x7fff {
+                    HSHELL_WINDOWCREATED | HSHELL_WINDOWDESTROYED => self.later(T_SCAN, 60),
+                    HSHELL_WINDOWACTIVATED => self.front_changed(HWND(e.l as *mut _)),
+                    HSHELL_REDRAW if e.w as u32 & HSHELL_HIGHBIT != 0 => {
+                        self.tracker.flash(e.l);
+                        self.later(T_SCAN, 60);
+                    }
+                    _ => {}
+                }
+            }
+            // Explorer yeniden basladi: her seyi yeniden kaydet.
+            m if m == self.explorer_msg => {
+                unsafe {
+                    let _ = RegisterShellHookWindow(self.core);
+                }
+                self.later(T_REBUILD, 800);
+            }
+            _ => {}
+        }
+    }
+
+    fn front_changed(&mut self, h: HWND) {
+        if taskbar::peeking() && !tray_window(h) && !h.is_invalid() {
+            taskbar::peek(false);
+            self.check_fullscreen();
+        }
+        self.later(T_SCAN, 30);
+    }
+
+    fn mark(&mut self, p: Panel) {
+        for w in &mut self.wins {
+            w.dirty |= w.panel == Some(p);
+        }
+    }
+
+    // ---- paneller ----
+
+    fn close_panel(&mut self) {
+        for w in &mut self.wins {
+            if w.panel.is_some() {
+                w.close();
+            }
+        }
+    }
+
+    /// Panel tamamen kapandi: ona ait her seyi bellekten at.
+    fn panel_gone(&mut self) {
+        self.sampler = None;
+        self.bright = None;
+        self.mixer = None;
+        self.ctx.state.voices = Vec::new();
+        self.ctx.state.voices_ready = false;
+        self.ctx.state.sys = Sys::default();
+        self.ctx.state.entries = Default::default();
+        self.ctx.state.entry_icons = Default::default();
+        self.ctx.state.brightness = None;
+        self.ctx.state.places = Places::None;
+    }
+
+    fn open_panel(&mut self, p: Panel) {
+        let same = self.wins.iter_mut().any(|w| w.panel == Some(p) && !w.closing());
+        if same {
+            return self.close_panel();
+        }
+        self.close_card();
+        self.wins.retain(|w| w.panel.is_none());
+        self.panel_gone();
+        if self.hidden {
+            return;
+        }
+        let ui_ = Target::new(self.core);
+        match p {
+            Panel::System => self.sampler = Some(sampler::start(ui_, M_SAMPLE)),
+            Panel::Quick => self.bright = Some(worker::brightness(ui_, M_BRIGHT)),
+            Panel::Launcher => drop(self.jobs.send(worker::Job::Index)),
+            Panel::Calendar => self.sky_tick(),
+            Panel::Themes => {}
+            Panel::Mixer => self.mixer = Some(mixer::start(ui_, M_MIX)),
+        }
+        if let Ok(mut w) = Win::new(ui::panel(p, &self.ctx), Some(p), &self.ctx) {
+            // Ilk kareyi hemen ciz ki pencere gorunur olsun ve odagi alabilsin.
+            w.frame(&self.ctx, (self.screen.left, self.screen.top), &mut self.text, 1.0 / 60.0);
+            unsafe {
+                let _ = SetForegroundWindow(w.hwnd);
+                let _ = SetFocus(Some(w.hwnd));
+            }
+            self.wins.push(w);
+        }
+    }
+
+    // ---- isler ----
+
+    fn act(&mut self, a: Action) {
+        match a {
+            Action::Panel(p) => self.open_panel(p),
+            Action::ClosePanel => self.close_panel(),
+            Action::Start => tap(&[VK_LWIN]),
+            Action::WindowsQuick => {
+                self.close_panel();
+                tap(&[VK_LWIN, VK_A]);
+            }
+            Action::Notifications => tap(&[VK_LWIN, VK_N]),
+            Action::Screenshot => {
+                self.close_panel();
+                tap(&[VK_LWIN, VK_SHIFT, VK_S]);
+            }
+            Action::Tray => {
+                if self.ctx.cfg.hide_taskbar {
+                    taskbar::peek(!taskbar::peeking());
+                    self.away = 0;
+                    if taskbar::peeking() {
+                        self.later(T_PEEK, 500);
+                    }
+                    self.check_fullscreen();
+                } else {
+                    tap(&[VK_LWIN, VK_B]);
+                }
+            }
+            Action::App(k) => {
+                // Tikladiktan sonra fare simgenin ustunde durdu diye kart acilmasin.
+                self.card_off = Some(k.clone());
+                self.card_want = None;
+                self.close_card();
+                let Some(a) = self.ctx.state.apps.iter().find(|a| a.key == k) else { return };
+                if a.windows.is_empty() {
+                    launch(&a.target);
+                    self.later(T_SCAN, 1500);
+                } else {
+                    apps::activate(&a.windows);
+                }
+            }
+            Action::AppNew(k) => {
+                if let Some(a) = self.ctx.state.apps.iter().find(|a| a.key == k) {
+                    launch(&a.target);
+                    self.later(T_SCAN, 1500);
+                }
+            }
+            Action::Launch(t) => {
+                self.close_panel();
+                launch(&t);
+                self.later(T_SCAN, 1500);
+                worker::count_use(&t);
+            }
+            Action::FindFiles(q) => {
+                self.close_panel();
+                worker::open(format!("search-ms:query={}", escape(&q)), String::new());
+            }
+            Action::NeedIcons(v) => {
+                let px = (28.0 * self.ctx.scale).ceil() as u32;
+                for t in v {
+                    let _ = self.jobs.send(worker::Job::EntryIcon(t, px));
+                }
+            }
+            Action::EndApp(k) => {
+                self.end_app(&k);
+                self.later(T_SCAN, 800);
+            }
+            Action::MediaPrev => drop(self.media.tx.send(media::Cmd::Prev)),
+            Action::MediaToggle => drop(self.media.tx.send(media::Cmd::Toggle)),
+            Action::MediaNext => drop(self.media.tx.send(media::Cmd::Next)),
+            Action::MediaSeek(f) => drop(self.media.tx.send(media::Cmd::Seek(f))),
+            Action::VolumeStep(n) => {
+                if let (Some(a), Some(v)) = (&self.audio, self.ctx.state.volume) {
+                    a.set(v.level + n as f32 * 0.02);
+                }
+            }
+            Action::VolumeMute => {
+                if let Some(a) = &self.audio {
+                    a.toggle_mute();
+                }
+            }
+            Action::SetVolume(x) => {
+                if let Some(a) = &self.audio {
+                    a.set(x);
+                }
+            }
+            Action::SetBrightness(x) => {
+                self.ctx.state.brightness = Some(x);
+                if let Some(b) = &self.bright {
+                    let _ = b.tx.send(x);
+                }
+                self.mark(Panel::Quick);
+            }
+            Action::ToggleDark => {
+                let on = !self.ctx.state.dark;
+                self.ctx.state.dark = on;
+                status::set_dark(on);
+                self.changed();
+            }
+            Action::ToggleNotes => {
+                self.ctx.state.notes.open = !self.ctx.state.notes.open;
+                self.save_notes();
+                self.show_notes();
+            }
+            Action::SaveNotes(n) => {
+                self.ctx.state.notes = n;
+                self.save_notes();
+            }
+            Action::FindCity(q) => {
+                self.find_seq += 1;
+                self.ctx.state.places = if q.is_empty() { Places::None } else { Places::Searching };
+                if !q.is_empty() {
+                    sky::search(Target::new(self.core), M_SKY, self.sky.0.clone(), self.find_seq, q);
+                }
+                self.changed();
+            }
+            Action::SetCity(city) => {
+                self.change(|c| c.city = city);
+                self.ctx.state.places = Places::None;
+                self.changed();
+            }
+            Action::SetLook(l) => self.change(|c| {
+                c.wallpaper_colors = false;
+                l.put(c);
+            }),
+            Action::WallpaperColors => self.change(|c| c.wallpaper_colors = true),
+            Action::SetClear(v, true) => self.change(|c| c.clear = (v * 100.0).round() / 100.0),
+            Action::SetClear(v, false) => {
+                self.settle();
+                self.ctx.cfg.clear = v;
+                self.wins.iter_mut().for_each(|w| w.dirty = true);
+            }
+            Action::ToggleIsland => {
+                self.change(|c| c.mac_island = !c.mac_island);
+                self.changed();
+            }
+            Action::ToggleDesk => {
+                if desk::toggle() {
+                    self.ctx.state.desk_icons = !self.ctx.state.desk_icons;
+                    self.later(T_SCAN, 900);
+                    self.changed();
+                }
+            }
+            Action::Focus(h) => {
+                self.card_want = None;
+                self.close_card();
+                apps::front(h);
+            }
+            Action::CloseWindow(h) => {
+                apps::close(&[h]);
+                self.later(T_SCAN, 250);
+            }
+            Action::Power(p) => self.power(p),
+            Action::StartTimer(k, min) => self.timer_changed(Some(Timer::new(k, min, Instant::now()))),
+            Action::TimerToggle | Action::TimerAdd(_) => {
+                let mut t = self.ctx.state.timer;
+                if let Some(t) = &mut t {
+                    match a {
+                        Action::TimerAdd(m) => t.add(m, Instant::now()),
+                        _ => t.toggle(Instant::now()),
+                    }
+                }
+                self.timer_changed(t);
+            }
+            Action::TimerSkip => {
+                let t = self.ctx.state.timer.and_then(|t| t.next(self.ctx.cfg.focus, self.ctx.cfg.rest, Instant::now()));
+                self.timer_changed(t);
+            }
+            Action::TimerStop => self.timer_changed(None),
+            Action::DragOut(n) => self.drag_out(n),
+            Action::ShelfOpen(n) => {
+                if let Some(i) = self.ctx.state.shelf.get(n) {
+                    worker::open(i.path.clone(), String::new());
+                }
+            }
+            Action::ShelfRemove(n) => {
+                match n {
+                    Some(n) if n < self.ctx.state.shelf.len() => drop(self.ctx.state.shelf.remove(n)),
+                    Some(_) => {}
+                    None => self.ctx.state.shelf.clear(),
+                }
+                self.shelf_changed();
+            }
+            Action::ToastClose => self.toast_done(),
+            Action::ToastOpen => {
+                let act = self.ctx.state.toast.as_ref().and_then(|t| t.act.clone());
+                self.toast_done();
+                if let Some(a) = act {
+                    self.act(*a);
+                }
+            }
+            Action::OpenNote(id, name, n) => {
+                if let Some(l) = &self.note_link {
+                    let _ = l.tx.send(toast::Cmd::Remove(n));
+                }
+                let target = apps::store_target(&id);
+                let open = self.ctx.state.apps.iter().find(|a| !a.windows.is_empty() && (a.target == target || a.name == name));
+                match open {
+                    Some(a) => apps::front(a.windows[0]),
+                    None if !id.is_empty() => launch(&target),
+                    None => {}
+                }
+            }
+            Action::Open(t) => worker::open(t, String::new()),
+            Action::ToggleGame => {
+                let on = !self.ctx.state.game;
+                self.set_game(on);
+                self.say(Toast {
+                    id: 0,
+                    app: "Oyun modu".into(),
+                    title: if on { "Açık, iyi oyunlar" } else { "Kapandı" }.into(),
+                    body: if on { "Tam güç, ekran kararmaz, bildirimler susar" } else { "Güç ayarın eski haline döndü" }.into(),
+                    icon: None,
+                    glyph: Icon::Gamepad,
+                    act: None,
+                });
+            }
+            Action::SetAppVolume(..) | Action::ToggleAppMute(_) => {
+                let (k, x) = match a {
+                    Action::SetAppVolume(k, x) => (k, Some(x)),
+                    Action::ToggleAppMute(k) => (k, None),
+                    _ => return,
+                };
+                let (Some(m), Some(v)) = (&self.mixer, self.ctx.state.voices.iter_mut().find(|v| v.key == k)) else { return };
+                let cmd = match x {
+                    Some(x) => {
+                        (v.level, v.muted) = (x, v.muted && x <= 0.0);
+                        mixer::Cmd::Level(k, x)
+                    }
+                    None => {
+                        v.muted = !v.muted;
+                        mixer::Cmd::Mute(k, v.muted)
+                    }
+                };
+                let _ = m.tx.send(cmd);
+                self.mix_at = Some(Instant::now());
+                self.mark(Panel::Mixer);
+            }
+            Action::AppMenu(k) => {
+                self.drop_card();
+                self.app_menu(&k);
+            }
+            Action::MainMenu => {
+                self.drop_card();
+                self.main_menu();
+            }
+        }
+    }
+
+    fn save_notes(&self) {
+        let f = notes_file();
+        let tmp = f.with_extension("yeni");
+        if std::fs::write(&tmp, self.ctx.state.notes.render().replace('\n', "\r\n")).is_ok() {
+            let _ = std::fs::rename(&tmp, &f);
+        }
+    }
+
+    /// Yalnizca not kutusunu ekler/kaldirir; digerleri yerinde kalir.
+    fn show_notes(&mut self) {
+        if !self.ctx.state.notes.open {
+            self.wins.iter_mut().filter(|w| w.floating).for_each(|w| w.close());
+        } else {
+            self.wins.retain(|w| !w.floating);
+            if let Ok(w) = Win::new(Box::new(ui::notes::NoteBox::new(&self.ctx)), None, &self.ctx) {
+                unsafe {
+                    let _ = SetForegroundWindow(w.hwnd);
+                }
+                self.wins.push(w);
+            }
+        }
+        self.changed();
+    }
+
+    fn end_app(&mut self, key: &str) {
+        let Some(row) = self.ctx.state.sys.rows.iter().find(|r| r.key == key).cloned() else { return };
+        if row.system {
+            return;
+        }
+        let wins: Vec<isize> =
+            apps::windows().into_iter().filter(|h| row.pids.contains(&apps::pid(*h))).map(|h| h.0 as isize).collect();
+        // Penceresi varsa once kibarca iste: kaydedilmemis is varsa program sorabilsin.
+        if wins.is_empty() || self.asked.contains(key) {
+            sampler::terminate(key, &row.pids);
+        } else {
+            apps::close(&wins);
+            self.asked.insert(key.to_string());
+        }
+    }
+
+    fn power(&mut self, p: Power) {
+        self.close_panel();
+        match p {
+            Power::Lock => unsafe {
+                let _ = LockWorkStation();
+            },
+            Power::Sleep => {
+                // Cagri bilgisayar uyanana kadar donmez.
+                std::thread::spawn(|| unsafe { SetSuspendState(0, 0, 0) });
+            }
+            // "/t 0" zorlamaz: kaydedilmemis isi olan program kapanmayi durdurabilir.
+            Power::Restart => worker::open("shutdown.exe".into(), "/r /t 0".into()),
+            Power::Off => worker::open("shutdown.exe".into(), "/s /t 0".into()),
+        }
+    }
+
+    fn app_menu(&mut self, key: &str) {
+        let Some(a) = self.ctx.state.apps.iter().find(|a| a.key == key).cloned() else { return };
+        let mut m = Menu::new();
+        m.item(1, if a.windows.is_empty() { "Aç" } else { "Yeni pencere" }, false);
+        m.line();
+        if a.pinned {
+            m.item(3, "Sola taşı", false);
+            m.item(4, "Sağa taşı", false);
+            m.item(2, "Dock'tan kaldır", false);
+        } else {
+            m.item(2, "Dock'a sabitle", false);
+        }
+        if !a.windows.is_empty() {
+            m.line();
+            m.item(5, if a.windows.len() > 1 { "Bütün pencereleri kapat" } else { "Kapat" }, false);
+        }
+        match m.show(self.core) {
+            1 => launch(&a.target),
+            2 => self.change(|c| {
+                let v = c.pins.get_or_insert_default();
+                if a.pinned {
+                    v.retain(|p| p.key != a.key);
+                } else {
+                    v.push(Pin { name: a.name.clone(), target: a.target.clone(), key: a.key.clone() });
+                }
+            }),
+            d @ (3 | 4) => self.change(|c| {
+                let v = c.pins.get_or_insert_default();
+                if let Some(i) = v.iter().position(|p| p.key == a.key) {
+                    let j = if d == 3 { i.saturating_sub(1) } else { (i + 1).min(v.len() - 1) };
+                    v.swap(i, j);
+                }
+            }),
+            5 => {
+                apps::close(&a.windows);
+                self.later(T_SCAN, 800);
+            }
+            _ => {}
+        }
+    }
+
+    fn main_menu(&mut self) {
+        let auto = status::autostart();
+        let mut m = Menu::new();
+        m.item(1, "Hızlı arama", false);
+        m.item(2, "Sistem paneli", false);
+        m.item(3, "Hızlı ayarlar", false);
+        m.item(10, "Takvim ve hava durumu", false);
+        m.item(11, "Temalar", false);
+        m.item(8, "Yapılacaklar", self.ctx.state.notes.open);
+        m.item(12, "Masaüstü simgelerini göster", self.ctx.state.desk_icons);
+        m.item(13, "Uygulama sesleri", false);
+        m.line();
+        m.item(14, "Oyun modu", self.ctx.state.game);
+        m.item(15, "Oyun açılınca kendiliğinden açılsın", self.ctx.cfg.auto_game);
+        m.item(16, "Windows bildirimleri adada", self.ctx.cfg.toasts);
+        m.line();
+        m.item(4, "Ayar dosyasını aç", false);
+        m.item(5, "Mac tarzı ada", self.ctx.cfg.mac_island);
+        m.item(6, "Windows görev çubuğunu gizle", self.ctx.cfg.hide_taskbar);
+        m.item(7, "Windows ile başlat", auto);
+        m.line();
+        m.item(9, "Buğu'yu kapat", false);
+        match m.show(self.core) {
+            1 => self.act(Action::Panel(Panel::Launcher)),
+            2 => self.act(Action::Panel(Panel::System)),
+            3 => self.act(Action::Panel(Panel::Quick)),
+            4 => worker::open("notepad.exe".into(), format!("\"{}\"", self.config_file.display())),
+            5 => self.act(Action::ToggleIsland),
+            10 => self.act(Action::Panel(Panel::Calendar)),
+            11 => self.act(Action::Panel(Panel::Themes)),
+            12 => self.act(Action::ToggleDesk),
+            13 => self.act(Action::Panel(Panel::Mixer)),
+            14 => self.act(Action::ToggleGame),
+            15 => self.change(|c| c.auto_game = !c.auto_game),
+            16 => {
+                self.tell_access = !self.ctx.cfg.toasts;
+                self.change(|c| c.toasts = !c.toasts);
+            }
+            6 => self.change(|c| c.hide_taskbar = !c.hide_taskbar),
+            7 => status::set_autostart(!auto),
+            8 => self.act(Action::ToggleNotes),
+            9 => self.quit = true,
+            _ => {}
+        }
+    }
+}
+
+/// Kisa zil sesi. Windows calarken bellegi okudugu icin sesler program boyunca saklanir.
+fn chime(up: bool) {
+    use std::sync::OnceLock;
+    use windows::Win32::Media::Audio::*;
+    static WAV: [OnceLock<Vec<u8>>; 2] = [const { OnceLock::new() }; 2];
+    let v = WAV[up as usize].get_or_init(|| crate::sound::chime(up));
+    unsafe {
+        let _ = PlaySoundW(PCWSTR(v.as_ptr() as *const u16), None, SND_MEMORY | SND_ASYNC | SND_NODEFAULT);
+    }
+}
+
+fn launch(target: &str) {
+    unsafe {
+        let _ = AllowSetForegroundWindow(u32::MAX);
+    }
+    // Magaza uygulamalari explorer uzerinden acilir; digerleri dogrudan.
+    if target.starts_with("shell:") {
+        worker::open("explorer.exe".into(), format!("\"{target}\""));
+    } else {
+        worker::open(target.into(), String::new());
+    }
+}
+
+fn clipboard() -> String {
+    use windows::Win32::System::DataExchange::*;
+    use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+    const UNICODE_TEXT: u32 = 13;
+    unsafe {
+        if OpenClipboard(None).is_err() {
+            return String::new();
+        }
+        let mut out = String::new();
+        if let Ok(h) = GetClipboardData(UNICODE_TEXT) {
+            let g = HGLOBAL(h.0);
+            let p = GlobalLock(g) as *const u16;
+            if !p.is_null() {
+                out = from_buf(std::slice::from_raw_parts(p, GlobalSize(g) / 2));
+                let _ = GlobalUnlock(g);
+            }
+        }
+        let _ = CloseClipboard();
+        out
+    }
+}
+
+fn escape(s: &str) -> String {
+    s.bytes()
+        .map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") })
+        .collect()
+}
+
+/// Asil gorev cubuguna ait pencereler (bildirim alani tasmasi dahil).
+fn tray_window(h: HWND) -> bool {
+    matches!(
+        apps::class(h).as_str(),
+        "Shell_TrayWnd" | "NotifyIconOverflowWindow" | "TopLevelWindowForOverflowXamlIsland" | "XamlExplorerHostIslandWindow"
+    )
+}
+
+/// Tuslara sirayla basar, ters sirayla birakir.
+fn tap(keys: &[VIRTUAL_KEY]) {
+    let ev = |k: VIRTUAL_KEY, up: bool| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: k,
+                dwFlags: if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) },
+                ..Default::default()
+            },
+        },
+    };
+    let v: Vec<INPUT> =
+        keys.iter().map(|k| ev(*k, false)).chain(keys.iter().rev().map(|k| ev(*k, true))).collect();
+    unsafe { SendInput(&v, size_of::<INPUT>() as i32) };
+}
+
+/// "ctrl+shift+a" -> (MOD_CONTROL | MOD_SHIFT, 'A')
+fn parse_key(s: &str) -> Option<(HOT_KEY_MODIFIERS, u32)> {
+    let mut m = HOT_KEY_MODIFIERS(0);
+    let mut vk = None;
+    for p in s.split('+') {
+        match p {
+            "ctrl" => m |= MOD_CONTROL,
+            "alt" => m |= MOD_ALT,
+            "shift" => m |= MOD_SHIFT,
+            "win" => m |= MOD_WIN,
+            "space" | "bosluk" | "boşluk" => vk = Some(VK_SPACE.0 as u32),
+            "tab" => vk = Some(VK_TAB.0 as u32),
+            p if p.len() == 1 && p.as_bytes()[0].is_ascii_alphanumeric() => {
+                vk = Some(p.as_bytes()[0].to_ascii_uppercase() as u32)
+            }
+            p => {
+                let n: u32 = p.strip_prefix('f')?.parse().ok().filter(|n| (1..=24).contains(n))?;
+                vk = Some(VK_F1.0 as u32 + n - 1);
+            }
+        }
+    }
+    // Tek basina harf kisayol olursa o harf hicbir yere yazilamaz.
+    let f_key = vk.is_some_and(|v| (0x70..0x88).contains(&v));
+    (m.0 != 0 || f_key).then_some((m, vk?))
+}
+
+struct Menu(HMENU);
+
+impl Menu {
+    fn new() -> Self {
+        Self(unsafe { CreatePopupMenu() }.unwrap_or_default())
+    }
+    fn item(&mut self, id: usize, text: &str, checked: bool) {
+        unsafe {
+            let f = if checked { MF_STRING | MF_CHECKED } else { MF_STRING };
+            let _ = AppendMenuW(self.0, f, id, &HSTRING::from(text));
+        }
+    }
+    fn line(&mut self) {
+        unsafe {
+            let _ = AppendMenuW(self.0, MF_SEPARATOR, 0, PCWSTR::null());
+        }
+    }
+    fn show(self, owner: HWND) -> i32 {
+        unsafe {
+            let mut p = POINT::default();
+            let _ = GetCursorPos(&mut p);
+            // Menu, disina tiklaninca kapansin diye sahibi one gelmeli.
+            let _ = SetForegroundWindow(owner);
+            let r = TrackPopupMenu(self.0, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, None, owner, None).0;
+            let _ = DestroyMenu(self.0);
+            r
+        }
+    }
+}
+
+/// Sag tik menuleri koyu olsun. Belgelenmemis ama yaygin kullanilan bir islev; yoksa menu acik renk kalir.
+fn dark_menus() {
+    unsafe {
+        if let Ok(m) = LoadLibraryW(w!("uxtheme.dll")) {
+            if let Some(f) = GetProcAddress(m, windows::core::PCSTR(135 as *const u8)) {
+                let f: unsafe extern "system" fn(i32) -> i32 = std::mem::transmute(f);
+                f(2);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kisayollar() {
+        assert_eq!(parse_key("ctrl+space"), Some((MOD_CONTROL, 32)));
+        assert_eq!(parse_key("ctrl+shift+a"), Some((MOD_CONTROL | MOD_SHIFT, 65)));
+        assert_eq!(parse_key("f8"), Some((HOT_KEY_MODIFIERS(0), 0x77)));
+        assert_eq!(parse_key("a"), None);
+        assert_eq!(parse_key("yok"), None);
+        assert_eq!(parse_key(""), None);
+        assert_eq!(parse_key("ctrl"), None);
+    }
+
+    #[test]
+    fn dosya_aramasi_guvenli_kodlanir() {
+        assert_eq!(escape("a&b ş"), "a%26b%20%C5%9F");
+    }
+}

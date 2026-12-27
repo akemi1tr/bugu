@@ -1,0 +1,152 @@
+use std::path::PathBuf;
+use windows::core::{HSTRING, PCWSTR, PWSTR};
+use windows::Win32::Foundation::*;
+use windows::Win32::Storage::FileSystem::*;
+use windows::Win32::System::Com::CoTaskMemFree;
+use windows::Win32::System::Threading::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+/// Is parcaciklari arasinda tasinabilen pencere tutamaci.
+#[derive(Clone, Copy)]
+pub struct Target(pub isize);
+
+impl Target {
+    pub fn new(h: HWND) -> Self {
+        Self(h.0 as isize)
+    }
+    pub fn hwnd(self) -> HWND {
+        HWND(self.0 as *mut _)
+    }
+    pub fn post(self, msg: u32) {
+        unsafe {
+            let _ = PostMessageW(Some(self.hwnd()), msg, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+/// COM'un ayirdigi yaziyi okuyup serbest birakir.
+pub fn take(p: PWSTR) -> String {
+    unsafe {
+        if p.is_null() {
+            return String::new();
+        }
+        let s = p.to_hstring().to_string_lossy();
+        CoTaskMemFree(Some(p.0 as *const _));
+        s
+    }
+}
+
+pub fn from_buf(b: &[u16]) -> String {
+    let n = b.iter().position(|c| *c == 0).unwrap_or(b.len());
+    String::from_utf16_lossy(&b[..n])
+}
+
+/// %APPDATA%\Bugu
+pub fn data_dir() -> PathBuf {
+    let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    let d = base.join("Bugu");
+    let _ = std::fs::create_dir_all(&d);
+    d
+}
+
+pub fn file_name(path: &str) -> String {
+    path.rsplit(['\\', '/']).next().unwrap_or(path).to_lowercase()
+}
+
+pub struct Process(pub HANDLE);
+
+impl Process {
+    pub fn open(pid: u32, access: PROCESS_ACCESS_RIGHTS) -> Option<Self> {
+        unsafe { OpenProcess(access, false, pid).ok().map(Self) }
+    }
+    pub fn path(&self) -> Option<String> {
+        let mut buf = [0u16; 1024];
+        let mut n = buf.len() as u32;
+        unsafe {
+            QueryFullProcessImageNameW(self.0, PROCESS_NAME_FORMAT(0), PWSTR(buf.as_mut_ptr()), &mut n).ok()?;
+        }
+        Some(String::from_utf16_lossy(&buf[..n as usize]))
+    }
+}
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
+
+pub fn process_path(pid: u32) -> Option<String> {
+    Process::open(pid, PROCESS_QUERY_LIMITED_INFORMATION)?.path()
+}
+
+/// Exe'nin "Google Chrome" gibi okunur adi.
+pub fn file_description(path: &str) -> Option<String> {
+    unsafe {
+        let p = HSTRING::from(path);
+        let n = GetFileVersionInfoSizeW(&p, None);
+        if n == 0 {
+            return None;
+        }
+        let mut buf = vec![0u8; n as usize];
+        GetFileVersionInfoW(&p, None, n, buf.as_mut_ptr() as *mut _).ok()?;
+        let get = |key: &str| -> Option<String> {
+            let mut ptr = std::ptr::null_mut();
+            let mut len = 0u32;
+            if !VerQueryValueW(buf.as_ptr() as *const _, &HSTRING::from(key), &mut ptr, &mut len).as_bool() || len == 0 {
+                return None;
+            }
+            Some(from_buf(std::slice::from_raw_parts(ptr as *const u16, len as usize)))
+        };
+        let mut ptr = std::ptr::null_mut();
+        let mut len = 0u32;
+        let q = HSTRING::from("\\VarFileInfo\\Translation");
+        let mut langs = vec![0x0409_04b0u32, 0x0409_04e4, 0x0000_04b0];
+        if VerQueryValueW(buf.as_ptr() as *const _, &q, &mut ptr, &mut len).as_bool() && len >= 4 {
+            let t = std::slice::from_raw_parts(ptr as *const u16, 2);
+            langs.insert(0, (t[0] as u32) << 16 | t[1] as u32);
+        }
+        langs
+            .into_iter()
+            .find_map(|l| get(&format!("\\StringFileInfo\\{l:08x}\\FileDescription")))
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    }
+}
+
+/// Aciklama yoksa dosya adindan okunur bir ad uretir.
+pub fn pretty_name(path: &str) -> String {
+    file_description(path).unwrap_or_else(|| {
+        let f = path.rsplit(['\\', '/']).next().unwrap_or(path);
+        let stem = f.strip_suffix(".exe").or(f.strip_suffix(".EXE")).unwrap_or(f);
+        let mut c = stem.chars();
+        c.next().map(|a| a.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+    })
+}
+
+/// Yazi tipi dosyasini bellege esler: yalnizca dokunulan sayfalar RAM'e gelir.
+pub fn map_file(path: &str) -> Option<&'static [u8]> {
+    use windows::Win32::System::Memory::*;
+    unsafe {
+        let f = CreateFileW(
+            &HSTRING::from(path),
+            GENERIC_READ.0,
+            FILE_SHARE_READ | FILE_SHARE_DELETE,
+            None,
+            OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL,
+            None,
+        )
+        .ok()?;
+        let mut size = 0i64;
+        let ok = GetFileSizeEx(f, &mut size).is_ok() && size > 0;
+        let map = if ok { CreateFileMappingW(f, None, PAGE_READONLY, 0, 0, PCWSTR::null()).ok() } else { None };
+        let _ = CloseHandle(f);
+        let map = map?;
+        let view = MapViewOfFile(map, FILE_MAP_READ, 0, 0, 0);
+        let _ = CloseHandle(map);
+        // Esleme program kapanana kadar durur.
+        (!view.Value.is_null()).then(|| std::slice::from_raw_parts(view.Value as *const u8, size as usize))
+    }
+}

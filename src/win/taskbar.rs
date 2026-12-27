@@ -1,0 +1,180 @@
+//! Windows gorev cubugunu gizleme ve GERI GETIRME.
+//!
+//! Gizlenen cubugun geri gelmesi uc ayri yolla guvence altinda:
+//!   1. program kapanirken (cokse bile) `restore`,
+//!   2. program zorla oldurulurse bekci islemi (`--bekci`),
+//!   3. ikisi de olurse `bugu.exe --geri-al`.
+
+use super::util::*;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use windows::core::w;
+use windows::Win32::Foundation::*;
+use windows::Win32::System::Threading::*;
+use windows::Win32::UI::Shell::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+static HIDDEN: AtomicBool = AtomicBool::new(false);
+static PEEK: AtomicBool = AtomicBool::new(false);
+
+fn marker() -> PathBuf {
+    data_dir().join("gorev_cubugu.durum")
+}
+
+pub fn tray() -> Option<HWND> {
+    unsafe { FindWindowW(w!("Shell_TrayWnd"), None).ok() }
+}
+
+fn state() -> u32 {
+    let mut d = APPBARDATA { cbSize: size_of::<APPBARDATA>() as u32, ..Default::default() };
+    unsafe { SHAppBarMessage(ABM_GETSTATE, &mut d) as u32 }
+}
+
+fn set_state(h: HWND, s: u32) {
+    let mut d =
+        APPBARDATA { cbSize: size_of::<APPBARDATA>() as u32, hWnd: h, lParam: LPARAM(s as isize), ..Default::default() };
+    unsafe { SHAppBarMessage(ABM_SETSTATE, &mut d) };
+}
+
+pub fn hide() {
+    let Some(h) = tray() else { return };
+    if !HIDDEN.swap(true, SeqCst) && !marker().exists() {
+        // Kullanicinin kendi ayarini sakla; cikista aynen geri konur.
+        let _ = std::fs::write(marker(), state().to_string());
+    }
+    // Otomatik gizleme acilmazsa cubugun yeri bos kalir.
+    set_state(h, ABS_AUTOHIDE);
+    unsafe {
+        let _ = ShowWindow(h, SW_HIDE);
+    }
+}
+
+pub fn restore() {
+    let m = marker();
+    let was = std::fs::read_to_string(&m).ok();
+    if !HIDDEN.swap(false, SeqCst) && was.is_none() {
+        return;
+    }
+    PEEK.store(false, SeqCst);
+    if let Some(h) = tray() {
+        unsafe {
+            let _ = ShowWindow(h, SW_SHOWNA);
+        }
+        set_state(h, was.and_then(|s| s.trim().parse().ok()).unwrap_or(0));
+        let _ = std::fs::remove_file(m);
+    }
+}
+
+pub fn peeking() -> bool {
+    PEEK.load(SeqCst)
+}
+
+/// Bildirim alanina ulasmak icin asil cubugu kisa sureligine gosterir.
+pub fn peek(on: bool) {
+    if !HIDDEN.load(SeqCst) || PEEK.swap(on, SeqCst) == on {
+        return;
+    }
+    let Some(h) = tray() else { return };
+    unsafe {
+        if on {
+            let _ = ShowWindow(h, SW_SHOWNA);
+            // Otomatik gizlenen cubuk odagi alinca yukari kayar.
+            let _ = SetForegroundWindow(h);
+        } else {
+            let _ = ShowWindow(h, SW_HIDE);
+        }
+    }
+}
+
+/// Baslat menusu acilinca Windows cubugu kendiliginden gosterir; yeniden gizle.
+/// Asil cubuk one alinmis mi ya da fare uzerinde mi?
+pub fn in_use() -> bool {
+    let Some(h) = tray() else { return false };
+    unsafe {
+        let (mut p, mut r) = (POINT::default(), RECT::default());
+        let _ = GetCursorPos(&mut p);
+        let _ = GetWindowRect(h, &mut r);
+        GetForegroundWindow() == h || p.x >= r.left && p.x < r.right && p.y >= r.top - 40 && p.y < r.bottom + 40
+    }
+}
+
+pub fn shown_again(h: HWND) {
+    if HIDDEN.load(SeqCst) && !peeking() && Some(h) == tray() {
+        unsafe {
+            let _ = ShowWindow(h, SW_HIDE);
+        }
+    }
+}
+
+/// Ayri, kucuk bir islem: ana program olurse cubugu geri getirir.
+pub fn guard(pid: u32) {
+    unsafe {
+        if let Some(p) = Process::open(pid, PROCESS_SYNCHRONIZE) {
+            WaitForSingleObject(p.0, INFINITE);
+        }
+    }
+    if marker().exists() {
+        restore();
+    }
+    super::game::restore();
+}
+
+pub fn spawn_guard() {
+    use std::os::windows::process::CommandExt;
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = std::process::Command::new(exe)
+            .args(["--bekci", &std::process::id().to_string()])
+            .creation_flags((DETACHED_PROCESS | CREATE_BREAKAWAY_FROM_JOB).0)
+            .spawn()
+            .or_else(|_| {
+                std::process::Command::new(std::env::current_exe()?)
+                    .args(["--bekci", &std::process::id().to_string()])
+                    .creation_flags(DETACHED_PROCESS.0)
+                    .spawn()
+            });
+    }
+}
+
+/// Buyutulen pencerelerin altina girmeyecegi serit.
+pub struct AppBar {
+    hwnd: HWND,
+}
+
+impl AppBar {
+    pub fn new(hwnd: HWND, callback: u32) -> Self {
+        let mut d = APPBARDATA {
+            cbSize: size_of::<APPBARDATA>() as u32,
+            hWnd: hwnd,
+            uCallbackMessage: callback,
+            ..Default::default()
+        };
+        unsafe { SHAppBarMessage(ABM_NEW, &mut d) };
+        Self { hwnd }
+    }
+
+    pub fn reserve(&self, screen: RECT, top: bool, size: i32) {
+        let mut d = APPBARDATA {
+            cbSize: size_of::<APPBARDATA>() as u32,
+            hWnd: self.hwnd,
+            uEdge: if top { ABE_TOP } else { ABE_BOTTOM },
+            rc: screen,
+            ..Default::default()
+        };
+        unsafe {
+            SHAppBarMessage(ABM_QUERYPOS, &mut d);
+            if top {
+                d.rc.bottom = d.rc.top + size;
+            } else {
+                d.rc.top = d.rc.bottom - size;
+            }
+            SHAppBarMessage(ABM_SETPOS, &mut d);
+        }
+    }
+}
+
+impl Drop for AppBar {
+    fn drop(&mut self) {
+        let mut d = APPBARDATA { cbSize: size_of::<APPBARDATA>() as u32, hWnd: self.hwnd, ..Default::default() };
+        unsafe { SHAppBarMessage(ABM_REMOVE, &mut d) };
+    }
+}

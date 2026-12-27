@@ -1,0 +1,363 @@
+//! ayarlar.ini. Dosya kaydedilince program ayarlari kendiliginden yeniden okur.
+
+use crate::gfx::Rgba;
+use crate::weather::{round2, City};
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pin {
+    pub name: String,
+    /// Acilacak sey: .lnk, .exe, klasor, ya da `shell:AppsFolder\...`
+    pub target: String,
+    /// Acik pencereyle eslestirme anahtari: exe adi ya da uygulama kimligi, kucuk harf.
+    pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Config {
+    pub tint: Rgba,
+    /// Camin saydamligi: arkadakinin ne kadari oldugu gibi gorunsun, 0..0.9.
+    pub clear: f32,
+    pub accent: Rgba,
+    /// Renkler duvar kagidindan alinsin; duvar kagidi degisince kendiliginden uyar.
+    pub wallpaper_colors: bool,
+    pub shadow: f32,
+    pub icon: f32,
+    pub zoom: f32,
+    pub radius: f32,
+    pub speed: f32,
+    pub max_fps: u32,
+    pub dock: bool,
+    pub island: bool,
+    /// true: mac tarzi siyah ada, false: cam ada.
+    pub mac_island: bool,
+    pub bar: bool,
+    pub hide_taskbar: bool,
+    pub reserve: bool,
+    pub clock24: bool,
+    /// Dock simgesinin ustunde bekleyince pencerelerin kucuk goruntusu ciksin.
+    pub peek: bool,
+    /// Hava durumu sehri. None = hava durumu kapali, internete hic baglanilmaz.
+    pub city: Option<City>,
+    /// Windows bildirimleri adada da gorunsun.
+    pub toasts: bool,
+    /// Tam ekran oyun acilinca oyun modu kendiliginden acilsin.
+    pub auto_game: bool,
+    /// Odak dongusu, dakika
+    pub focus: u32,
+    pub rest: u32,
+    /// Hizli arama kisayolu, ornek "ctrl+space". Bos = kapali.
+    pub search_key: String,
+    pub system_key: String,
+    /// None = dosyada hic `uygulama` satiri ve isaret yok, ilk acilis.
+    pub pins: Option<Vec<Pin>>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            tint: Rgba(18, 17, 26, 0.45),
+            clear: 0.45,
+            accent: Rgba(196, 160, 255, 1.0),
+            wallpaper_colors: false,
+            shadow: 1.0,
+            icon: 34.0,
+            zoom: 1.22,
+            radius: 19.0,
+            speed: 1.0,
+            max_fps: 0,
+            dock: true,
+            island: true,
+            mac_island: true,
+            bar: true,
+            hide_taskbar: true,
+            reserve: true,
+            clock24: true,
+            peek: true,
+            city: None,
+            toasts: true,
+            auto_game: false,
+            focus: 25,
+            rest: 5,
+            search_key: "ctrl+space".into(),
+            system_key: "ctrl+shift+space".into(),
+            pins: None,
+        }
+    }
+}
+
+fn color(s: &str) -> Option<(u8, u8, u8)> {
+    let s = s.trim().trim_start_matches('#');
+    if s.len() != 6 || !s.is_ascii() {
+        return None;
+    }
+    let n = u32::from_str_radix(s, 16).ok()?;
+    Some(((n >> 16) as u8, (n >> 8) as u8, n as u8))
+}
+
+fn shortcut(s: &str) -> String {
+    s.to_lowercase().chars().filter(|c| !c.is_whitespace()).collect()
+}
+
+impl Config {
+    /// Hatali ya da eksik deger varsayilana duser; bozuk dosya programi durdurmaz.
+    /// Dosya eski bir surumden mi kaldi? Yeni ayarlardan biri icinde yoksa evet.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn outdated(src: &str) -> bool {
+        let keys = |s: &str| -> Vec<String> {
+            s.lines().filter_map(|l| Some(l.split_once('=')?.0.trim().to_string())).filter(|k| !k.starts_with('#')).collect()
+        };
+        let have = keys(src);
+        // Uygulama satirlari istege bagli; kalan her ayar dosyada yazar.
+        keys(&Self::default().render()).iter().any(|k| k != "uygulama" && !have.contains(k))
+    }
+
+    pub fn parse(src: &str) -> Self {
+        let mut c = Config::default();
+        for line in src.trim_start_matches('\u{feff}').lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with(['#', ';', '[']) {
+                continue;
+            }
+            let Some((k, v)) = line.split_once('=') else { continue };
+            let (k, v) = (k.trim(), v.trim());
+            if k == "uygulama" {
+                let mut p = v.splitn(3, '|').map(|s| s.trim().to_string());
+                if let (Some(name), Some(target), Some(key)) = (p.next(), p.next(), p.next()) {
+                    if !target.is_empty() && !key.is_empty() {
+                        c.pins.get_or_insert_default().push(Pin { name, target, key: key.to_lowercase() });
+                    }
+                }
+                continue;
+            }
+            if k == "sehir" {
+                let p: Vec<&str> = v.split('|').map(str::trim).collect();
+                let num = |i: usize, max: f32| {
+                    let x: f32 = p.get(i)?.replace(',', ".").parse().ok()?;
+                    (x.abs() <= max).then(|| round2(x))
+                };
+                if !p[0].is_empty() {
+                    c.city = Some(City { name: p[0].chars().take(60).collect(), at: num(1, 90.0).zip(num(2, 180.0)) });
+                }
+                continue;
+            }
+            let v = v.split('#').next().filter(|x| !x.trim().is_empty()).unwrap_or(v).trim();
+            let num = |lo: f32, hi: f32, d: f32| {
+                v.replace(',', ".").parse::<f32>().ok().filter(|x| x.is_finite()).map_or(d, |x| x.clamp(lo, hi))
+            };
+            let yes = |d: bool| match v.to_lowercase().as_str() {
+                "evet" | "1" | "true" | "acik" | "açık" => true,
+                "hayir" | "hayır" | "0" | "false" | "kapali" | "kapalı" => false,
+                _ => d,
+            };
+            match k {
+                "cam_rengi" => {
+                    if let Some((r, g, b)) = color(v) {
+                        c.tint = Rgba(r, g, b, c.tint.3);
+                    }
+                }
+                "cam_koyulugu" => c.tint.3 = num(0.0, 100.0, 45.0) / 100.0,
+                "saydamlik" => c.clear = num(0.0, 90.0, 45.0) / 100.0,
+                "vurgu_rengi" => {
+                    if let Some((r, g, b)) = color(v) {
+                        c.accent = Rgba(r, g, b, 1.0);
+                    }
+                }
+                "golge" => c.shadow = num(0.0, 200.0, 100.0) / 100.0,
+                "simge_boyutu" => c.icon = num(20.0, 64.0, 34.0),
+                "simge_buyutme" => c.zoom = num(100.0, 150.0, 122.0) / 100.0,
+                "kose_yuvarlakligi" => c.radius = num(0.0, 32.0, 19.0),
+                "animasyon_hizi" => c.speed = num(25.0, 400.0, 100.0) / 100.0,
+                "en_fazla_fps" => c.max_fps = num(0.0, 500.0, 0.0) as u32,
+                "dock" => c.dock = yes(true),
+                "ada" => c.island = yes(true),
+                "ada_stili" => c.mac_island = !v.eq_ignore_ascii_case("cam"),
+                "ust_bar" => c.bar = yes(true),
+                "gorev_cubugunu_gizle" => c.hide_taskbar = yes(true),
+                "yer_ayir" => c.reserve = yes(true),
+                "arama_tusu" => c.search_key = shortcut(v),
+                "sistem_tusu" => c.system_key = shortcut(v),
+                "renk_duvardan" => c.wallpaper_colors = yes(false),
+                "pencere_onizleme" => c.peek = yes(true),
+                "bildirimler" => c.toasts = yes(true),
+                "oyun_otomatik" => c.auto_game = yes(false),
+                "odak_dakika" => c.focus = num(1.0, 180.0, 25.0) as u32,
+                "mola_dakika" => c.rest = num(1.0, 60.0, 5.0) as u32,
+                "saat_24" => c.clock24 = yes(true),
+                "sabitler_hazir" => {
+                    if yes(false) {
+                        c.pins.get_or_insert_default();
+                    }
+                }
+                _ => {}
+            }
+        }
+        c
+    }
+
+    /// Yalnizca gorunumu degistiren ayarlar disinda kalanlar. Bu ayni kaldiysa pencereleri
+    /// yeniden kurmaya gerek yoktur, yeniden cizmek yeter.
+    pub fn layout(&self) -> Config {
+        let d = Config::default();
+        Config {
+            tint: d.tint,
+            clear: d.clear,
+            accent: d.accent,
+            wallpaper_colors: false,
+            shadow: d.shadow,
+            radius: d.radius,
+            speed: d.speed,
+            max_fps: 0,
+            mac_island: true,
+            clock24: true,
+            peek: true,
+            city: None,
+            toasts: true,
+            auto_game: false,
+            focus: 0,
+            rest: 0,
+            pins: None,
+            ..self.clone()
+        }
+    }
+
+    pub fn render(&self) -> String {
+        let hex = |c: Rgba| format!("{:02x}{:02x}{:02x}", c.0, c.1, c.2);
+        let pct = |v: f32| (v * 100.0).round() as i32;
+        let yn = |b: bool| if b { "evet" } else { "hayir" };
+        let city = match &self.city {
+            Some(City { name, at: Some((lat, lon)) }) => format!("{name} | {lat:.2} | {lon:.2}"),
+            Some(c) => c.name.clone(),
+            None => String::new(),
+        };
+        let mut s = format!(
+            "# Buğu ayarları. Kaydettiğin an uygulanır, programı yeniden açmana gerek yok.\n\
+             # Bozarsan dosyayı sil, varsayılanlar geri gelir.\n\n\
+             [gorunum]\n\
+             cam_rengi = {}\n\
+             cam_koyulugu = {}\n\
+             # saydamlik: 0 buzlu cam, 90 neredeyse tamamen saydam\n\
+             saydamlik = {}\n\
+             vurgu_rengi = {}\n\
+             # renk_duvardan: evet dersen iki rengi de duvar kâğıdından alır\n\
+             renk_duvardan = {}\n\
+             golge = {}\n\
+             kose_yuvarlakligi = {}\n\
+             simge_boyutu = {}\n\
+             simge_buyutme = {}\n\n\
+             # animasyon_hizi: 100 normal, 200 iki kat hızlı. en_fazla_fps: 0 = ekranın hızı.\n\
+             animasyon_hizi = {}\n\
+             en_fazla_fps = {}\n\n\
+             [parcalar]\n\
+             dock = {}\nada = {}\n# ada_stili: mac (siyah, üste yapışık) ya da cam\nada_stili = {}\nust_bar = {}\nsaat_24 = {}\n\
+             pencere_onizleme = {}\n\
+             # sehir: hava durumu için, örnek: sehir = Ankara. Boşsa hava durumu kapalıdır.\n\
+             sehir = {}\n\
+             # bildirimler: Windows bildirimleri adada da görünsün\n\
+             bildirimler = {}\n\
+             # odak döngüsü: kaç dakika çalışma, kaç dakika mola\n\
+             odak_dakika = {}\n\
+             mola_dakika = {}\n\n\
+             [oyun]\n\
+             # oyun_otomatik: tam ekran oyun açılınca oyun modu kendiliğinden açılsın\n\
+             oyun_otomatik = {}\n\n\
+             [windows]\n\
+             gorev_cubugunu_gizle = {}\n\
+             # yer_ayir: büyütülen pencereler dock'un ve üst barın altına girmesin.\n\
+             yer_ayir = {}\n\n\
+             [kisayollar]\n\
+             # örnek: ctrl+space, alt+space, ctrl+shift+a. Kapatmak için: yok\n\
+             arama_tusu = {}\n\
+             sistem_tusu = {}\n\n\
+             [uygulamalar]\n\
+             # uygulama = görünen ad | açılacak dosya | exe adı\n\
+             sabitler_hazir = {}\n",
+            hex(self.tint),
+            pct(self.tint.3),
+            pct(self.clear),
+            hex(self.accent),
+            yn(self.wallpaper_colors),
+            pct(self.shadow),
+            self.radius,
+            self.icon,
+            pct(self.zoom),
+            pct(self.speed),
+            self.max_fps,
+            yn(self.dock),
+            yn(self.island),
+            if self.mac_island { "mac" } else { "cam" },
+            yn(self.bar),
+            yn(self.clock24),
+            yn(self.peek),
+            city,
+            yn(self.toasts),
+            self.focus,
+            self.rest,
+            yn(self.auto_game),
+            yn(self.hide_taskbar),
+            yn(self.reserve),
+            self.search_key,
+            self.system_key,
+            yn(self.pins.is_some()),
+        );
+        for p in self.pins.iter().flatten() {
+            s += &format!("uygulama = {} | {} | {}\n", p.name.replace('|', " "), p.target, p.key);
+        }
+        s
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn yazilan_ayar_ayni_okunur() {
+        let mut c = Config::default();
+        c.icon = 40.0;
+        c.hide_taskbar = false;
+        c.accent = Rgba(1, 2, 255, 1.0);
+        c.pins = Some(vec![Pin { name: "Not Defteri #1".into(), target: r"C:\a b\x.lnk".into(), key: "notepad.exe".into() }]);
+        c.city = Some(City { name: "Çeşme".into(), at: Some((38.32, 26.31)) });
+        c.wallpaper_colors = true;
+        assert!(!Config::outdated(&c.render()));
+        assert!(!Config::outdated(&c.render().replace('\n', "\r\n")));
+        assert!(Config::outdated(&c.render().replace("oyun_otomatik", "eski")));
+        assert!(Config::outdated("tema = koyu"));
+        c.peek = false;
+        c.toasts = false;
+        c.auto_game = true;
+        c.focus = 50;
+        c.rest = 10;
+        assert_eq!(Config::parse(&c.render()), c);
+        let mut e = Config::default();
+        e.pins = Some(vec![]);
+        assert_eq!(Config::parse(&e.render()), e, "tum sabitler kaldirilinca yeniden iceri alinmamali");
+    }
+
+    #[test]
+    fn bozuk_dosya_varsayilana_duser() {
+        let c = Config::parse("\u{feff}simge_boyutu = abc\ncam_rengi = zzz\n====\ndock\nuygulama = eksik\nsimge_buyutme=NaN\nen_fazla_fps = 9999");
+        assert_eq!(c.icon, 34.0);
+        assert_eq!(c.tint, Config::default().tint);
+        assert_eq!(c.zoom, 1.22);
+        assert_eq!(c.max_fps, 500);
+        assert!(c.pins.is_none());
+    }
+
+    #[test]
+    fn sehir_okunur() {
+        let c = |s: &str| Config::parse(s).city;
+        assert_eq!(c("sehir ="), None);
+        assert_eq!(c("sehir = Van"), Some(City { name: "Van".into(), at: None }));
+        assert_eq!(c("sehir = Van | 38,49 | 43.38"), Some(City { name: "Van".into(), at: Some((38.49, 43.38)) }));
+        assert_eq!(c("sehir = Van | 999 | x"), Some(City { name: "Van".into(), at: None }));
+        assert_eq!(c("sehir = Van | NaN | 1"), Some(City { name: "Van".into(), at: None }));
+    }
+
+    #[test]
+    fn turkce_evet_hayir() {
+        assert!(!Config::parse("dock = hayır").dock);
+        assert!(!Config::parse("dock = hayir # yorum").dock);
+        assert!(Config::parse("dock = belki").dock);
+    }
+}

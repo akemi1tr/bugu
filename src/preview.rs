@@ -1,0 +1,397 @@
+//! Windows disinda calisir: ekrani PNG olarak cizer ve cizim surelerini olcer.
+//! `cargo run --release -- cikti_klasoru`
+
+use crate::config::Config;
+use crate::gfx::{swap_rb, Backdrop, Canvas, Rgba, WHITE};
+use crate::icons::Icon;
+use crate::state::*;
+use crate::text::Text;
+use crate::timer::{Kind, Timer};
+use crate::ui::{self, Surface};
+use crate::weather::{City, Day, Place, Weather};
+use std::sync::Arc;
+use std::time::Instant;
+use tiny_skia::*;
+
+/// Mor tonlu, kendi urettigimiz deneme duvar kagidi (BGRA).
+fn wallpaper(w: u32, h: u32) -> Pixmap {
+    let mut m = Pixmap::new(w, h).unwrap();
+    let blobs = [
+        (0.18, 0.25, 0.55, [120.0, 70.0, 190.0]),
+        (0.80, 0.15, 0.50, [40.0, 60.0, 140.0]),
+        (0.62, 0.80, 0.60, [190.0, 80.0, 150.0]),
+        (0.10, 0.95, 0.45, [30.0, 110.0, 130.0]),
+        (0.95, 0.75, 0.35, [230.0, 140.0, 110.0]),
+    ];
+    for y in 0..h {
+        for x in 0..w {
+            let (u, v) = (x as f32 / w as f32, y as f32 / h as f32);
+            let mut c = [22.0f32, 18.0, 34.0];
+            for (bx, by, r, k) in blobs {
+                let d = (((u - bx) * 1.6).powi(2) + (v - by).powi(2)).sqrt() / r;
+                let a = (1.0 - d).max(0.0).powi(2);
+                for i in 0..3 {
+                    c[i] += (k[i] - c[i]) * a;
+                }
+            }
+            let ridge = ((u * 9.0 + (v * 6.0).sin() * 1.3).sin() * 0.5 + 0.5) * 16.0;
+            let i = ((y * w + x) * 4) as usize;
+            let d = &mut m.data_mut()[i..i + 4];
+            d[0] = (c[2] + ridge).min(255.0) as u8;
+            d[1] = (c[1] + ridge * 0.6).min(255.0) as u8;
+            d[2] = (c[0] + ridge).min(255.0) as u8;
+            d[3] = 255;
+        }
+    }
+    m
+}
+
+fn shrink(src: &Pixmap, k: u32) -> Pixmap {
+    let (w, h) = (src.width() / k, src.height() / k);
+    let mut out = Pixmap::new(w, h).unwrap();
+    for y in 0..h {
+        for x in 0..w {
+            let s = ((y * k + k / 2) * src.width() + x * k + k / 2) as usize * 4;
+            let d = ((y * w + x) * 4) as usize;
+            out.data_mut()[d..d + 4].copy_from_slice(&src.data()[s..s + 4]);
+        }
+    }
+    out
+}
+
+fn fake_icon(size: u32, a: Rgba, b: Rgba, text: &mut Text, letter: &str) -> Pixmap {
+    let mut m = Pixmap::new(size, size).unwrap();
+    let mut cache = Default::default();
+    {
+        let mut c = Canvas::new(m.data_mut(), size, size, size as f32 / 48.0, (0.0, 0.0), text, &mut cache).unwrap();
+        let r = crate::gfx::Rect::new(2.0, 2.0, 44.0, 44.0);
+        c.fill_gradient(r, 12.0, a, b);
+        let l = c.text.line(letter, 26.0 * c.s, crate::text::Weight::Bold);
+        c.draw(&l, 24.0 - l.width / c.s / 2.0, 24.0, WHITE);
+    }
+    m
+}
+
+pub fn demo(screen: (u32, u32), scale: f32, text: &mut Text) -> (Ctx, Pixmap) {
+    let wp = wallpaper(screen.0, screen.1);
+    let back = Backdrop::new(shrink(&wp, Backdrop::CELL));
+    let px = (34.0 * scale * 1.22).ceil() as u32;
+    let app = |t: &mut Text, name: &str, l: &str, a, b, pinned, n: usize, active| App {
+        key: name.to_lowercase(),
+        name: name.into(),
+        target: String::new(),
+        icon: Some(Arc::new(fake_icon(px, a, b, t, l))),
+        pinned,
+        windows: (0..n as isize).collect(),
+        active,
+        attention: false,
+    };
+    let mut state = State {
+        apps: vec![
+            app(text, "Dosya Gezgini", "D", Rgba(255, 210, 90, 1.0), Rgba(240, 150, 40, 1.0), true, 1, false),
+            app(text, "Tarayıcı", "T", Rgba(90, 180, 255, 1.0), Rgba(40, 90, 230, 1.0), true, 2, true),
+            app(text, "Müzik", "M", Rgba(60, 220, 130, 1.0), Rgba(20, 150, 90, 1.0), true, 1, false),
+            app(text, "Sohbet", "S", Rgba(130, 140, 255, 1.0), Rgba(80, 80, 220, 1.0), true, 0, false),
+            app(text, "Oyunlar", "O", Rgba(70, 80, 110, 1.0), Rgba(30, 34, 54, 1.0), true, 0, false),
+            app(text, "Terminal", ">", Rgba(70, 70, 78, 1.0), Rgba(24, 24, 28, 1.0), false, 1, false),
+        ],
+        active_name: "Tarayıcı".into(),
+        battery: Some(Battery { percent: 84, charging: false }),
+        volume: Some(Volume { level: 0.6, muted: false }),
+        net: Net::Wifi,
+        clock: Clock { hour: 1, minute: 13, weekday: 0, day: 27, month: 12, year: 2026 },
+        ..Default::default()
+    };
+    state.notes = Notes {
+        open: true,
+        items: [("Sunucuyu yedekle", true), ("Yeni bölümü yükle", false), ("Akşam için market alışverişi yap, süt ve ekmeği unutma", false), ("Kargoyu ver", false)]
+            .map(|(t, done)| Note { text: t.into(), done })
+            .to_vec(),
+        ..Default::default()
+    };
+    state.active_icon = state.apps[1].icon.clone();
+    let day = |weekday, code, hi, lo, rain| Day { weekday, code, hi, lo, rain };
+    state.weather = Some(Weather {
+        temp: 7.4, feels: 4.6, humidity: 71, wind: 12.3, code: 2, day: false,
+        days: vec![
+            day(6, 2, 9.0, 1.0, Some(10)), day(0, 61, 7.0, 3.0, Some(70)), day(1, 73, 2.0, -4.0, Some(85)),
+            day(2, 3, 3.0, -2.0, Some(5)), day(3, 0, 6.0, -1.0, Some(0)), day(4, 95, 8.0, 2.0, Some(60)),
+        ],
+    });
+    let mut art = Pixmap::new(160, 160).unwrap();
+    let data = wallpaper(160, 160);
+    art.data_mut().copy_from_slice(data.data());
+    state.media = Some(Media {
+        title: "Gece Yolculuğu".into(),
+        artist: "Örnek Sanatçı".into(),
+        art: Some(Arc::new(art)),
+        playing: true,
+        pos: 131.0,
+        dur: 239.0,
+        at: Instant::now(),
+        can_seek: true,
+    });
+    let ctx = Ctx {
+        cfg: Config { city: Some(City { name: "Ankara".into(), at: Some((39.92, 32.85)) }), ..Default::default() },
+        state,
+        back,
+        screen: (screen.0 as f32 / scale, screen.1 as f32 / scale),
+        scale,
+        now: Instant::now(),
+    };
+    (ctx, wp)
+}
+
+fn demo_panels(ctx: &mut Ctx) {
+    let icon = |n: usize| ctx.state.apps[n].icon.clone();
+    let row = |name: &str, i: Option<Arc<Pixmap>>, cpu, mb: u64, count, system| Proc {
+        key: name.to_lowercase(), name: name.into(), icon: i, cpu, mem: mb << 20, count, pids: Vec::new(), system, asked: false,
+    };
+    let rows = vec![
+        row("Tarayıcı", icon(1), 6.4, 2140, 23, false),
+        row("Sohbet", icon(3), 1.8, 486, 6, false),
+        row("Müzik", icon(2), 0.7, 312, 5, false),
+        row("Oyunlar", icon(4), 0.2, 208, 3, false),
+        row("Windows Gezgini", icon(0), 0.4, 164, 2, true),
+        row("Masaüstü Pencere Yöneticisi", None, 2.1, 121, 1, true),
+        row("Terminal", icon(5), 0.0, 88, 2, false),
+        row("Hizmetler", None, 0.3, 71, 64, true),
+    ];
+    let wave = |a: f32, b: f32| (0..HISTORY).map(|i| a + b * ((i as f32 * 0.4).sin() * (i as f32 * 0.13).cos())).collect();
+    ctx.state.sys = Sys {
+        cpu: 14.0, mem_used: 9 << 30, mem_total: 16 << 30, own_mem: 0, own_cpu: 0.0,
+        rows, cpu_hist: wave(24.0, 20.0), mem_hist: wave(56.0, 5.0),
+    };
+    let names = ["Steam", "Stüdyo", "Sistem Bilgisi", "Fotoğraf Stüdyosu"];
+    ctx.state.entries = Arc::new(
+        names.iter().map(|n| Entry { name: n.to_string(), target: n.to_string(), uses: 0 }).collect(),
+    );
+    let voice = |n: usize, level, muted, live| Voice {
+        key: ctx.state.apps[n].key.clone(), name: ctx.state.apps[n].name.clone(), icon: ctx.state.apps[n].icon.clone(), level, muted, live,
+    };
+    ctx.state.voices_ready = true;
+    ctx.state.voices = vec![
+        voice(2, 0.72, false, true), voice(1, 0.4, false, true), voice(3, 1.0, true, false), voice(4, 0.55, false, false),
+        Voice { key: "sistem".into(), name: "Sistem sesleri".into(), icon: None, level: 0.3, muted: false, live: false },
+    ];
+    for (n, e) in names.iter().enumerate() {
+        ctx.state.entry_icons.insert(e.to_string(), icon(n + 1).unwrap());
+    }
+}
+
+pub struct Shot {
+    pub ms: f32,
+    pub px: (u32, u32),
+}
+
+/// Parcayi duvar kagidinin ustune cizer; ortalama cizim suresini doner.
+pub fn stamp(dst: &mut Pixmap, ctx: &Ctx, s: &mut dyn Surface, text: &mut Text) -> Shot {
+    s.changed(ctx);
+    for _ in 0..240 {
+        if !s.tick(ctx, 1.0 / 120.0) {
+            break;
+        }
+    }
+    let mut size = (0, 0);
+    let mut buf = Vec::new();
+    let mut origin = (0, 0);
+    let mut took = 0.0;
+    let mut cache = Default::default();
+    const N: usize = 40;
+    for n in 0..N + 3 {
+        let b = s.bounds(ctx);
+        size = ((b.w * ctx.scale).ceil() as u32, (b.h * ctx.scale).ceil() as u32);
+        origin = ((b.x * ctx.scale).round() as i32, (b.y * ctx.scale).round() as i32);
+        buf.resize((size.0 * size.1 * 4) as usize, 0);
+        let t = Instant::now();
+        let mut c =
+            Canvas::new(&mut buf, size.0, size.1, ctx.scale, (origin.0 as f32, origin.1 as f32), text, &mut cache).unwrap();
+        s.paint(ctx, &mut c);
+        if n >= 3 {
+            took += t.elapsed().as_secs_f32();
+        }
+        for _ in 0..120 {
+            if !s.tick(ctx, 1.0 / 120.0) {
+                break;
+            }
+        }
+    }
+    let img = PixmapRef::from_bytes(&buf, size.0, size.1).unwrap();
+    dst.draw_pixmap(origin.0, origin.1, img, &PixmapPaint::default(), Transform::identity(), None);
+    Shot { ms: took / N as f32 * 1000.0, px: size }
+}
+
+pub fn save(mut m: Pixmap, path: &str) {
+    swap_rb(m.data_mut());
+    m.save_png(path).unwrap();
+}
+
+pub fn main() {
+    let out = std::env::args().nth(1).unwrap_or_else(|| ".".into());
+    let mut text = Text::new(&["/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"], |p| {
+        std::fs::read(p).ok().map(|v| &*v.leak())
+    });
+    for (file, size, scale) in [("1080p", (1920, 1080), 1.0), ("1440p", (2560, 1440), 1.5)] {
+        let (mut ctx, wp) = demo(size, scale, &mut text);
+        // 1: normal gorunum
+        let mut a = wp.clone();
+        for (n, s) in ui::all(&ctx).iter_mut().enumerate() {
+            let r = stamp(&mut a, &ctx, s.as_mut(), &mut text);
+            println!("{file} parca {n}: {:.2} ms  {}x{}", r.ms, r.px.0, r.px.1);
+        }
+        save(a, &format!("{out}/{file}-normal.png"));
+        // 2: ada acik, fare dock'ta
+        let mut b = wp.clone();
+        let mut dock = ui::dock::Dock::new(&ctx);
+        let w = dock.bounds(&ctx);
+        dock.hover(&ctx, Some((w.w / 2.0 + 8.0, w.h - 30.0)));
+        let r = stamp(&mut b, &ctx, &mut dock, &mut text);
+        println!("{file} dock uzerinde fare: {:.2} ms", r.ms);
+        let mut isl = ui::island::Island::new(&ctx);
+        isl.force_open(&ctx, 0);
+        let r = stamp(&mut b, &ctx, &mut isl, &mut text);
+        println!("{file} ada acik: {:.2} ms", r.ms);
+        ctx.state.media = None;
+        ctx.state.battery = None;
+        ctx.state.active_name = String::new();
+        stamp(&mut b, &ctx, &mut ui::bar::Active::new(), &mut text);
+        stamp(&mut b, &ctx, &mut ui::bar::Status::new(), &mut text);
+        save(b, &format!("{out}/{file}-acik.png"));
+        // 3: paneller
+        let (mut ctx, _) = demo(size, scale, &mut text);
+        ctx.state.brightness = Some(0.72);
+        demo_panels(&mut ctx);
+        for (name, which) in [("sistem", Panel::System), ("hizli", Panel::Quick), ("arama", Panel::Launcher), ("takvim", Panel::Calendar), ("tema", Panel::Themes), ("sehir", Panel::Calendar), ("mikser", Panel::Mixer)] {
+            let mut m = wp.clone();
+            ctx.state.notes.open = false;
+            for s in ui::all(&ctx).iter_mut() {
+                stamp(&mut m, &ctx, s.as_mut(), &mut text);
+            }
+            let mut p = ui::panel(which, &ctx);
+            let b = p.bounds(&ctx);
+            match which {
+                Panel::System => drop(p.hover(&ctx, Some((b.w - 60.0, 118.0 + 36.0 * 2.0 + 20.0)))),
+                Panel::Launcher => "st".chars().for_each(|c| drop(p.key(&ctx, ui::Key::Char(c)))),
+                Panel::Quick | Panel::Themes => {}
+                Panel::Calendar if name == "sehir" => {
+                    let place = |n: &str, a: &str| Place { city: City { name: n.into(), at: None }, area: a.into() };
+                    ctx.state.places =
+                        Places::Found(vec![place("Çankaya", "Ankara, Türkiye"), place("Çanakkale", "Türkiye"), place("Çankırı", "Türkiye")]);
+                    p.click(&ctx, (80.0, 336.0), ui::Button::Left);
+                    "çank".chars().for_each(|c| drop(p.key(&ctx, ui::Key::Char(c))));
+                }
+                Panel::Calendar | Panel::Mixer => {}
+            }
+            let r = stamp(&mut m, &ctx, p.as_mut(), &mut text);
+            println!("{file} panel {name}: {:.2} ms  {}x{}", r.ms, r.px.0, r.px.1);
+            save(m, &format!("{out}/{file}-{name}.png"));
+        }
+        // Adanin halleri
+        let ago = |s| Instant::now() - std::time::Duration::from_secs(s);
+        let files = ["C:\\B\\Tatil planı 2027.docx", "C:\\B\\fatura.pdf", "C:\\B\\kedi.jpg", "C:\\B\\Proje", "C:\\B\\ses kaydı.mp3", "C:\\B\\not.txt", "C:\\B\\arsiv.zip"];
+        let shelf: Vec<Item> = files.iter().enumerate().map(|(n, f)| Item { icon: ctx.state.apps.get(n).and_then(|a| a.icon.clone()), ..Item::new(f) }).collect();
+        for (name, mac) in [("ada-haller", true), ("ada-haller-hap", false)] {
+            let mut m = wp.clone();
+            let (mut c, _) = demo(size, scale, &mut text);
+            c.cfg.mac_island = mac;
+            let song = c.state.media.take();
+            let step = 142.0 * scale;
+            for n in 0..14 {
+                c.state.media = None;
+                c.state.timer = None;
+                c.state.shelf = Vec::new();
+                (c.state.dropping, c.state.toast, c.state.toasts_more) = (None, None, 0);
+                let mut open = None;
+                match n {
+                    0 => {}
+                    1 => c.state.media = song.clone(),
+                    2 => c.state.timer = Some(Timer::new(Kind::Focus, 25, ago(400))),
+                    3 => (c.state.media, c.state.timer, c.state.shelf) = (song.clone(), Some(Timer::new(Kind::Count, 10, ago(137))), shelf[..3].to_vec()),
+                    4 => c.state.shelf = shelf[..2].to_vec(),
+                    5 => c.state.dropping = Some(3),
+                    6 => c.state.toast = Some(Toast { id: 1, app: "Sohbet".into(), title: "Ayşe".into(), body: "Akşam geliyor musun? Bilet aldım, yedide kapıda ol, geç kalırsan ararım".into(), icon: c.state.apps[3].icon.clone(), glyph: Icon::Bell, act: None }),
+                    7 => (c.state.toast, c.state.toasts_more) = (Some(Toast { id: 2, app: "Odak".into(), title: "Mola vakti, 5 dakika".into(), body: String::new(), icon: None, glyph: Icon::Coffee, act: None }), 2),
+                    8 => open = Some(1),
+                    9 => (c.state.timer, open) = (Some(Timer::new(Kind::Focus, 25, ago(400))), Some(1)),
+                    10 => (c.state.timer, open) = (Some(Timer::new(Kind::Count, 90, ago(137))), Some(1)),
+                    11 => open = Some(2),
+                    12 => (c.state.shelf, open) = (shelf.clone(), Some(2)),
+                    _ => (c.state.media, c.state.timer, c.state.shelf, open) = (song.clone(), Some(Timer::new(Kind::Count, 5, ago(20))), shelf[..1].to_vec(), Some(0)),
+                }
+                let mut i = ui::island::Island::new(&c);
+                if let Some(p) = open {
+                    i.force_open(&c, p);
+                    if n == 12 {
+                        stamp(&mut wp.clone(), &c, &mut i, &mut text);
+                        i.hover(&c, Some((400.0, 40.0)));
+                    }
+                }
+                let mut one = Pixmap::new(wp.width(), wp.height()).unwrap();
+                let r = stamp(&mut one, &c, &mut i, &mut text);
+                if mac {
+                    println!("{file} ada {n}: {:.2} ms", r.ms);
+                }
+                let dx = if n < 7 { -0.25 } else { 0.25 } * wp.width() as f32;
+                m.draw_pixmap(dx as i32, ((n % 7) as f32 * step) as i32, one.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+            }
+            save(m, &format!("{out}/{file}-{name}.png"));
+        }
+        // Ada acilirken ve kapanirken ara kareler
+        for mac in [true, false] {
+            let mut m = wp.clone();
+            let (mut c, _) = demo(size, scale, &mut text);
+            c.cfg.mac_island = mac;
+            c.state.shelf = shelf[..3].to_vec();
+            let mut i = ui::island::Island::new(&c);
+            stamp(&mut wp.clone(), &c, &mut i, &mut text);
+            for n in 0..14 {
+                if n == 0 {
+                    i.force_open(&c, 2);
+                }
+                if n == 7 {
+                    (0..200).for_each(|_| drop(i.tick(&c, 1.0 / 120.0)));
+                    i.hover(&c, None);
+                    i.tick(&c, 0.4);
+                }
+                (0..4).for_each(|_| drop(i.tick(&c, 1.0 / 120.0)));
+                let b = i.bounds(&c);
+                let (w, h) = ((b.w * scale).ceil() as u32, (b.h * scale).ceil() as u32);
+                let mut one = Pixmap::new(wp.width(), h).unwrap();
+                one.draw_pixmap(0, 0, wp.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+                let mut buf = vec![0; (w * h * 4) as usize];
+                let at = ((b.x * scale).round(), 0.0);
+                i.paint(&c, &mut Canvas::new(&mut buf, w, h, scale, at, &mut text, &mut Default::default()).unwrap());
+                one.draw_pixmap(at.0 as i32, 0, PixmapRef::from_bytes(&buf, w, h).unwrap(), &PixmapPaint::default(), Transform::identity(), None);
+                let dx = if n < 7 { -0.25 } else { 0.25 } * wp.width() as f32;
+                m.draw_pixmap(dx as i32, ((n % 7) as f32 * 142.0 * scale) as i32, one.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+            }
+            save(m, &format!("{out}/{file}-ada-hareket-{}.png", if mac { "mac" } else { "hap" }));
+        }
+        // 4: pencere onizleme; canli goruntunun yerine duvar kagidindan bir parca konur.
+        let mut m = wp.clone();
+        let mut dock = ui::dock::Dock::new(&ctx);
+        let b = dock.bounds(&ctx);
+        dock.hover(&ctx, Some((b.w / 2.0 - 30.0, b.h - 30.0)));
+        let (key, x) = dock.over_app(&ctx).flatten().unwrap_or(("tarayıcı".into(), ctx.screen.0 / 2.0));
+        let win = |id, t: &str, ratio, live| PeekWin { id, title: t.into(), ratio, live };
+        let peek = Peek {
+            key,
+            icon: ctx.state.apps[1].icon.clone(),
+            x,
+            wins: vec![win(1, "Yeni sekme", 16.0 / 9.0, true), win(2, "Haftalık plan ve alışveriş listesi", 1.2, true), win(3, "İndirilenler", 1.6, false)],
+        };
+        ctx.state.peek = Some(peek.clone());
+        stamp(&mut m, &ctx, &mut dock, &mut text);
+        let mut card = ui::peek::Card::new(&ctx, peek);
+        let q = card.bounds(&ctx);
+        card.hover(&ctx, Some((150.0, 80.0)));
+        let r = stamp(&mut m, &ctx, &mut card, &mut text);
+        println!("{file} onizleme: {:.2} ms  {}x{}  {:?}", r.ms, r.px.0, r.px.1, (q.x, q.y));
+        for (_, h, _) in card.holes() {
+            let (sx, sy) = (h.w * scale / wp.width() as f32, h.h * scale / wp.height() as f32);
+            let t = Transform::from_scale(sx, sy).post_translate(h.x * scale, h.y * scale);
+            m.draw_pixmap(0, 0, wp.as_ref(), &PixmapPaint { quality: FilterQuality::Bilinear, ..Default::default() }, t, None);
+        }
+        save(m, &format!("{out}/{file}-onizleme.png"));
+    }
+}

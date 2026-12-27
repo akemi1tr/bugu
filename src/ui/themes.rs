@@ -1,0 +1,179 @@
+//! Hazir temalar: bir karta bas, butun ekran yumusakca o renge gecsin.
+
+use super::{center, panel_glass, quick, Button, Key, Surface, PAD, PILL, TOP};
+use crate::gfx::{Canvas, Rect, Rgba, WHITE};
+use crate::icons::Icon;
+use crate::state::{Action, Ctx};
+use crate::text::Weight;
+use crate::theme::{self, Look, ALL, WALLPAPER};
+
+const W: f32 = 340.0;
+const IN: f32 = 14.0;
+const HEAD: f32 = 40.0;
+const CARD: f32 = 92.0;
+const GAP: f32 = 10.0;
+const COUNT: usize = ALL.len() + 1;
+const ROWS: f32 = 4.0;
+const H: f32 = HEAD + ROWS * (CARD + GAP) + 40.0 + GAP + 40.0 + IN;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Hit {
+    Card(usize),
+    Clear(f32),
+    Island,
+}
+
+pub struct Themes {
+    mouse: Option<(f32, f32)>,
+    grab: bool,
+}
+
+impl Themes {
+    pub fn new(_: &Ctx) -> Self {
+        Self { mouse: None, grab: false }
+    }
+    fn panel() -> Rect {
+        Rect::new(PAD, 6.0, W, H)
+    }
+    fn card(r: Rect, n: usize) -> Rect {
+        let w = (W - 2.0 * IN - GAP) / 2.0;
+        Rect::new(r.x + IN + (n % 2) as f32 * (w + GAP), r.y + HEAD + (n / 2) as f32 * (CARD + GAP), w, CARD)
+    }
+    fn line(r: Rect, n: usize) -> Rect {
+        Rect::new(r.x + IN, r.y + HEAD + ROWS * (CARD + GAP) + n as f32 * (40.0 + GAP), W - 2.0 * IN, 40.0)
+    }
+    /// Kaydiricinin yeri 0..1, saydamlik 0..0.9
+    fn clear_at(r: Rect, x: f32) -> f32 {
+        quick::value(Self::line(r, 0), x) * 0.9
+    }
+    fn hit(p: (f32, f32)) -> Option<Hit> {
+        let r = Self::panel();
+        if let Some(n) = (0..COUNT).find(|n| Self::card(r, *n).has(p)) {
+            return Some(Hit::Card(n));
+        }
+        if Self::line(r, 0).has(p) {
+            return Some(Hit::Clear(Self::clear_at(r, p.0)));
+        }
+        Self::line(r, 1).has(p).then_some(Hit::Island)
+    }
+    fn look(ctx: &Ctx, n: usize) -> (&'static str, Look) {
+        match ALL.get(n) {
+            Some(t) => (t.name, t.look),
+            None => (WALLPAPER, Look::from_wallpaper(ctx.back.hue, ALL[0].look)),
+        }
+    }
+}
+
+/// Kucuk masaustu resmi: ustte ada, altta dock, temanin kendi renkleriyle.
+fn mini(c: &mut Canvas, q: Rect, l: &Look, mac: bool) {
+    let dark = Rgba(l.tint.0, l.tint.1, l.tint.2, 1.0);
+    let top = theme::mix(dark, l.accent, 0.62);
+    c.fill_gradient(q, 12.0, top, theme::mix(dark, l.accent, 0.10));
+    let glass = dark.a(0.30 + l.tint.3 * 0.7);
+    let isl = Rect::new(q.cx() - 19.0, q.y + if mac { 0.0 } else { 6.0 }, 38.0, 9.0);
+    c.fill(isl, 4.5, if mac { Rgba(0, 0, 0, 1.0) } else { glass });
+    c.fill(Rect::new(q.x + q.w - 37.0, q.y + 6.0, 31.0, 9.0), 4.5, glass);
+    c.fill(Rect::new(q.x + 6.0, q.y + 6.0, 24.0, 9.0), 4.5, glass);
+    let dock = Rect::new(q.cx() - 39.0, q.y + q.h - 19.0, 78.0, 14.0);
+    c.fill(dock, 6.0, glass);
+    for i in 0..6 {
+        let col = if i == 2 { l.accent } else { WHITE.a(0.55) };
+        c.fill(Rect::new(dock.x + 6.0 + i as f32 * 11.6, dock.y + 3.0, 8.0, 8.0), 2.6, col);
+    }
+}
+
+impl Surface for Themes {
+    fn bounds(&self, ctx: &Ctx) -> Rect {
+        let w = W + 2.0 * PAD;
+        Rect::new(ctx.screen.0 - w + PAD - 12.0, TOP + PILL + 2.0, w, H + 30.0)
+    }
+    fn changed(&mut self, _: &Ctx) -> bool {
+        true
+    }
+    fn tick(&mut self, _: &Ctx, _: f32) -> bool {
+        false
+    }
+    fn hover(&mut self, _: &Ctx, p: Option<(f32, f32)>) -> bool {
+        let key = |h: Option<Hit>| if let Some(Hit::Clear(_)) = h { Some(Hit::Clear(0.0)) } else { h };
+        let was = key(self.mouse.and_then(Self::hit));
+        self.mouse = p;
+        was != key(p.and_then(Self::hit))
+    }
+    fn key(&mut self, _: &Ctx, k: Key) -> Option<Action> {
+        (k == Key::Esc).then_some(Action::ClosePanel)
+    }
+    fn drag(&mut self, _: &Ctx, p: (f32, f32)) -> Option<Action> {
+        self.grab |= matches!(Self::hit(p), Some(Hit::Clear(_)));
+        self.grab.then(|| Action::SetClear(Self::clear_at(Self::panel(), p.0), false))
+    }
+    fn click(&mut self, ctx: &Ctx, p: (f32, f32), b: Button) -> Option<Action> {
+        if std::mem::take(&mut self.grab) {
+            return Some(Action::SetClear(Self::clear_at(Self::panel(), p.0), true));
+        }
+        if b != Button::Left {
+            return None;
+        }
+        match Self::hit(p)? {
+            Hit::Card(n) if n < ALL.len() => Some(Action::SetLook(Self::look(ctx, n).1)),
+            Hit::Card(_) => Some(Action::WallpaperColors),
+            Hit::Island => Some(Action::ToggleIsland),
+            Hit::Clear(_) => None,
+        }
+    }
+
+    fn paint(&mut self, ctx: &Ctx, c: &mut Canvas) {
+        let r = Self::panel();
+        let hot = self.mouse.and_then(Self::hit);
+        let now = theme::current(&ctx.cfg);
+        c.glass(r, 22.0, &ctx.back, &panel_glass(ctx));
+        c.label("Temalar", r.x + IN + 4.0, r.y + 21.0, 15.0, Weight::Bold, WHITE);
+        for n in 0..COUNT {
+            let q = Self::card(r, n);
+            let (name, l) = Self::look(ctx, n);
+            let on = now == name;
+            if on {
+                c.fill(q, 16.0, ctx.cfg.accent.a(0.30));
+            } else if hot == Some(Hit::Card(n)) {
+                c.fill(q, 16.0, WHITE.a(0.15));
+            } else {
+                c.fill(q, 16.0, WHITE.a(0.06));
+            }
+            mini(c, Rect::new(q.x + 5.0, q.y + 5.0, q.w - 10.0, 60.0), &l, ctx.cfg.mac_island);
+            let y = q.y + 78.5;
+            c.label_fit(name, q.x + 11.0, y, 12.5, Weight::SemiBold, WHITE.a(if on { 1.0 } else { 0.86 }), q.w - 38.0);
+            if on {
+                c.icon(Icon::Check, (q.x + q.w - 16.0, y), 13.0, ctx.cfg.accent);
+            }
+        }
+        quick::slider(c, Self::line(r, 0), Icon::Drop, "Saydamlık", ctx.cfg.clear / 0.9, ctx.cfg.accent);
+        let q = Self::line(r, 1);
+        let mac = ctx.cfg.mac_island;
+        c.fill(q, 14.0, WHITE.a(if hot == Some(Hit::Island) { 0.14 } else { 0.08 }));
+        let half = (q.w - 6.0) / 2.0;
+        c.fill(Rect::new(q.x + 3.0 + if mac { 0.0 } else { half }, q.y + 3.0, half, q.h - 6.0), 11.5, WHITE.a(0.16));
+        center(c, "Siyah ada", q.x + 3.0 + half * 0.5, q.cy(), 12.5, Weight::SemiBold, WHITE.a(if mac { 1.0 } else { 0.6 }));
+        center(c, "Cam ada", q.x + 3.0 + half * 1.5, q.cy(), 12.5, Weight::SemiBold, WHITE.a(if mac { 0.6 } else { 1.0 }));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn karta_basinca_tema_secilir() {
+        let c = Ctx::empty((1920.0, 1080.0));
+        let mut t = Themes::new(&c);
+        let r = Themes::panel();
+        let at = |q: Rect| (q.cx(), q.cy());
+        assert_eq!(t.click(&c, at(Themes::card(r, 1)), Button::Left), Some(Action::SetLook(ALL[1].look)));
+        assert_eq!(t.click(&c, at(Themes::card(r, 7)), Button::Left), Some(Action::WallpaperColors));
+        assert_eq!(t.click(&c, at(Themes::line(r, 1)), Button::Left), Some(Action::ToggleIsland));
+        // Kaydirici: surukle, disari tasir, birak.
+        let q = Themes::line(r, 0);
+        assert!(matches!(t.drag(&c, at(q)), Some(Action::SetClear(v, false)) if (v - 0.45).abs() < 0.01));
+        assert_eq!(t.drag(&c, (q.x + 900.0, 0.0)), Some(Action::SetClear(0.9, false)));
+        assert_eq!(t.click(&c, (q.x - 50.0, 0.0), Button::Left), Some(Action::SetClear(0.0, true)));
+        assert!(t.drag(&c, at(Themes::card(r, 0))).is_none(), "birakinca kaydirici tutulu kalmamali");
+    }
+}
