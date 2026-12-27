@@ -1,4 +1,4 @@
-//! Uygulama basina ses. Yalnizca ses paneli acikken yasayan bir is parcacigi.
+//! Uygulama basina ses ve mikrofon. Yalnizca ses paneli acikken yasayan bir is parcacigi.
 
 use super::image;
 use super::util::*;
@@ -25,10 +25,15 @@ pub struct Mixer {
 }
 
 const SYSTEM: &str = "sistem sesleri";
+/// Sesi yalnizca baska yere aktaran parcalar; satirlari kapatilirsa butun ses kesilirdi.
+const PLUMBING: [&str; 3] = ["audiodg.exe", "svchost.exe", "steelseriessonar.exe"];
+/// Mikrofon satirlarinin anahtari bununla baslar.
+const MIC: &str = "mik|";
 
 struct Session {
     key: String,
     path: String,
+    mic: bool,
     vol: ISimpleAudioVolume,
     live: bool,
 }
@@ -37,10 +42,25 @@ fn sessions() -> Result<Vec<Session>> {
     unsafe {
         // Kulaklik takilip cikabilir; aygit her seferinde yeniden sorulur.
         let list: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-        let dev = list.GetDefaultAudioEndpoint(eRender, eMultimedia)?;
+        let mut v = Vec::new();
+        // Discord gibi programlar varsayilandan baska bir kulaklik ya da mikrofon secebilir.
+        for (flow, mic) in [(eRender, false), (eCapture, true)] {
+            let Ok(devs) = list.EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE) else { continue };
+            for i in 0..devs.GetCount().unwrap_or(0) {
+                // Bozuk bir aygit digerlerinin listesini bosaltmasin.
+                if let Ok(d) = devs.Item(i) {
+                    let _ = read(&d, mic, &mut v);
+                }
+            }
+        }
+        Ok(v)
+    }
+}
+
+fn read(dev: &IMMDevice, mic: bool, v: &mut Vec<Session>) -> Result<()> {
+    unsafe {
         let mgr: IAudioSessionManager2 = dev.Activate(CLSCTX_ALL, None)?;
         let all = mgr.GetSessionEnumerator()?;
-        let mut v = Vec::new();
         for i in 0..all.GetCount()? {
             let Ok(c) = all.GetSession(i).and_then(|s| s.cast::<IAudioSessionControl2>()) else { continue };
             let Ok(state) = c.GetState() else { continue };
@@ -48,7 +68,11 @@ fn sessions() -> Result<Vec<Session>> {
             if state == AudioSessionStateExpired {
                 continue;
             }
-            let path = if c.IsSystemSoundsSession() == S_OK {
+            let system = c.IsSystemSoundsSession() == S_OK;
+            if system && mic {
+                continue;
+            }
+            let path = if system {
                 SYSTEM.to_string()
             } else {
                 match c.GetProcessId().ok().filter(|p| *p != 0).and_then(process_path) {
@@ -56,9 +80,13 @@ fn sessions() -> Result<Vec<Session>> {
                     None => continue,
                 }
             };
-            v.push(Session { key: path.to_lowercase(), path, vol, live: state == AudioSessionStateActive });
+            if PLUMBING.contains(&file_name(&path).as_str()) {
+                continue;
+            }
+            let key = format!("{}{}", if mic { MIC } else { "" }, path.to_lowercase());
+            v.push(Session { key, path, mic, vol, live: state == AudioSessionStateActive });
         }
-        Ok(v)
+        Ok(())
     }
 }
 
@@ -104,7 +132,7 @@ pub fn start(ui: Target, msg: u32) -> Mixer {
                 for s in live.iter().filter(|s| s.key == k) {
                     unsafe {
                         let _ = s.vol.SetMasterVolume(x, std::ptr::null());
-                        if x > 0.0 && s.vol.GetMute().is_ok_and(|m| m.as_bool()) {
+                        if x > 0.0 && !s.mic && s.vol.GetMute().is_ok_and(|m| m.as_bool()) {
                             let _ = s.vol.SetMute(false, std::ptr::null());
                         }
                     }
@@ -131,9 +159,13 @@ fn gather(live: &[Session], shown: &[Voice], faces: &mut HashMap<String, (String
             (l, s.vol.GetMute().is_ok_and(|m| m.as_bool()))
         };
         if let Some(o) = v.iter_mut().find(|o| o.key == s.key) {
-            o.level = o.level.max(level);
-            o.muted &= muted;
-            o.live |= s.live;
+            // Bosta duran oturum, calan oturumun ayarini gizlemesin.
+            if s.live && !o.live {
+                (o.level, o.muted, o.live) = (level, muted, true);
+            } else if s.live == o.live {
+                o.level = o.level.max(level);
+                o.muted &= muted;
+            }
             continue;
         }
         let (name, icon) = faces
@@ -146,7 +178,7 @@ fn gather(live: &[Session], shown: &[Voice], faces: &mut HashMap<String, (String
                 }
             })
             .clone();
-        v.push(Voice { key: s.key.clone(), name, icon, level, muted, live: s.live });
+        v.push(Voice { key: s.key.clone(), mic: s.mic, name, icon, level, muted, live: s.live });
     }
     // Panel acikken satirlar yer degistirmesin: eskiler yerinde kalir, yeniler sona eklenir.
     let place = |o: &Voice| shown.iter().position(|s| s.key == o.key).unwrap_or(usize::MAX);

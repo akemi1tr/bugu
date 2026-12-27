@@ -152,8 +152,7 @@ impl Surface for Status {
     }
     fn click(&mut self, _: &Ctx, p: (f32, f32), b: Button) -> Option<Action> {
         if b == Button::Right {
-            // Ses simgesine sag tik: uygulama basina ses.
-            return Some(if self.at(p) == Some(Part::Volume) { Action::Panel(Panel::Mixer) } else { Action::MainMenu });
+            return Some(Action::MainMenu);
         }
         Some(match (self.at(p)?, b) {
             (Part::Volume, Button::Middle) => Action::VolumeMute,
@@ -166,6 +165,7 @@ impl Surface for Status {
             (Part::Mic, _) => Action::ToggleMic,
             (Part::Notes, _) => Action::ToggleNotes,
             (Part::System, _) => Action::Panel(Panel::System),
+            (Part::Volume, _) => Action::Panel(Panel::Mixer),
             _ => Action::Panel(Panel::Quick),
         })
     }

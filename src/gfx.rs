@@ -105,7 +105,7 @@ pub struct Backdrop {
     /// Duvar kagidinin baskin renk tonu; "renkler duvar kagidindan" temasi kullanir.
     pub hue: Option<f32>,
     /// Her yeni duvar kagidinda degisir; cam onbellegi bununla gecersizlesir.
-    id: u64,
+    pub id: u64,
 }
 
 fn next_id() -> u64 {
@@ -320,10 +320,14 @@ impl<'a> Canvas<'a> {
         }
         let q = self.phys(r);
         let Some(path) = rounded(q, radius * self.s) else { return };
-        let t = Transform::from_scale(back.cell, back.cell).post_translate(-self.origin.0, -self.origin.1);
         let (tint, clear) = readable(g, back.light(&q, self.origin));
-        let pat =
-            Pattern::new(back.map.as_ref(), SpreadMode::Pad, FilterQuality::Bilinear, self.alpha * (1.0 - clear), t);
+        // Desenin kendi saydamlik ayari kullanilmaz: tiny-skia onu yumusatilan kenar piksellerinde
+        // unutur, yuvarlak uclarda koyu noktalar kalir. Saydamlik resme onceden islenir.
+        let Some((map, at)) = back.faded(&q, self.origin, self.alpha * (1.0 - clear)) else { return };
+        let t = Transform::from_translate(at.0, at.1)
+            .post_scale(back.cell, back.cell)
+            .post_translate(-self.origin.0, -self.origin.1);
+        let pat = Pattern::new(map.as_ref(), SpreadMode::Pad, FilterQuality::Bilinear, 1.0, t);
         // Source: govdenin altinda kalan golgeyi siler, yoksa saydam camda koyu koseler gorunur.
         let under = if g.shadow > 0.0 { BlendMode::Source } else { BlendMode::SourceOver };
         self.fill_with(&path, pat, under);
@@ -689,6 +693,24 @@ fn readable(g: &Glass, light: f32) -> (f32, f32) {
 }
 
 impl Backdrop {
+    /// Verilen alanin altindaki parca, `k` kadar saydamlastirilmis; ve haritadaki yeri.
+    fn faded(&self, r: &Rect, origin: (f32, f32), k: f32) -> Option<(Pixmap, (f32, f32))> {
+        let (w, h) = (self.map.width() as i32, self.map.height() as i32);
+        // Komsu hucreler de karistigi icin her yandan ikiser hucre fazla alinir.
+        let at = |v: f32, more: i32, max: i32| ((v / self.cell).floor() as i32 + more).clamp(0, max - 1);
+        let (x0, x1) = (at(r.x + origin.0, -2, w), at(r.x + r.w + origin.0, 2, w));
+        let (y0, y1) = (at(r.y + origin.1, -2, h), at(r.y + r.h + origin.1, 2, h));
+        let mut m = Pixmap::new((x1 - x0 + 1) as u32, (y1 - y0 + 1) as u32)?;
+        let row = m.width() as usize * 4;
+        for (y, out) in (y0..=y1).zip(m.data_mut().chunks_exact_mut(row)) {
+            let i = (y * w + x0) as usize * 4;
+            for (o, c) in out.iter_mut().zip(&self.map.data()[i..i + row]) {
+                *o = (*c as f32 * k + 0.5) as u8;
+            }
+        }
+        Some((m, (x0 as f32, y0 as f32)))
+    }
+
     /// Verilen alanin altindaki duvar kagidinin ortalama parlakligi, 0..1.
     fn light(&self, r: &Rect, origin: (f32, f32)) -> f32 {
         let (w, h) = (self.map.width() as i32, self.map.height() as i32);
@@ -725,6 +747,46 @@ mod tests {
         let a = parse_svg("M0,0a8,8,0,0,1,8,8Z").bounds();
         let b = parse_svg("M0,0a8,8 0 018,8Z").bounds();
         assert!((a.right() - b.right()).abs() < 0.01 && (a.bottom() - b.bottom()).abs() < 0.01);
+    }
+
+    /// Yarim daire uclu cam: golge acikken beyaz zeminde kenar pikselleri iki komsusunun arasinda kalmali.
+    #[test]
+    fn cam_kenarinda_koyu_nokta_kalmaz() {
+        // Sol ucu beyaz, gerisi koyu duvar kagidi: ortalama koyu oldugu icin cam cok saydam kalir.
+        let mut back = Backdrop::plain(1920, 1080, Rgba(10, 60, 80, 1.0));
+        let w = back.map.width() as usize;
+        for (n, p) in back.map.data_mut().chunks_exact_mut(4).enumerate() {
+            if n % w < 7 {
+                p.fill(255);
+            }
+        }
+        let g = Glass { tint: Rgba(9, 20, 32, 0.48), shadow: 1.0, clear: 0.9 };
+        for (s, r) in [(1.0, Rect::new(23.0, 8.0, 160.0, 36.0)), (1.25, Rect::new(23.0, 8.0, 120.0, 36.0)), (1.0, Rect::new(23.4, 8.3, 120.0, 40.0)), (1.0, Rect::new(23.37, 8.0, 319.0, 36.0)), (1.0, Rect::new(23.8, 8.0, 319.0, 36.0))] {
+            let (w, h) = (360u32, 90u32);
+            let mut buf = vec![0u8; (w * h * 4) as usize];
+            let mut text = Text::new(&[], |_| None);
+            let mut cache = GlassCache::default();
+            let mut c = Canvas::new(&mut buf, w, h, s, (0.0, 0.0), &mut text, &mut cache).unwrap();
+            c.glass(r, r.h / 2.0, &back, &g);
+            // Beyaz masaustunun ustunde gorunen parlaklik
+            let at = |x: i32, y: i32| {
+                let i = ((y * w as i32 + x) * 4) as usize;
+                buf[i + 1] as i32 + 255 - buf[i + 3] as i32
+            };
+            let mut worst = 0;
+            for y in 1..h as i32 - 1 {
+                for x in 1..w as i32 - 1 {
+                    let near = (-1..=1).flat_map(|dy| (-1..=1).map(move |dx| (dx, dy))).filter(|d| *d != (0, 0));
+                    let low = near.map(|(dx, dy)| at(x + dx, y + dy)).min().unwrap();
+                    if low - at(x, y) > worst {
+                        worst = low - at(x, y);
+                        println!("{s} ({x},{y}) {} komsu {low}", at(x, y));
+                    }
+                }
+            }
+            println!("{s} {r:?} en kotu {worst}");
+            assert!(worst <= 6, "olcek {s}: kenarda {worst} kadar koyu nokta");
+        }
     }
 
     #[test]

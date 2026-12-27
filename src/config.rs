@@ -33,6 +33,8 @@ pub struct Config {
     pub bar: bool,
     pub hide_taskbar: bool,
     pub reserve: bool,
+    /// Uygulama buyutulunce ada ve ust bar kalksin, ust taraf uygulamaya kalsin. Dock kalir.
+    pub tuck: bool,
     pub clock24: bool,
     /// Dock simgesinin ustunde bekleyince pencerelerin kucuk goruntusu ciksin.
     pub peek: bool,
@@ -81,6 +83,7 @@ impl Default for Config {
             bar: true,
             hide_taskbar: true,
             reserve: true,
+            tuck: true,
             clock24: true,
             peek: true,
             city: None,
@@ -193,6 +196,7 @@ impl Config {
                 "ust_bar" => c.bar = yes(true),
                 "gorev_cubugunu_gizle" => c.hide_taskbar = yes(true),
                 "yer_ayir" => c.reserve = yes(true),
+                "uygulamada_gizlen" => c.tuck = yes(true),
                 "arama_tusu" => c.search_key = shortcut(v),
                 "sistem_tusu" => c.system_key = shortcut(v),
                 "ustte_tut_tusu" => c.top_key = shortcut(v),
@@ -297,6 +301,9 @@ impl Config {
              oyun_otomatik = {}\n\n\
              [windows]\n\
              gorev_cubugunu_gizle = {}\n\
+             # uygulamada_gizlen: bir uygulama büyütülünce ada ve üst bar kalkar, üst taraf uygulamaya kalır.\n\
+             # Uygulama küçülünce geri gelirler. Dock hep yerinde durur.\n\
+             uygulamada_gizlen = {}\n\
              # yer_ayir: büyütülen pencereler dock'un ve üst barın altına girmesin.\n\
              yer_ayir = {}\n\
              # alt_tasima: Alt'a basılı tutup pencereyi neresinden istersen sürükle.\n\
@@ -337,6 +344,7 @@ impl Config {
             yn(self.privacy),
             yn(self.auto_game),
             yn(self.hide_taskbar),
+            yn(self.tuck),
             yn(self.reserve),
             yn(self.alt_move),
             if self.alt_skip.is_empty() { "yok".into() } else { self.alt_skip.join(", ") },
@@ -378,6 +386,7 @@ mod tests {
         c.lyrics = true;
         c.privacy = false;
         c.alt_move = false;
+        c.tuck = false;
         c.alt_skip = vec!["oyun.exe".into()];
         c.top_key = "f9".into();
         assert_eq!(Config::parse(&c.render()), c);

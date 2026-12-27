@@ -8,7 +8,7 @@
 use super::util::*;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
-use windows::core::w;
+use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::Shell::*;
@@ -23,6 +23,25 @@ fn marker() -> PathBuf {
 
 pub fn tray() -> Option<HWND> {
     unsafe { FindWindowW(w!("Shell_TrayWnd"), None).ok() }
+}
+
+/// Diger ekranlardaki cubuklar; Windows her ekrana ayri bir tane koyar.
+fn others() -> Vec<HWND> {
+    let mut v: Vec<HWND> = Vec::new();
+    // Listede geri donup sonsuza kadar dolasmasin diye sinirli.
+    while v.len() < 16 {
+        match unsafe { FindWindowExW(None, v.last().copied(), w!("Shell_SecondaryTrayWnd"), PCWSTR::null()) } {
+            Ok(h) if !h.is_invalid() && !v.contains(&h) => v.push(h),
+            _ => break,
+        }
+    }
+    v
+}
+
+fn show(h: HWND, on: bool) {
+    unsafe {
+        let _ = ShowWindow(h, if on { SW_SHOWNA } else { SW_HIDE });
+    }
 }
 
 fn state() -> u32 {
@@ -44,9 +63,8 @@ pub fn hide() {
     }
     // Otomatik gizleme acilmazsa cubugun yeri bos kalir.
     set_state(h, ABS_AUTOHIDE);
-    unsafe {
-        let _ = ShowWindow(h, SW_HIDE);
-    }
+    show(h, false);
+    others().into_iter().for_each(|h| show(h, false));
 }
 
 pub fn restore() {
@@ -56,10 +74,9 @@ pub fn restore() {
         return;
     }
     PEEK.store(false, SeqCst);
+    others().into_iter().for_each(|h| show(h, true));
     if let Some(h) = tray() {
-        unsafe {
-            let _ = ShowWindow(h, SW_SHOWNA);
-        }
+        show(h, true);
         set_state(h, was.and_then(|s| s.trim().parse().ok()).unwrap_or(0));
         let _ = std::fs::remove_file(m);
     }
@@ -99,10 +116,8 @@ pub fn in_use() -> bool {
 }
 
 pub fn shown_again(h: HWND) {
-    if HIDDEN.load(SeqCst) && !peeking() && Some(h) == tray() {
-        unsafe {
-            let _ = ShowWindow(h, SW_HIDE);
-        }
+    if HIDDEN.load(SeqCst) && (!peeking() && Some(h) == tray() || others().contains(&h)) {
+        show(h, false);
     }
 }
 

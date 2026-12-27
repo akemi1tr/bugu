@@ -12,6 +12,7 @@ pub mod mixer;
 pub mod notes;
 pub mod peek;
 pub mod quick;
+pub mod start;
 pub mod system;
 pub mod themes;
 
@@ -82,6 +83,14 @@ pub trait Surface {
     fn held(&self) -> bool {
         false
     }
+    /// Simge gibi, cizmek icin eksik olan bir sey var mi? Uygulama listesi gelince sorulur.
+    fn needs(&mut self, _ctx: &Ctx) -> Option<Action> {
+        None
+    }
+    /// Haberler bu parcada mi gorunur? Oyleyse haber gelince cekilmis olsa da cikar.
+    fn shows_news(&self) -> bool {
+        false
+    }
     /// Uzerine dosya birakilabilir mi?
     fn takes_files(&self) -> bool {
         false
@@ -127,11 +136,21 @@ pub fn all(ctx: &Ctx) -> Vec<Box<dyn Surface>> {
     v
 }
 
+/// Ana ekran disindaki ekranlarda duran parcalar.
+pub fn docks(ctx: &Ctx) -> Vec<Box<dyn Surface>> {
+    let mut v: Vec<Box<dyn Surface>> = Vec::new();
+    if ctx.cfg.dock {
+        v.push(Box::new(dock::Dock::new(ctx)));
+    }
+    v
+}
+
 pub fn panel(which: Panel, ctx: &Ctx) -> Box<dyn Surface> {
     match which {
         Panel::System => Box::new(system::System::new(ctx)),
         Panel::Quick => Box::new(quick::Quick::new(ctx)),
         Panel::Launcher => Box::new(launcher::Launcher::new(ctx)),
+        Panel::Start => Box::new(start::Start::new(ctx)),
         Panel::Calendar => Box::new(calendar::Calendar::new(ctx)),
         Panel::Themes => Box::new(themes::Themes::new(ctx)),
         Panel::Mixer => Box::new(mixer::Mixer::new(ctx)),

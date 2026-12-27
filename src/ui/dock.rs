@@ -274,7 +274,7 @@ impl Surface for Dock {
             (Id::App(k), Button::Middle) => Action::AppNew(k.clone()),
             (Id::App(k), Button::Right) => Action::AppMenu(k.clone()),
             (_, Button::Right) => Action::MainMenu,
-            (Id::Start, _) => Action::Start,
+            (Id::Start, _) => Action::Panel(Panel::Start),
             (Id::Search, _) => Action::Panel(Panel::Launcher),
         })
     }

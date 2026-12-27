@@ -68,7 +68,7 @@ fn is_app_window(h: HWND) -> bool {
         if GetWindowTextW(h, &mut t) == 0 {
             return false;
         }
-        !matches!(class(h).as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Windows.UI.Core.CoreWindow")
+        !matches!(class(h).as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "Windows.UI.Core.CoreWindow")
     }
 }
 
@@ -365,15 +365,41 @@ pub fn front_exe() -> Option<String> {
     process_path(pid(unsafe { GetForegroundWindow() })).map(|p| file_name(&p))
 }
 
-/// Ondeki pencere butun ekrani kapliyor mu (oyun, tam ekran video)?
-pub fn fullscreen(screen: RECT) -> bool {
+/// Kabuga ya da bize ait pencere: one gelmesi oyundan cikildigi anlamina gelmez.
+fn neutral(h: HWND) -> bool {
+    h.is_invalid()
+        || h == unsafe { GetDesktopWindow() }
+        || h == unsafe { GetShellWindow() }
+        || pid(h) == std::process::id()
+        || matches!(
+            class(h).as_str(),
+            // Son ikisi magaza kabugunun gorunmez tam ekran pencereleri (Baslat, arama) ve Alt+Tab.
+            "#32769" | "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "Windows.UI.Core.CoreWindow" | "XamlExplorerHostIslandWindow"
+        )
+}
+
+/// Bu ekrani kaplayan oyun ya da tam ekran video var mi? `big` onu hatirlar: baska ekrana
+/// tiklayinca odak gider ama oyun yerinde durur.
+pub fn fullscreen(screen: RECT, m: HMONITOR, big: &mut Option<isize>) -> bool {
+    let front = unsafe { GetForegroundWindow() };
+    if covers(front, screen) {
+        *big = Some(front.0 as isize);
+        return true;
+    }
+    let elsewhere = neutral(front) || unsafe { MonitorFromWindow(front, MONITOR_DEFAULTTONEAREST) } != m;
+    *big = big.filter(|h| elsewhere && covers(HWND(*h as *mut _), screen));
+    big.is_some()
+}
+
+/// Ondeki pencere bir ekrani butunuyle kapliyor mu?
+pub fn front_full(list: &[RECT]) -> bool {
+    let h = unsafe { GetForegroundWindow() };
+    list.iter().any(|r| covers(h, *r))
+}
+
+fn covers(h: HWND, screen: RECT) -> bool {
     unsafe {
-        let h = GetForegroundWindow();
-        // Masaustunun kendisi de butun ekrani kaplar ama oyun degildir.
-        if h.is_invalid() || h == GetDesktopWindow() || h == GetShellWindow() || pid(h) == std::process::id() {
-            return false;
-        }
-        if matches!(class(h).as_str(), "#32769" | "Progman" | "WorkerW" | "Shell_TrayWnd" | "XamlExplorerHostIslandWindow") {
+        if neutral(h) || !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() {
             return false;
         }
         let mut cloaked = 0u32;
@@ -382,24 +408,80 @@ pub fn fullscreen(screen: RECT) -> bool {
         if cloaked != 0 || GetWindowRect(h, &mut r).is_err() {
             return false;
         }
-        // Magaza kabugunun gorunmez tam ekran pencereleri (Baslat, arama) sayilmasin.
-        if class(h) == "Windows.UI.Core.CoreWindow" {
-            return false;
-        }
         let covers = r.left <= screen.left && r.top <= screen.top && r.right >= screen.right && r.bottom >= screen.bottom;
         let style = GetWindowLongPtrW(h, GWL_STYLE) as u32;
-        let maximized = IsZoomed(h).as_bool() && style & WS_CAPTION.0 == WS_CAPTION.0;
+        // Kendi basligini cizen uygulamalar WS_CAPTION tasimayabilir ama kenarligi kalir;
+        // gercek tam ekranda ikisi de kalkar.
+        let framed = style & WS_CAPTION.0 == WS_CAPTION.0 || style & WS_THICKFRAME.0 != 0;
+        let maximized = IsZoomed(h).as_bool() && framed;
         covers && !maximized
     }
 }
 
-pub fn primary() -> (RECT, HMONITOR) {
-    unsafe {
-        let m = MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY);
-        let mut i = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-        let _ = GetMonitorInfoW(m, &mut i);
-        (i.rcMonitor, m)
+/// Buyutulmemis ama ekranin ustune dayanmis buyuk pencere: elle bu boya getirilmis ya da
+/// yarim ekrana yaslanmis. Ust bar onun basligini ve sekmelerini orterdi.
+fn tall(r: RECT, screen: RECT) -> bool {
+    let (w, h) = (screen.right - screen.left, screen.bottom - screen.top);
+    let wide = r.right.min(screen.right) - r.left.max(screen.left);
+    let high = r.bottom.min(screen.bottom) - r.top.max(screen.top);
+    r.top <= screen.top + h / 90 && wide * 100 >= w * 45 && high * 100 >= h * 70
+}
+
+/// Her ekran icin: ustunu kaplayan buyuk uygulama var mi? Onunde kucuk pencere olsa da sayilir.
+pub fn maximized(list: &[(RECT, HMONITOR)]) -> Vec<bool> {
+    unsafe extern "system" fn each(h: HWND, l: LPARAM) -> BOOL {
+        // Once ucuz sorular: pencerelerin neredeyse hepsi burada elenir. Kenarligi olmayanlar
+        // (ekran ustu gostergeler) uygulama penceresi degildir.
+        let sized = || GetWindowLongPtrW(h, GWL_STYLE) as u32 & WS_THICKFRAME.0 != 0 && !IsIconic(h).as_bool();
+        if IsWindowVisible(h).as_bool() && (IsZoomed(h).as_bool() || sized()) && is_app_window(h) {
+            (*(l.0 as *mut Vec<HWND>)).push(h);
+        }
+        true.into()
     }
+    let mut v: Vec<HWND> = Vec::new();
+    let mut out = vec![false; list.len()];
+    unsafe {
+        let _ = EnumWindows(Some(each), LPARAM(&mut v as *mut _ as isize));
+        for h in v.into_iter().filter(|h| pid(*h) != std::process::id()) {
+            let m = MonitorFromWindow(h, MONITOR_DEFAULTTONULL);
+            let mut r = RECT::default();
+            if let Some(n) = list.iter().position(|s| s.1 == m) {
+                out[n] |= GetWindowRect(h, &mut r).is_ok()
+                    && if IsZoomed(h).as_bool() { r.top <= list[n].0.top } else { tall(r, list[n].0) };
+            }
+        }
+    }
+    out
+}
+
+/// Bagli ekranlar: once ana ekran, sonra soldan saga.
+pub fn monitors() -> Vec<(RECT, HMONITOR)> {
+    unsafe extern "system" fn each(m: HMONITOR, _: HDC, _: *mut RECT, l: LPARAM) -> BOOL {
+        (*(l.0 as *mut Vec<HMONITOR>)).push(m);
+        true.into()
+    }
+    let mut v: Vec<HMONITOR> = Vec::new();
+    unsafe {
+        let _ = EnumDisplayMonitors(None, None, Some(each), LPARAM(&mut v as *mut _ as isize));
+    }
+    let first = primary().1;
+    let mut out: Vec<(RECT, HMONITOR)> =
+        v.into_iter().map(|m| (area(m), m)).filter(|(r, _)| r.right > r.left && r.bottom > r.top).collect();
+    out.sort_by_key(|(r, m)| (*m != first, r.left, r.top));
+    out
+}
+
+fn area(m: HMONITOR) -> RECT {
+    let mut i = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    unsafe {
+        let _ = GetMonitorInfoW(m, &mut i);
+    }
+    i.rcMonitor
+}
+
+pub fn primary() -> (RECT, HMONITOR) {
+    let m = unsafe { MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY) };
+    (area(m), m)
 }
 
 #[allow(unused_imports)]
@@ -408,6 +490,21 @@ use Interface as _;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn elle_buyutulen_pencere_buyuk_sayilir() {
+        let r = |left, top, right, bottom| RECT { left, top, right, bottom };
+        let (ana, sag) = (r(0, 0, 1920, 1080), r(1920, 129, 3840, 1209));
+        assert!(tall(r(30, 0, 1920, 1010), ana));
+        // Yarim ekrana yaslanmis
+        assert!(tall(r(-7, 0, 967, 1017), ana));
+        assert!(tall(r(1950, 129, 3840, 1139), sag));
+        // Ortada duran, kucuk ya da ustten uzak pencereler bari kaldirmaz.
+        assert!(!tall(r(30, 60, 1920, 1010), ana));
+        assert!(!tall(r(200, 0, 900, 500), ana));
+        assert!(!tall(r(0, 0, 400, 1010), ana));
+        assert!(!tall(r(1950, 200, 3840, 1139), sag));
+    }
 
     #[test]
     fn kisayol_dogru_pencereyle_eslesir() {

@@ -110,7 +110,7 @@ impl IMMNotificationClient_Impl for Watch_Impl {
         if flow == eRender && role == eMultimedia {
             self.ui.post(self.msg.device);
         }
-        if flow == eCapture && role == eMultimedia {
+        if flow == eCapture && (role == eMultimedia || role == eCommunications) {
             self.ui.post(self.msg.mic_device);
         }
         Ok(())
@@ -126,6 +126,8 @@ pub struct Audio {
     vol: Option<IAudioEndpointVolume>,
     mic_cb: IAudioEndpointVolumeCallback,
     mics: Vec<IAudioEndpointVolume>,
+    /// Gorusme programlarinin kullandigi varsayilan mikrofon
+    mic: Option<IAudioEndpointVolume>,
     /// Bizim susturdugumuz mikrofonlar; acarken yalnizca bunlar acilir.
     ours: Vec<IAudioEndpointVolume>,
 }
@@ -140,7 +142,7 @@ impl Audio {
             let _ = list.RegisterEndpointNotificationCallback(&dev);
             // Bildirimler program boyunca surer.
             std::mem::forget(dev);
-            let mut a = Self { list, cb, vol: None, mic_cb, mics: Vec::new(), ours: Vec::new() };
+            let mut a = Self { list, cb, vol: None, mic_cb, mics: Vec::new(), mic: None, ours: Vec::new() };
             a.rebind();
             a.rebind_mic();
             Some(a)
@@ -167,12 +169,28 @@ impl Audio {
             for m in self.mics.drain(..) {
                 let _ = m.UnregisterControlChangeNotify(&self.mic_cb);
             }
+            self.mic = self
+                .list
+                .GetDefaultAudioEndpoint(eCapture, eCommunications)
+                .and_then(|d| d.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None))
+                .ok();
             let Ok(all) = self.list.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE) else { return };
             for i in 0..all.GetCount().unwrap_or(0) {
                 if let Ok(m) = all.Item(i).and_then(|d| d.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None)) {
                     let _ = m.RegisterControlChangeNotify(&self.mic_cb);
                     self.mics.push(m);
                 }
+            }
+        }
+    }
+    pub fn mic_level(&self) -> Option<f32> {
+        unsafe { self.mic.as_ref()?.GetMasterVolumeLevelScalar().ok() }
+    }
+    /// Susturulmus mikrofonu acmaz: kisarken yanlislikla duyulmasin.
+    pub fn set_mic_level(&self, x: f32) {
+        if let Some(m) = &self.mic {
+            unsafe {
+                let _ = m.SetMasterVolumeLevelScalar(x.clamp(0.0, 1.0), std::ptr::null());
             }
         }
     }
@@ -227,6 +245,17 @@ impl Audio {
 }
 
 const THEME: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
+
+/// Oturumu acan kisinin adi; bilgisayardan disari cikmaz, yalnizca menude yazar.
+pub fn user() -> String {
+    use windows::core::PWSTR;
+    use windows::Win32::Security::Authentication::Identity::{GetUserNameExW, NameDisplay};
+    let mut b = [0u16; 256];
+    let mut n = b.len() as u32;
+    let ok = unsafe { GetUserNameExW(NameDisplay, Some(PWSTR(b.as_mut_ptr())), &mut n) } != 0;
+    let name = if ok { super::util::from_buf(&b) } else { String::new() };
+    if name.trim().is_empty() { std::env::var("USERNAME").unwrap_or_default() } else { name }
+}
 
 pub fn dark() -> bool {
     let mut v = 1u32;

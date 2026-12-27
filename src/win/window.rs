@@ -163,6 +163,10 @@ pub struct Win {
     pub hwnd: HWND,
     pub surf: Box<dyn Surface>,
     pub panel: Option<Panel>,
+    /// Durdugu ekranin sirasi; 0 = ana ekran
+    pub scr: usize,
+    /// Ekranin altinda duran parca (dock)
+    pub low: bool,
     pub dirty: bool,
     /// Not kutusu gibi serbest pencere.
     pub floating: bool,
@@ -178,6 +182,8 @@ pub struct Win {
     dib: Option<Dib>,
     cache: GlassCache,
     shown: bool,
+    /// Bilerek gizlendi: geri cagrilana kadar cizilmez, cizim onu ekrana getirmez.
+    pub away: bool,
 }
 
 impl Win {
@@ -193,6 +199,8 @@ impl Win {
         }
         let b = surf.bounds(ctx);
         let life = Appear::new(match panel {
+            // Baslat menusu dock'tan yukari cikar.
+            Some(Panel::Start) => 20.0,
             Some(_) => -14.0,
             None if floating.is_some() => -14.0,
             // Dock alttan, ust bar ve ada ustten gelir.
@@ -208,6 +216,8 @@ impl Win {
             hwnd,
             surf,
             panel,
+            scr: 0,
+            low: b.y > ctx.screen.1 / 2.0,
             dirty: true,
             on_top: floating != Some(false),
             floating: floating.is_some(),
@@ -218,6 +228,7 @@ impl Win {
             dib: None,
             cache: GlassCache::default(),
             shown: false,
+            away: false,
         })
     }
 
@@ -235,6 +246,9 @@ impl Win {
 
     /// Animasyonu ilerletir, gerekiyorsa cizer. Hareket suruyorsa true.
     pub fn frame(&mut self, ctx: &Ctx, screen: (i32, i32), text: &mut Text, dt: f32) -> bool {
+        if self.away {
+            return false;
+        }
         let mut moving = self.surf.tick(ctx, dt);
         self.dirty |= moving;
         let mut place = self.life.tick(ctx, dt);
@@ -318,20 +332,31 @@ impl Win {
         self.life.closed()
     }
 
-    pub fn set_visible(&mut self, on: bool) {
-        if self.shown == on {
-            return;
+    /// Baska ekrana gecer; orada yeniden suzulerek gelir.
+    pub fn go(&mut self, scr: usize) {
+        if scr != self.scr {
+            self.set_visible(false);
+            self.scr = scr;
         }
-        self.shown = on;
-        unsafe {
-            let _ = ShowWindow(self.hwnd, if on { SW_SHOWNOACTIVATE } else { SW_HIDE });
+    }
+
+    /// Degistiyse true.
+    pub fn set_visible(&mut self, on: bool) -> bool {
+        if self.away != on {
+            return false;
         }
+        self.away = !on;
         if on {
-            // Oyundan donunce parcalar yine suzulerek gelir.
+            // Oyundan donunce parcalar yine suzulerek gelir. Pencereyi ilk cizim gosterir.
             let from = self.life.from();
             self.life = Appear::new(from);
+            self.dirty = true;
+        } else if std::mem::take(&mut self.shown) {
+            unsafe {
+                let _ = ShowWindow(self.hwnd, SW_HIDE);
+            }
         }
-        self.dirty |= on;
+        true
     }
 }
 

@@ -8,7 +8,7 @@ use crate::state::{Action, Ctx, Entry};
 use crate::text::Weight;
 
 const W: f32 = 560.0;
-const HEAD: f32 = 58.0;
+pub const HEAD: f32 = 58.0;
 const ROW: f32 = 46.0;
 const MAX: usize = 7;
 
@@ -102,7 +102,17 @@ impl Launcher {
     fn row(r: Rect, n: usize) -> Rect {
         Rect::new(r.x + 8.0, r.y + HEAD + n as f32 * ROW, r.w - 16.0, ROW)
     }
-    fn open(&self, n: usize) -> Option<Action> {
+    /// Kutuda yazi var mi?
+    pub fn typing(&self) -> bool {
+        !self.query.is_empty()
+    }
+    pub fn at(&self, r: Rect, p: (f32, f32)) -> Option<usize> {
+        (0..self.rows()).find(|n| Self::row(r, *n).has(p))
+    }
+    pub fn select(&mut self, n: usize) {
+        self.sel = n;
+    }
+    pub fn open(&self, n: usize) -> Option<Action> {
         let n = match &self.sum {
             Some(a) if n == 0 => return Some(Action::Copy(a.plain.clone())),
             Some(_) => n - 1,
@@ -146,9 +156,11 @@ impl Surface for Launcher {
     fn tick(&mut self, _: &Ctx, _: f32) -> bool {
         false
     }
+    fn needs(&mut self, ctx: &Ctx) -> Option<Action> {
+        self.icons(ctx)
+    }
     fn hover(&mut self, _: &Ctx, p: Option<(f32, f32)>) -> bool {
-        let r = self.panel();
-        if let Some(n) = p.and_then(|p| (0..self.rows()).find(|n| Self::row(r, *n).has(p))) {
+        if let Some(n) = p.and_then(|p| self.at(self.panel(), p)) {
             let new = n != self.sel;
             self.sel = n;
             return new;
@@ -156,8 +168,7 @@ impl Surface for Launcher {
         false
     }
     fn click(&mut self, _: &Ctx, p: (f32, f32), b: Button) -> Option<Action> {
-        let r = self.panel();
-        let n = (0..self.rows()).find(|n| Self::row(r, *n).has(p))?;
+        let n = self.at(self.panel(), p)?;
         if b == Button::Left { self.open(n) } else { None }
     }
     fn key(&mut self, ctx: &Ctx, k: Key) -> Option<Action> {
@@ -184,56 +195,64 @@ impl Surface for Launcher {
 
     fn paint(&mut self, ctx: &Ctx, c: &mut Canvas) {
         let r = self.panel();
-        {
-            c.glass(r, 22.0, &ctx.back, &panel_glass(ctx));
-            let y = r.y + HEAD / 2.0;
-            c.icon(Icon::Search, (r.x + 30.0, y), 20.0, WHITE.a(0.8));
-            let x = r.x + 54.0;
-            if self.query.is_empty() {
-                c.fill(Rect::new(x, y - 11.0, 2.0, 22.0), 1.0, ctx.cfg.accent);
-                c.label("Uygulama ara ya da hesapla…", x + 7.0, y, 18.0, Weight::Medium, WHITE.a(0.42));
-            } else {
-                let w = c.label_fit(&self.query, x, y, 18.0, Weight::SemiBold, WHITE, W - 90.0);
-                let space = if self.query.ends_with(' ') { 5.0 } else { 0.0 };
-                c.fill(Rect::new(x + w + 2.0 + space, y - 11.0, 2.0, 22.0), 1.0, ctx.cfg.accent);
+        c.glass(r, 22.0, &ctx.back, &panel_glass(ctx));
+        self.paint_head(ctx, c, r);
+        if self.rows() > 0 {
+            c.fill(Rect::new(r.x + 16.0, r.y + HEAD - 3.0, r.w - 32.0, 1.0), 0.0, WHITE.a(0.10));
+        }
+        self.paint_rows(ctx, c, r);
+    }
+}
+
+/// Baslat menusu de ayni kutuyu ve ayni sonuclari cizer.
+impl Launcher {
+    pub fn paint_head(&self, ctx: &Ctx, c: &mut Canvas, r: Rect) {
+        let y = r.y + HEAD / 2.0;
+        c.icon(Icon::Search, (r.x + 30.0, y), 20.0, WHITE.a(0.8));
+        let x = r.x + 54.0;
+        if self.query.is_empty() {
+            c.fill(Rect::new(x, y - 11.0, 2.0, 22.0), 1.0, ctx.cfg.accent);
+            c.label("Uygulama ara ya da hesapla…", x + 7.0, y, 18.0, Weight::Medium, WHITE.a(0.42));
+        } else {
+            let w = c.label_fit(&self.query, x, y, 18.0, Weight::SemiBold, WHITE, r.w - 90.0);
+            let space = if self.query.ends_with(' ') { 5.0 } else { 0.0 };
+            c.fill(Rect::new(x + w + 2.0 + space, y - 11.0, 2.0, 22.0), 1.0, ctx.cfg.accent);
+        }
+    }
+    pub fn paint_rows(&self, ctx: &Ctx, c: &mut Canvas, r: Rect) {
+        for n in 0..self.rows() {
+            let q = Self::row(r, n);
+            let on = n == self.sel;
+            if on {
+                c.fill(q, 13.0, WHITE.a(0.12));
+                c.icon(Icon::Enter, (q.x + q.w - 20.0, q.cy()), 14.0, WHITE.a(0.55));
             }
-            if self.rows() > 0 {
-                c.fill(Rect::new(r.x + 16.0, r.y + HEAD - 3.0, r.w - 32.0, 1.0), 0.0, WHITE.a(0.10));
-            }
-            for n in 0..self.rows() {
-                let q = Self::row(r, n);
-                let on = n == self.sel;
+            let i = Rect::new(q.x + 10.0, q.cy() - 14.0, 28.0, 28.0);
+            let ink = WHITE.a(if on { 1.0 } else { 0.86 });
+            if let (Some(a), 0) = (&self.sum, n) {
+                c.fill(i, 9.0, ctx.cfg.accent);
+                c.icon(Icon::Calculator, (i.cx(), i.cy()), 17.0, Rgba(20, 16, 30, 1.0));
+                let hint = "Enter: kopyala";
+                let room = if on { 150.0 } else { 0.0 };
+                c.label_fit(&format!("= {}", a.shown), q.x + 50.0, q.cy(), 19.0, Weight::Bold, WHITE, q.w - 70.0 - room);
                 if on {
-                    c.fill(q, 13.0, WHITE.a(0.12));
-                    c.icon(Icon::Enter, (q.x + q.w - 20.0, q.cy()), 14.0, WHITE.a(0.55));
+                    let l = c.text.line(hint, 12.5 * c.s, Weight::Medium);
+                    c.draw(&l, q.x + q.w - 38.0 - l.width / c.s, q.cy(), WHITE.a(0.55));
                 }
-                let i = Rect::new(q.x + 10.0, q.cy() - 14.0, 28.0, 28.0);
-                let ink = WHITE.a(if on { 1.0 } else { 0.86 });
-                if let (Some(a), 0) = (&self.sum, n) {
-                    c.fill(i, 9.0, ctx.cfg.accent);
-                    c.icon(Icon::Calculator, (i.cx(), i.cy()), 17.0, Rgba(20, 16, 30, 1.0));
-                    let hint = "Enter: kopyala";
-                    let room = if on { 150.0 } else { 0.0 };
-                    c.label_fit(&format!("= {}", a.shown), q.x + 50.0, q.cy(), 19.0, Weight::Bold, WHITE, q.w - 70.0 - room);
-                    if on {
-                        let l = c.text.line(hint, 12.5 * c.s, Weight::Medium);
-                        c.draw(&l, q.x + q.w - 38.0 - l.width / c.s, q.cy(), WHITE.a(0.55));
+                continue;
+            }
+            match self.found.get(n - self.sum.is_some() as usize) {
+                Some(e) => {
+                    match ctx.state.entry_icons.get(&e.target) {
+                        Some(m) => c.image(m.as_ref().as_ref(), i, 0.0),
+                        None => c.fill(i, 8.0, WHITE.a(0.10)),
                     }
-                    continue;
+                    c.label_fit(&e.name, q.x + 50.0, q.cy(), 15.0, Weight::SemiBold, ink, q.w - 100.0);
                 }
-                match self.found.get(n - self.sum.is_some() as usize) {
-                    Some(e) => {
-                        match ctx.state.entry_icons.get(&e.target) {
-                            Some(m) => c.image(m.as_ref().as_ref(), i, 0.0),
-                            None => c.fill(i, 8.0, WHITE.a(0.10)),
-                        }
-                        c.label_fit(&e.name, q.x + 50.0, q.cy(), 15.0, Weight::SemiBold, ink, q.w - 100.0);
-                    }
-                    None => {
-                        c.icon(Icon::Files, (i.cx(), i.cy()), 20.0, WHITE.a(0.7));
-                        let s = format!("Dosyalarda ara: {}", self.query.trim());
-                        c.label_fit(&s, q.x + 50.0, q.cy(), 14.0, Weight::Medium, ink.a(0.85), q.w - 100.0);
-                    }
+                None => {
+                    c.icon(Icon::Files, (i.cx(), i.cy()), 20.0, WHITE.a(0.7));
+                    let s = format!("Dosyalarda ara: {}", self.query.trim());
+                    c.label_fit(&s, q.x + 50.0, q.cy(), 14.0, Weight::Medium, ink.a(0.85), q.w - 100.0);
                 }
             }
         }

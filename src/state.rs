@@ -324,16 +324,18 @@ pub enum Words {
     Lines(Arc<Vec<Line>>),
 }
 
-/// Ses panelindeki bir uygulama.
+/// Ses panelindeki bir uygulama: ya ses cikariyor ya da mikrofonu dinliyor.
 #[derive(Clone)]
 pub struct Voice {
-    /// exe yolu, kucuk harf
+    /// exe yolu, kucuk harf; mikrofon satirinda basinda "mik|" durur
     pub key: String,
+    /// Uygulamanin mikrofondan aldigi ses
+    pub mic: bool,
     pub name: String,
     pub icon: Option<Arc<Pixmap>>,
     pub level: f32,
     pub muted: bool,
-    /// Su an ses cikariyor
+    /// Su an ses cikariyor ya da dinliyor
     pub live: bool,
 }
 
@@ -346,6 +348,8 @@ pub struct Entry {
 }
 
 pub struct State {
+    /// Oturumu acan kisinin gorunen adi
+    pub user: String,
     pub apps: Vec<App>,
     pub active_name: String,
     pub active_icon: Option<Arc<Pixmap>>,
@@ -356,7 +360,7 @@ pub struct State {
     pub clock: Clock,
     pub sys: Sys,
     pub entries: Arc<Vec<Entry>>,
-    /// Arama sonuclarinin simgeleri; panel kapaninca bosaltilir.
+    /// Arama ve baslat menusunun simgeleri. Yeniden okumak saniyeler surebildigi icin durur (~1 MB).
     pub entry_icons: std::collections::HashMap<String, Arc<Pixmap>>,
     /// 0..1; None = ekran parlaklik ayarini desteklemiyor.
     pub brightness: Option<f32>,
@@ -382,6 +386,8 @@ pub struct State {
     pub uses: Vec<Use>,
     /// Butun mikrofonlar susturuldu
     pub mic_off: bool,
+    /// Gorusmelerde kullanilan mikrofonun seviyesi; None = mikrofon yok
+    pub mic: Option<f32>,
     pub headset: Option<Headset>,
     pub words: Words,
 }
@@ -405,6 +411,7 @@ impl State {
 impl Default for State {
     fn default() -> Self {
         Self {
+            user: String::new(),
             apps: Vec::new(),
             active_name: String::new(),
             active_icon: None,
@@ -434,6 +441,7 @@ impl Default for State {
             voices_ready: false,
             uses: Vec::new(),
             mic_off: false,
+            mic: None,
             headset: None,
             words: Words::None,
         }
@@ -445,7 +453,7 @@ pub struct Ctx {
     pub cfg: Config,
     pub state: State,
     pub back: Backdrop,
-    /// Ana ekran, mantiksal birimlerle.
+    /// O an cizilen ekran, mantiksal birimlerle.
     pub screen: (f32, f32),
     pub scale: f32,
     pub now: Instant,
@@ -475,9 +483,11 @@ pub enum Panel {
     System,
     Quick,
     Launcher,
+    /// Baslat menusu
+    Start,
     Calendar,
     Themes,
-    /// Uygulama basina ses
+    /// Ses paneli: ana ses, mikrofon ve uygulama basina ses
     Mixer,
 }
 
@@ -543,11 +553,14 @@ pub enum Action {
     ToastOpen,
     ToastClose,
     ToggleGame,
+    /// Mikrofonun seviyesi
+    SetMic(f32),
     SetAppVolume(String, f32),
     ToggleAppMute(String),
     Screenshot,
     WindowsQuick,
     Power(Power),
+    /// Windows'un kendi baslat menusu
     Start,
     /// Uygulamaya tiklandi: ac, one getir ya da kucult.
     App(String),

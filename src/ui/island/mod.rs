@@ -583,6 +583,10 @@ impl Surface for Island {
         self.inside || self.open
     }
 
+    fn shows_news(&self) -> bool {
+        true
+    }
+
     fn takes_files(&self) -> bool {
         true
     }

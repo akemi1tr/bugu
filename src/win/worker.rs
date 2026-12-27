@@ -33,7 +33,8 @@ pub enum Job {
 pub enum Done {
     Icon(String, Arc<Pixmap>),
     EntryIcon(String, Arc<Pixmap>),
-    Wallpaper(Backdrop),
+    /// Hangi ekranin duvar kagidi oldugu ekranin yerinden anlasilir
+    Wallpaper(RECT, Backdrop),
     Index(Vec<Entry>),
     Thumb(String, Arc<Pixmap>),
     /// Raftaki dosya silinmis
@@ -53,7 +54,7 @@ pub fn start(ui: Target, msg: u32) -> (Sender<Job>, Receiver<Done>) {
             let r = match j {
                 Job::Icon(k, t, s) => image::icon(&t, s).map(|p| Done::Icon(k, Arc::new(p))),
                 Job::EntryIcon(t, s) => image::icon(&t, s).map(|p| Done::EntryIcon(t, Arc::new(p))),
-                Job::Wallpaper(r) => Some(Done::Wallpaper(image::wallpaper(r))),
+                Job::Wallpaper(r) => Some(Done::Wallpaper(r, image::wallpaper(r))),
                 Job::Index => Some(Done::Index(index())),
                 Job::Gear => Some(Done::Gear(super::gear::headset())),
                 Job::Thumb(p, _) if super::shelf::gone(&p) => Some(Done::Gone(p)),
@@ -169,13 +170,14 @@ pub struct Brightness {
     pub level: Arc<std::sync::Mutex<Option<f32>>>,
 }
 
-pub fn brightness(ui: Target, msg: u32) -> Brightness {
+/// `mon`: parlakligi degisecek ekran (HMONITOR).
+pub fn brightness(ui: Target, msg: u32, mon: isize) -> Brightness {
     use windows::Win32::Devices::Display::*;
     let (tx, rx) = channel::<f32>();
     let level = Arc::new(std::sync::Mutex::new(None));
     let out = level.clone();
     std::thread::spawn(move || unsafe {
-        let (_, mon) = super::apps::primary();
+        let mon = windows::Win32::Graphics::Gdi::HMONITOR(mon as *mut _);
         let mut n = 0;
         if GetNumberOfPhysicalMonitorsFromHMONITOR(mon, &mut n).is_err() || n == 0 {
             return;

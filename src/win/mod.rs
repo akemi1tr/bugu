@@ -12,6 +12,7 @@ mod net;
 mod ocr;
 mod privacy;
 mod sampler;
+mod screens;
 mod shelf;
 mod sky;
 mod status;
@@ -91,6 +92,11 @@ const T_TOAST: usize = 9;
 const T_LINE: usize = 10;
 const T_SONG: usize = 11;
 const T_GEAR: usize = 12;
+const T_TUCK: usize = 13;
+const T_WARM: usize = 14;
+
+/// Buyutulmus uygulama var mi diye bu aralikla bakilir (ms); Windows bunu haber vermiyor.
+const TUCK_MS: u32 = 150;
 
 /// Bir haber adada bu kadar ms durur; arkasinda bekleyen varsa daha kisa.
 const TOAST_MS: u32 = 6500;
@@ -118,6 +124,11 @@ const SKY_OLD: Duration = Duration::from_secs(3 * 60 * 60);
 
 const FONTS: [&str; 6] = ["segoeui.ttf", "seguisym.ttf", "YuGothM.ttc", "malgun.ttf", "msyh.ttc", "seguiemj.ttf"];
 
+/// Duvar kagidi okunana kadar camin arkasi
+fn plain(w: u32, h: u32) -> Backdrop {
+    Backdrop::plain(w, h, Rgba(40, 36, 56, 1.0))
+}
+
 /// Tema degisirken eski renkten yeniye yumusak gecis.
 struct Fade {
     from: Look,
@@ -135,7 +146,9 @@ struct App {
     text: Text,
     wins: Vec<Win>,
     core: HWND,
-    screen: RECT,
+    scrs: screens::Screens,
+    /// Ust bar, ada ve kisayolla acilan panellerin ekrani
+    home: usize,
     tracker: apps::Tracker,
     asked_icons: HashSet<String>,
     media: media::Link,
@@ -149,8 +162,12 @@ struct App {
     bars: Vec<taskbar::AppBar>,
     config_file: PathBuf,
     wallpaper_time: Option<SystemTime>,
+    /// Butun ekranlarda tam ekran bir sey var; Buğu hic gorunmuyor.
     hidden: bool,
-    was_full: bool,
+    /// En az bir ekranda oyun ya da tam ekran video var.
+    busy: bool,
+    /// Hicbir ekranin ustu bos degil: ust bar ve ada kalkti.
+    tuck: bool,
     /// Asil gorev cubugu gecici olarak gosteriliyor.
     peek: bool,
     /// Asil gorev cubugu acikken kac kontroldur baska yerde calisiliyor.
@@ -160,6 +177,7 @@ struct App {
     /// Onizleme karti: farenin ustunde durdugu uygulama, fare kartin icinde mi,
     /// ve tiklandigi icin yeniden acilmamasi gereken uygulama.
     card_want: Option<(String, f32)>,
+    card_scr: usize,
     card_in: bool,
     card_off: Option<String>,
     thumbs: Vec<thumb::Thumb>,
@@ -273,15 +291,6 @@ fn save_config(file: &PathBuf, c: &Config) {
     }
 }
 
-fn scale() -> f32 {
-    let (_, m) = apps::primary();
-    let (mut x, mut y) = (96, 96);
-    unsafe {
-        let _ = GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut x, &mut y);
-    }
-    (x as f32 / 96.0).clamp(0.5, 5.0)
-}
-
 unsafe extern "system" fn tray_event(_: HWINEVENTHOOK, _: u32, h: HWND, obj: i32, _: i32, _: u32, _: u32) {
     if obj == 0 {
         window::push(Event { hwnd: h, msg: M_TRAY, w: 0, l: 0 });
@@ -312,9 +321,7 @@ fn run() -> windows::core::Result<()> {
         save_config(&config_file, &cfg);
     }
     let (jobs, done) = worker::start(ui_, M_WORKER);
-    let (screen, _) = apps::primary();
-    let k = scale();
-    let (sw, sh) = ((screen.right - screen.left) as u32, (screen.bottom - screen.top) as u32);
+    let mut scrs = screens::Screens::read(plain).ok_or_else(|| windows::core::Error::from(E_FAIL))?;
     let fonts = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into()) + "\\Fonts\\";
     let fonts: Vec<String> = FONTS.iter().map(|f| format!("{fonts}{f}")).collect();
     let fonts: Vec<&str> = fonts.iter().map(String::as_str).collect();
@@ -324,24 +331,22 @@ fn run() -> windows::core::Result<()> {
         battery: status::battery(),
         volume: audio.as_ref().and_then(|a| a.get()),
         mic_off: audio.as_ref().is_some_and(|a| a.mic_off()),
+        mic: audio.as_ref().and_then(|a| a.mic_level()),
         net: status::net(),
         dark: status::dark(),
+        user: status::user(),
         notes: std::fs::read(notes_file()).map(|b| Notes::parse(&String::from_utf8_lossy(&b))).unwrap_or_default(),
         ..Default::default()
     };
+    let mut ctx = Ctx { cfg, state, back: plain(8, 8), screen: (1.0, 1.0), scale: 1.0, now: Instant::now() };
+    scrs.load(&mut ctx);
     let mut app = App {
-        ctx: Ctx {
-            cfg,
-            state,
-            back: Backdrop::plain(sw, sh, Rgba(40, 36, 56, 1.0)),
-            screen: (sw as f32 / k, sh as f32 / k),
-            scale: k,
-            now: Instant::now(),
-        },
+        ctx,
         text: Text::new(&fonts, map_file),
         wins: Vec::new(),
         core,
-        screen,
+        scrs,
+        home: 0,
         tracker: Default::default(),
         asked_icons: HashSet::new(),
         media: media::start(ui_, M_MEDIA),
@@ -355,12 +360,14 @@ fn run() -> windows::core::Result<()> {
         config_file,
         wallpaper_time: None,
         hidden: false,
-        was_full: false,
+        busy: false,
+        tuck: false,
         peek: false,
         away: 0,
         last: None,
         fade: None,
         card_want: None,
+        card_scr: 0,
         card_in: false,
         card_off: None,
         thumbs: Vec::new(),
@@ -417,6 +424,7 @@ fn run() -> windows::core::Result<()> {
     app.watch_toasts();
     app.helpers();
     app.later(T_GEAR, 1500);
+    app.later(T_WARM, 6000);
     let r = app.pump();
     unsafe {
         let _ = UnhookWinEvent(hook);
@@ -503,10 +511,13 @@ impl App {
                 self.wins.iter_mut().for_each(|w| w.dirty = true);
             }
         }
+        let at = self.scrs.at;
         for w in &mut self.wins {
-            moving |= w.frame(&self.ctx, (self.screen.left, self.screen.top), &mut self.text, dt);
+            self.scrs.enter(&mut self.ctx, w.scr);
+            moving |= w.frame(&self.ctx, self.scrs.origin(), &mut self.text, dt);
         }
         self.place_thumbs();
+        self.scrs.enter(&mut self.ctx, at);
         let before = self.wins.len();
         self.wins.retain(|w| !w.closed());
         if !self.thumbs.is_empty() && !self.wins.iter().any(|w| w.card) {
@@ -542,11 +553,21 @@ impl App {
         self.wins.clear();
         self.drop_card();
         self.panel_gone();
-        for s in ui::all(&self.ctx) {
-            if let Ok(w) = Win::new(s, None, &self.ctx) {
-                self.wins.push(w);
+        // Dock her ekranda durur; digerleri tektir, yerlerini `place` secer.
+        for n in (0..self.scrs.list.len()).rev() {
+            self.scrs.enter(&mut self.ctx, n);
+            let parts = if n == 0 { ui::all(&self.ctx) } else { ui::docks(&self.ctx) };
+            for s in parts {
+                if let Ok(mut w) = Win::new(s, None, &self.ctx) {
+                    w.scr = n;
+                    self.wins.push(w);
+                }
             }
         }
+        for s in &mut self.scrs.list {
+            (s.full, s.tuck, s.big) = (false, false, None);
+        }
+        (self.home, self.tuck, self.busy) = (0, false, false);
         if self.ctx.cfg.hide_taskbar && self.ctx.cfg.dock {
             taskbar::hide();
         } else {
@@ -558,36 +579,40 @@ impl App {
         // Ada bastan kuruldu; surukleme yarim kaldiysa unut.
         self.ctx.state.dropping = None;
         self.check_fullscreen();
+        // Ilk cizimden once: buyuk pencerenin ustunde bir an gorunup kaybolmasinlar.
+        self.tuck_tick();
     }
 
     fn reserve(&mut self) {
         self.bars.clear();
         let (top, bottom) = (ui::reserved_top(&self.ctx), ui::reserved_bottom(&self.ctx));
         // Tam ekran uygulama haberini de bu kayit sayesinde aliyoruz.
-        let hwnds: Vec<HWND> = self.wins.iter().filter(|w| !w.floating && !w.card).map(|w| w.hwnd).collect();
-        let mut free = hwnds.into_iter().rev();
-        for (size, is_top) in [(top, true), (bottom, false)] {
-            if size <= 0.0 {
-                continue;
-            }
-            let Some(h) = free.next() else { return };
+        let mut want: Vec<(HWND, usize, bool, f32)> = Vec::new();
+        let part = |w: &&Win| !w.floating && !w.card && w.panel.is_none();
+        if let Some(w) = self.wins.iter().filter(part).rev().find(|w| !w.low).filter(|_| top > 0.0) {
+            want.push((w.hwnd, 0, true, top));
+        }
+        want.extend(self.wins.iter().filter(part).filter(|w| w.low).map(|w| (w.hwnd, w.scr, false, bottom)));
+        for (h, n, is_top, size) in want {
             let b = taskbar::AppBar::new(h, M_APPBAR);
-            if self.ctx.cfg.reserve {
-                b.reserve(self.screen, is_top, (size * self.ctx.scale).ceil() as i32);
+            // Uste yer ayrilirsa Windows buyuk pencereyi oraya cikarmaz, masaustu simgelerini de
+            // ikinci ekrana tasiyabilir. Bar zaten kalkacaksa yalnizca dock'a yer ayrilir.
+            if self.ctx.cfg.reserve && !(is_top && self.ctx.cfg.tuck) {
+                let s = &self.scrs.list[n];
+                b.reserve(s.rect, is_top, (size * s.scale).ceil() as i32);
             }
             self.bars.push(b);
         }
     }
 
     fn rebuild(&mut self) {
-        let (r, _) = apps::primary();
-        if r.right <= r.left || r.bottom <= r.top {
-            return;
-        }
-        self.screen = r;
-        self.ctx.scale = scale();
-        let (w, h) = ((r.right - r.left) as f32, (r.bottom - r.top) as f32);
-        self.ctx.screen = (w / self.ctx.scale, h / self.ctx.scale);
+        let Some(new) = screens::Screens::read(plain) else { return };
+        // Eski ekranlara gore kurulmus pencereler yeni listeyle karsilasmasin.
+        self.bars.clear();
+        self.wins.clear();
+        self.scrs = new;
+        self.scrs.load(&mut self.ctx);
+        self.card_scr = 0;
         self.tracker.icons.clear();
         self.asked_icons.clear();
         self.scan();
@@ -623,7 +648,7 @@ impl App {
 
     fn wallpaper_look(&self, c: &mut Config) {
         if c.wallpaper_colors {
-            Look::from_wallpaper(self.ctx.back.hue, Look::of(c)).put(c);
+            Look::from_wallpaper(self.scrs.main_back(&self.ctx).hue, Look::of(c)).put(c);
         }
     }
 
@@ -717,15 +742,21 @@ impl App {
 
     fn changed(&mut self) {
         self.ctx.now = Instant::now();
+        self.each(|w, ctx| w.dirty |= w.surf.changed(ctx));
+    }
+
+    /// Her pencereyi kendi ekraninin olculeriyle dolasir.
+    fn each(&mut self, mut f: impl FnMut(&mut Win, &Ctx)) {
+        let at = self.scrs.at;
         for w in &mut self.wins {
-            if w.surf.changed(&self.ctx) {
-                w.dirty = true;
-            }
+            self.scrs.enter(&mut self.ctx, w.scr);
+            f(w, &self.ctx);
         }
+        self.scrs.enter(&mut self.ctx, at);
     }
 
     fn icon_px(&self) -> u32 {
-        (self.ctx.cfg.icon * self.ctx.cfg.zoom * self.ctx.scale).ceil() as u32
+        (self.ctx.cfg.icon * self.ctx.cfg.zoom * self.scrs.max_scale()).ceil() as u32
     }
 
     fn scan(&mut self) {
@@ -758,6 +789,11 @@ impl App {
 
     /// Fare dock'ta baska bir simgeye gecti ya da ayrildi.
     fn aim(&mut self, want: Option<(String, f32)>) {
+        if want.is_some() && self.card_scr != self.scrs.at {
+            // Fare diger ekranin dock'una gecti: kart da orada acilsin.
+            self.card_scr = self.scrs.at;
+            self.drop_card();
+        }
         if want.as_ref().map(|w| &w.0) != self.card_off.as_ref() {
             self.card_off = None;
         }
@@ -783,10 +819,11 @@ impl App {
     }
 
     fn open_card(&mut self, key: String, x: f32) {
+        self.scrs.enter(&mut self.ctx, self.card_scr);
         let Some(a) = self.ctx.state.apps.iter().find(|a| a.key == key && !a.windows.is_empty()) else {
             return self.close_card();
         };
-        if self.hidden || self.wins.iter().any(|w| w.panel.is_some() && !w.closing()) {
+        if self.scrs.cur().full || self.wins.iter().any(|w| w.panel.is_some() && !w.closing()) {
             return self.close_card();
         }
         let icon = a.icon.clone();
@@ -808,7 +845,8 @@ impl App {
         self.ctx.state.peek = Some(p.clone());
         if fresh {
             self.wins.retain(|w| !w.card);
-            if let Ok(w) = Win::card(Box::new(ui::peek::Card::new(&self.ctx, p)), &self.ctx) {
+            if let Ok(mut w) = Win::card(Box::new(ui::peek::Card::new(&self.ctx, p)), &self.ctx) {
+                w.scr = self.card_scr;
                 self.wins.push(w);
             }
         }
@@ -838,11 +876,12 @@ impl App {
             return;
         }
         let Some(w) = self.wins.iter().find(|w| w.card) else { return };
+        self.scrs.enter(&mut self.ctx, w.scr);
         let (alpha, dy) = w.pose(&self.ctx);
-        let k = self.ctx.scale;
+        let (k, (left, top)) = (self.ctx.scale, self.scrs.origin());
         for (id, r, a) in w.surf.holes() {
             if let Some(t) = self.thumbs.iter_mut().find(|t| t.id == *id) {
-                let (x, y) = (self.screen.left + (r.x * k).round() as i32, self.screen.top + (r.y * k).round() as i32 + dy);
+                let (x, y) = (left + (r.x * k).round() as i32, top + (r.y * k).round() as i32 + dy);
                 let r = RECT { left: x, top: y, right: x + (r.w * k).round() as i32, bottom: y + (r.h * k).round() as i32 };
                 t.place(r, (alpha * a * 255.0).round() as u8);
             }
@@ -937,7 +976,9 @@ impl App {
 
     fn wallpaper(&mut self) {
         self.wallpaper_time = self.wallpaper_stamp();
-        let _ = self.jobs.send(worker::Job::Wallpaper(self.screen));
+        for s in &self.scrs.list {
+            let _ = self.jobs.send(worker::Job::Wallpaper(s.rect));
+        }
     }
 
     /// Sarki ya da sayac ilerlerken saniyede bir cizim. Sayac varsa tam rakam degisirken uyanilir.
@@ -946,7 +987,7 @@ impl App {
         let count = s.timer.filter(|t| t.running()).map(|t| t.next_change(Instant::now()) + 8);
         let song = s.media.as_ref().filter(|m| m.playing && m.dur > 0.5).map(|_| 1000);
         match count.or(song) {
-            Some(ms) if !self.hidden && self.wins.iter().any(|w| w.surf.each_second()) => self.later(T_MEDIA, ms),
+            Some(ms) if !self.hidden && self.wins.iter().any(|w| !w.away && w.surf.each_second()) => self.later(T_MEDIA, ms),
             _ => self.stop_timer(T_MEDIA),
         }
     }
@@ -1065,9 +1106,9 @@ impl App {
     fn notes_came(&mut self) {
         while let Ok(o) = self.notes.1.try_recv() {
             match o {
-                toast::Out::Note(_) if self.quiet() => self.missed += 1,
+                toast::Out::Note(_) if self.quiet() || self.tuck => self.missed += 1,
                 toast::Out::Note(n) => {
-                    let _ = self.jobs.send(worker::Job::Note(n, (40.0 * self.ctx.scale).ceil() as u32));
+                    let _ = self.jobs.send(worker::Job::Note(n, (40.0 * self.scrs.max_scale()).ceil() as u32));
                 }
                 toast::Out::Access(ok) => {
                     if !std::mem::take(&mut self.tell_access) {
@@ -1123,7 +1164,7 @@ impl App {
     /// Ayara ve oyuna gore is parcaciklarini acar ya da kapatir.
     fn helpers(&mut self) {
         let c = &self.ctx.cfg;
-        if !c.alt_move || self.hidden || self.ctx.state.game {
+        if !c.alt_move || self.busy || self.ctx.state.game {
             self.grab = None;
         } else if self.grab.is_none() {
             self.grab = grab::start(c.alt_skip.clone());
@@ -1188,8 +1229,9 @@ impl App {
 
     fn mic_changed(&mut self) {
         let off = self.audio.as_ref().is_some_and(|a| a.mic_off());
-        if off != self.ctx.state.mic_off {
-            self.ctx.state.mic_off = off;
+        let level = self.audio.as_ref().and_then(|a| a.mic_level());
+        if (off, level) != (self.ctx.state.mic_off, self.ctx.state.mic) {
+            (self.ctx.state.mic_off, self.ctx.state.mic) = (off, level);
             self.changed();
         }
     }
@@ -1315,7 +1357,8 @@ impl App {
             c.icon(Icon::Scan, (pad + 7.0, h / 2.0), 17.0, self.ctx.cfg.accent);
             c.draw(&l, pad + 26.0, h / 2.0, crate::gfx::WHITE);
         }
-        let at = (self.screen.left + ((self.ctx.screen.0 - w) / 2.0 * k) as i32, self.screen.top + (64.0 * k) as i32);
+        let (left, top) = self.scrs.origin();
+        let at = (left + ((self.ctx.screen.0 - w) / 2.0 * k) as i32, top + (64.0 * k) as i32);
         // Acik panel kapanma hareketini bitirsin ki resme girmesin.
         let wait = Duration::from_millis(if open { 380 } else { 0 });
         ocr::start(Target::new(self.core), M_READ, self.read.0.clone(), m, at, self.ctx.cfg.accent, k, wait);
@@ -1354,7 +1397,7 @@ impl App {
     }
 
     fn shelf_icons(&self) {
-        let px = (48.0 * self.ctx.scale).ceil() as u32;
+        let px = (48.0 * self.scrs.max_scale()).ceil() as u32;
         for i in self.ctx.state.shelf.iter().filter(|i| i.icon.is_none()) {
             let _ = self.jobs.send(worker::Job::Thumb(i.path.clone(), px));
         }
@@ -1382,9 +1425,7 @@ impl App {
         }
         let done = !v.is_empty() && shelf::drag_out(self.core, &v);
         self.ctx.state.shelf.retain(|i| !(done && v.contains(&i.path)) && !shelf::gone(&i.path));
-        for w in &mut self.wins {
-            w.dirty |= w.surf.hover(&self.ctx, None);
-        }
+        self.each(|w, ctx| w.dirty |= w.surf.hover(ctx, None));
         self.shelf_changed();
     }
 
@@ -1398,7 +1439,7 @@ impl App {
         self.ctx.state.game = on;
         if on { game::start() } else { game::restore() }
         game::awake(on);
-        game::step_back(on && self.hidden);
+        game::step_back(on && self.busy);
         self.helpers();
         self.changed();
         if !on {
@@ -1407,33 +1448,100 @@ impl App {
     }
 
     fn check_fullscreen(&mut self) {
-        let full = apps::fullscreen(self.screen);
+        let mut any = false;
+        for s in &mut self.scrs.list {
+            let full = apps::fullscreen(s.rect, s.mon, &mut s.big);
+            any |= std::mem::replace(&mut s.full, full) != full;
+        }
         let peek = taskbar::peeking() && self.ctx.cfg.hide_taskbar;
-        if (full, peek) == (self.hidden, self.peek) {
+        if !any && peek == self.peek {
             return;
         }
-        (self.hidden, self.peek) = (full, peek);
+        self.peek = peek;
+        let was = (self.busy, self.hidden);
+        (self.busy, self.hidden) = (self.scrs.any_full(), self.scrs.all_full());
         self.drop_card();
         // Tam ekran acilmasi ya da kapanmasi; asil cubuga bakmak da buraya duser.
-        let was = std::mem::replace(&mut self.was_full, full);
-        for w in &mut self.wins {
-            // Asil cubuga bakarken yalnizca dock cekilir, ust bar kalir.
-            let dock = w.panel.is_none() && !w.floating && w.surf.bounds(&self.ctx).y > self.ctx.screen.1 / 2.0;
-            w.set_visible(!full && !(peek && dock));
-        }
+        self.tuck_tick();
         self.media_timer();
-        if was != full {
-            self.full_changed(full);
+        if was != (self.busy, self.hidden) {
+            self.full_changed(was.0);
         }
     }
 
-    fn full_changed(&mut self, full: bool) {
+    /// Hangi parca hangi ekranda, gorunur mu?
+    fn place(&mut self) {
+        let s = &self.scrs;
+        let free = s.free();
+        let open = s.open();
+        self.home = free.or(open).unwrap_or(0);
+        self.tuck = free.is_none();
+        // Hicbir ekranin ustu bos degilken yalnizca kullanicinin kurdugu haber (hatirlatma, sayac) adayi cikarir.
+        let news = self.ctx.state.toast.as_ref().is_some_and(|t| t.stay);
+        let mut any = false;
+        for w in &mut self.wins {
+            let full = s.list[w.scr].full;
+            let on = if w.panel.is_some() || w.card {
+                !full
+            } else if w.low {
+                // Asil cubuga bakarken ana ekranin dock'u cekilir, ust bar kalir.
+                !full && !(self.peek && w.scr == 0)
+            } else {
+                let held = !w.away && !full && w.surf.held();
+                let to = if w.floating {
+                    open
+                } else if held && (free.is_some() || w.surf.shows_news()) {
+                    // Kullanici su an adayla ilgileniyor: elinin altindan kacmasin.
+                    Some(w.scr)
+                } else if w.surf.shows_news() && news {
+                    free.or(open)
+                } else {
+                    free
+                };
+                if let Some(n) = to {
+                    w.go(n);
+                }
+                to.is_some()
+            };
+            any |= w.set_visible(on);
+        }
+        if any {
+            self.media_timer();
+        }
+    }
+
+    /// Buyutulmus uygulama var mi diye bakar.
+    fn tuck_tick(&mut self) {
+        let was = self.tuck;
+        if !self.ctx.cfg.tuck || self.hidden {
+            self.stop_timer(T_TUCK);
+            if !self.ctx.cfg.tuck {
+                self.scrs.list.iter_mut().for_each(|s| s.tuck = false);
+            }
+        } else {
+            let list: Vec<_> = self.scrs.list.iter().map(|s| (s.rect, s.mon)).collect();
+            for (s, t) in self.scrs.list.iter_mut().zip(apps::maximized(&list)) {
+                s.tuck = t;
+            }
+            // Bir ekranda oyun varken daha seyrek bakilir.
+            self.later(T_TUCK, if self.busy { 4 * TUCK_MS } else { TUCK_MS });
+        }
+        self.place();
+        if was && !self.tuck {
+            // Bu arada gelen bildirimleri soyle.
+            self.back();
+        }
+    }
+
+    /// `was`: onceden bir ekranda tam ekran bir sey var miydi?
+    fn full_changed(&mut self, was: bool) {
+        let full = self.busy;
         self.helpers();
         self.song_changed();
         if let Some(l) = &self.note_link {
-            let _ = l.tx.send(toast::Cmd::Slow(full));
+            let _ = l.tx.send(toast::Cmd::Slow(self.hidden));
         }
-        if full && self.ctx.cfg.auto_game && !self.ctx.state.game && apps::front_exe().is_none_or(|e| game::is_game(&e)) {
+        if full && !was && self.ctx.cfg.auto_game && !self.ctx.state.game && apps::front_exe().is_none_or(|e| game::is_game(&e)) {
             self.set_game(true);
             self.game_auto = true;
         } else if !full && self.game_auto {
@@ -1442,7 +1550,7 @@ impl App {
         if self.ctx.state.game {
             game::step_back(full);
         }
-        if !full {
+        if !self.hidden {
             self.back();
         }
     }
@@ -1471,6 +1579,7 @@ impl App {
             return self.handle_core(e);
         }
         let Some(n) = self.wins.iter().position(|w| w.hwnd == e.hwnd) else { return };
+        self.scrs.enter(&mut self.ctx, self.wins[n].scr);
         let k = self.ctx.scale;
         let at = ((e.l as i16) as f32 / k, ((e.l >> 16) as i16) as f32 / k);
         let w = &mut self.wins[n];
@@ -1546,7 +1655,7 @@ impl App {
                 );
                 if steps != 0 {
                     act = w.surf.wheel(&self.ctx, p, steps);
-                    w.dirty |= w.floating;
+                    w.dirty |= w.floating || w.panel.is_some();
                 }
             }
             // Ctrl+V: pano yazisini tek tek yazilmis gibi aktar.
@@ -1595,6 +1704,7 @@ impl App {
     }
 
     fn handle_core(&mut self, e: Event) {
+        self.scrs.enter(&mut self.ctx, self.home);
         match e.msg {
             WM_TIMER => match e.w {
                 T_CLOCK => self.tick_clock(),
@@ -1606,10 +1716,18 @@ impl App {
                         self.media_timer();
                     }
                 }
+                T_TUCK => {
+                    // Odakta olmayan oyun kapandiysa bunu kimse haber vermez.
+                    if self.busy {
+                        self.check_fullscreen();
+                    }
+                    self.tuck_tick();
+                }
                 T_SCAN => {
                     self.stop_timer(T_SCAN);
                     self.scan();
                     self.check_fullscreen();
+                    self.tuck_tick();
                 }
                 T_PEEK => {
                     self.away = if taskbar::in_use() { 0 } else { self.away + 1 };
@@ -1653,12 +1771,19 @@ impl App {
                     self.line_timer();
                 }
                 T_SONG => self.song_ask(),
+                // Baslat menusu ilk basista dolu acilsin diye liste ve ilk simgeler onceden okunur.
+                T_WARM => {
+                    self.stop_timer(T_WARM);
+                    let _ = self.jobs.send(worker::Job::Index);
+                }
                 T_GEAR => {
                     self.stop_timer(T_GEAR);
                     let _ = self.jobs.send(worker::Job::Gear);
                 }
                 _ => {}
             },
+            // Oyunun icindeyken basilan Ctrl+Bosluk panel acip odagi oyundan almasin.
+            WM_HOTKEY if e.w <= 2 && self.front_full() => {}
             WM_HOTKEY => match e.w {
                 1 => self.act(Action::Panel(Panel::Launcher)),
                 2 => self.act(Action::Panel(Panel::System)),
@@ -1750,9 +1875,11 @@ impl App {
                         worker::Done::EntryIcon(t, p) => {
                             self.ctx.state.entry_icons.insert(t, p);
                             self.mark(Panel::Launcher);
+                            self.mark(Panel::Start);
                         }
-                        worker::Done::Wallpaper(b) => {
-                            self.ctx.back = b;
+                        worker::Done::Wallpaper(r, b) => {
+                            let Some(n) = self.scrs.list.iter().position(|s| s.rect == r) else { continue };
+                            self.scrs.set_back(&mut self.ctx, n, b);
                             self.wins.iter_mut().for_each(|w| w.dirty = true);
                             let mut c = self.ctx.cfg.clone();
                             self.wallpaper_look(&mut c);
@@ -1785,6 +1912,11 @@ impl App {
                         worker::Done::Index(v) => {
                             self.ctx.state.entries = v.into();
                             self.changed();
+                            let mut need: Vec<Action> = self.wins.iter_mut().filter_map(|w| w.surf.needs(&self.ctx)).collect();
+                            if need.is_empty() && self.ctx.state.entry_icons.is_empty() {
+                                need.extend(ui::panel(Panel::Start, &self.ctx).needs(&self.ctx));
+                            }
+                            need.into_iter().for_each(|a| self.act(a));
                         }
                     }
                 }
@@ -1867,6 +1999,12 @@ impl App {
         }
     }
 
+    /// Kullanici su an oyunun ya da tam ekran videonun icinde mi?
+    fn front_full(&self) -> bool {
+        let all: Vec<RECT> = self.scrs.list.iter().map(|s| s.rect).collect();
+        self.busy && apps::front_full(&all)
+    }
+
     /// Panel tamamen kapandi: ona ait her seyi bellekten at.
     fn panel_gone(&mut self) {
         self.sampler = None;
@@ -1875,35 +2013,35 @@ impl App {
         self.ctx.state.voices = Vec::new();
         self.ctx.state.voices_ready = false;
         self.ctx.state.sys = Sys::default();
-        self.ctx.state.entries = Default::default();
-        self.ctx.state.entry_icons = Default::default();
         self.ctx.state.brightness = None;
         self.ctx.state.places = Places::None;
     }
 
     fn open_panel(&mut self, p: Panel) {
-        let same = self.wins.iter_mut().any(|w| w.panel == Some(p) && !w.closing());
+        let at = self.scrs.at;
+        let same = self.wins.iter().any(|w| w.panel == Some(p) && w.scr == at && !w.closing());
         if same {
             return self.close_panel();
         }
         self.close_card();
         self.wins.retain(|w| w.panel.is_none());
         self.panel_gone();
-        if self.hidden {
+        if self.scrs.cur().full {
             return;
         }
         let ui_ = Target::new(self.core);
         match p {
             Panel::System => self.sampler = Some(sampler::start(ui_, M_SAMPLE)),
-            Panel::Quick => self.bright = Some(worker::brightness(ui_, M_BRIGHT)),
-            Panel::Launcher => drop(self.jobs.send(worker::Job::Index)),
+            Panel::Quick => self.bright = Some(worker::brightness(ui_, M_BRIGHT, self.scrs.cur().mon.0 as isize)),
+            Panel::Launcher | Panel::Start => drop(self.jobs.send(worker::Job::Index)),
             Panel::Calendar => self.sky_tick(),
             Panel::Themes => {}
             Panel::Mixer => self.mixer = Some(mixer::start(ui_, M_MIX)),
         }
         if let Ok(mut w) = Win::new(ui::panel(p, &self.ctx), Some(p), &self.ctx) {
             // Ilk kareyi hemen ciz ki pencere gorunur olsun ve odagi alabilsin.
-            w.frame(&self.ctx, (self.screen.left, self.screen.top), &mut self.text, 1.0 / 60.0);
+            w.scr = at;
+            w.frame(&self.ctx, self.scrs.origin(), &mut self.text, 1.0 / 60.0);
             unsafe {
                 let _ = SetForegroundWindow(w.hwnd);
                 let _ = SetFocus(Some(w.hwnd));
@@ -1918,7 +2056,10 @@ impl App {
         match a {
             Action::Panel(p) => self.open_panel(p),
             Action::ClosePanel => self.close_panel(),
-            Action::Start => tap(&[VK_LWIN]),
+            Action::Start => {
+                self.close_panel();
+                tap(&[VK_LWIN]);
+            }
             Action::WindowsQuick => {
                 self.close_panel();
                 tap(&[VK_LWIN, VK_A]);
@@ -1941,6 +2082,7 @@ impl App {
                 }
             }
             Action::App(k) => {
+                self.close_panel();
                 // Tikladiktan sonra fare simgenin ustunde durdu diye kart acilmasin.
                 self.card_off = Some(k.clone());
                 self.card_want = None;
@@ -1970,7 +2112,7 @@ impl App {
                 worker::open(format!("search-ms:query={}", escape(&q)), String::new());
             }
             Action::NeedIcons(v) => {
-                let px = (28.0 * self.ctx.scale).ceil() as u32;
+                let px = (36.0 * self.scrs.max_scale()).ceil() as u32;
                 for t in v {
                     let _ = self.jobs.send(worker::Job::EntryIcon(t, px));
                 }
@@ -2130,6 +2272,11 @@ impl App {
                 }
                 self.mic_changed();
             }
+            Action::SetMic(x) => {
+                if let Some(a) = &self.audio {
+                    a.set_mic_level(x);
+                }
+            }
             Action::ToggleLyrics => self.change(|c| c.lyrics = !c.lyrics),
             Action::ReadScreen => self.read_screen(),
             Action::Copy(t) => {
@@ -2154,7 +2301,8 @@ impl App {
                 let (Some(m), Some(v)) = (&self.mixer, self.ctx.state.voices.iter_mut().find(|v| v.key == k)) else { return };
                 let cmd = match x {
                     Some(x) => {
-                        (v.level, v.muted) = (x, v.muted && x <= 0.0);
+                        // Mikrofonu kisip acmak susturmayi kaldirmaz.
+                        (v.level, v.muted) = (x, v.muted && (v.mic || x <= 0.0));
                         mixer::Cmd::Level(k, x)
                     }
                     None => {
@@ -2191,7 +2339,11 @@ impl App {
             self.wins.iter_mut().filter(|w| w.floating).for_each(|w| w.close());
         } else {
             self.wins.retain(|w| !w.floating);
-            if let Ok(w) = Win::new(Box::new(ui::notes::NoteBox::new(&self.ctx)), None, &self.ctx) {
+            // Kutu ana ekrandadir; orada oyun varsa bos ekranda acilir.
+            let n = self.scrs.open().unwrap_or(0);
+            self.scrs.enter(&mut self.ctx, n);
+            if let Ok(mut w) = Win::new(Box::new(ui::notes::NoteBox::new(&self.ctx)), None, &self.ctx) {
+                w.scr = n;
                 unsafe {
                     let _ = SetForegroundWindow(w.hwnd);
                 }
@@ -2286,7 +2438,7 @@ impl App {
         m.item(11, "Temalar", false);
         m.item(8, "Yapılacaklar", self.ctx.state.notes.open);
         m.item(12, "Masaüstü simgelerini göster", self.ctx.state.desk_icons);
-        m.item(13, "Uygulama sesleri", false);
+        m.item(13, "Sesler ve mikrofon", false);
         m.item(17, "Ekrandaki yazıyı kopyala", false);
         m.line();
         m.item(14, "Oyun modu", self.ctx.state.game);
@@ -2298,6 +2450,7 @@ impl App {
         m.line();
         m.item(4, "Ayar dosyasını aç", false);
         m.item(5, "Mac tarzı ada", self.ctx.cfg.mac_island);
+        m.item(21, "Uygulama büyüyünce üst bar kalksın", self.ctx.cfg.tuck);
         m.item(6, "Windows görev çubuğunu gizle", self.ctx.cfg.hide_taskbar);
         m.item(7, "Windows ile başlat", auto);
         m.line();
@@ -2323,6 +2476,7 @@ impl App {
             19 => self.change(|c| c.privacy = !c.privacy),
             20 => self.change(|c| c.alt_move = !c.alt_move),
             6 => self.change(|c| c.hide_taskbar = !c.hide_taskbar),
+            21 => self.change(|c| c.tuck = !c.tuck),
             7 => status::set_autostart(!auto),
             8 => self.act(Action::ToggleNotes),
             9 => self.quit = true,

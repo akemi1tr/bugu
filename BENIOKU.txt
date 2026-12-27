@@ -31,10 +31,31 @@ FARE
                    Önizlemeye tıkla, o pencere gelsin; çarpıya bas, kapansın.
   Ada              tıkla, büyüsün. Sağındaki üç düğme: müzik, sayaç, dosya rafı
   Üst bar, sağdan  zil bildirimler, saat takvim ve hava durumu,
-                   ağ ve ses hızlı ayarlar, gösterge sistem paneli,
+                   ekran simgesi hızlı ayarlar, hoparlör ses ve mikrofon,
+                   gösterge sistem paneli,
                    tik yapılacaklar, dört kare masaüstü simgelerini
                    gizler / geri getirir, ok asıl görev çubuğunu gösterir.
-                   Ses simgesine sağ tık: uygulama sesleri
+                   Hoparlörün üstünde tekerlek: ses, orta tık: sustur
+
+BAŞLAT MENÜSÜ
+  Dock'taki Windows simgesine bas. Üstte sık kullandıkların, altta bütün
+  uygulamalar durur; tekerlekle kaydır ya da ok tuşlarıyla gez.
+  Yazmaya başlayınca arar. Altta kilitle, uyut, yeniden başlat ve kapat var.
+  Windows'un kendi menüsü: alttaki Windows düğmesi ya da klavyede Win tuşu.
+
+UYGULAMADA TAM EKRAN
+  Bir uygulamayı büyütünce ada ve üst bar o ekrandan kalkar, üst taraf
+  uygulamaya kalır. Dock altta yerinde durur. Uygulama küçülünce geri gelirler.
+  Elle büyütüp ekranın üstüne dayadığın ya da yarıya yasladığın pencere de sayılır.
+  Hiçbir ekranda yer yoksa bildirimleri dönünce ada söyler; kurduğun hatırlatma
+  ya da sayaç dolarsa ada yalnızca onun için çıkar.
+  İstemezsen: dock'ta boş yere sağ tık > Uygulama büyüyünce üst bar kalksın.
+
+İKİ EKRAN
+  Dock her ekranda durur. Ada, üst bar ve paneller tektir: ana ekranda dururlar,
+  ana ekranda oyun ya da büyük bir uygulama açılınca boş olan ekrana geçerler,
+  kapanınca dönerler. Oyun oynarken diğer ekrandaki dock'u kullanabilirsin.
+  Diğer ekranlardaki Windows çubuğu da gizlenir, Buğu kapanınca geri gelir.
 
 SAYAÇ VE ODAK
   Adaya tıkla, saat düğmesine bas. Bir dakikaya bas, başlasın.
@@ -56,7 +77,7 @@ MİKROFON VE KAMERA
   Bir uygulama mikrofonunu ya da kameranı açınca ada haber verir; kullandığı
   sürece adada ve üst barda turuncu mikrofon, kamera için adada yeşil simge durur.
   Üst bardaki simgeye tıkla: mikrofon bütün uygulamalar için susar, bir daha
-  tıkla: açılır. Adadaki simge kimin dinlediğini gösterir. Hızlı ayarlarda da
+  tıkla: açılır. Adadaki simge kimin dinlediğini gösterir. Ses panelinde de
   düğmesi var. Buğu'yu kapatsan da mikrofon son halinde kalır.
 
 KULAKLIK ŞARJI
@@ -99,10 +120,13 @@ OYUN MODU
   Oyun açılınca kendiliğinden açılsın istersen: dock'ta boş yere sağ tık >
   Oyun açılınca kendiliğinden açılsın.
 
-UYGULAMA SESLERİ
-  Üst bardaki ses simgesine sağ tık, ya da Hızlı ayarlar > Sesler.
-  Çubuğu sürükle ya da üstünde tekerleği çevir. Simgeye bas: sustur.
-  Listede yalnızca o an sesi açık olan uygulamalar çıkar.
+SES VE MİKROFON
+  Üst bardaki hoparlöre bas. Üstte ana ses ve mikrofonun, altta uygulamalar.
+  Çubuğu sürükle ya da üstünde tekerleği çevir; sağındaki düğme susturur.
+  "Mikrofonu kullananlar": Discord seni duymasın istersen onun düğmesine bas,
+  diğer uygulamalar duymaya devam eder. Discord'un kendi düğmesi bundan ayrıdır,
+  değişmez. Bu ayarı Windows saklar: açana kadar o uygulamada kapalı kalır.
+  Uygulama sese ya da mikrofona bağlanınca listeye gelir.
 
 TAKVİM VE HAVA DURUMU
   Saate bas. Oklarla ya da fare tekerleğiyle aylar arasında gez,
@@ -144,6 +168,7 @@ AYARLAR
   sehir               hava durumu şehri, boşsa kapalı
   bildirimler         hayir yaparsan Windows bildirimleri adada çıkmaz
   odak_dakika = 25    mola_dakika = 5
+  uygulamada_gizlen   hayir yaparsan üst bar hep yerinde durur
   oyun_otomatik       evet yaparsan oyun modu kendiliğinden açılır
   sarki_sozleri       evet yaparsan sözler adada akar
   mikrofon_uyarisi    hayir yaparsan mikrofon ve kamera takip edilmez
@@ -154,7 +179,6 @@ AYARLAR
   hata olursa hata.txt)
 
 BİLİNEN SINIRLAR
-  Yalnızca ana ekranda çalışır.
   Harici ekranda parlaklık, ekran DDC/CI destekliyorsa görünür.
 
 KAYNAK KOD

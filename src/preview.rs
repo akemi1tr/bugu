@@ -99,6 +99,7 @@ pub fn demo(screen: (u32, u32), scale: f32, text: &mut Text) -> (Ctx, Pixmap) {
         battery: Some(Battery { percent: 84, charging: false }),
         volume: Some(Volume { level: 0.6, muted: false }),
         net: Net::Wifi,
+        user: "Deniz".into(),
         clock: Clock { hour: 1, minute: 13, weekday: 0, day: 27, month: 12, year: 2026 },
         ..Default::default()
     };
@@ -167,12 +168,14 @@ fn demo_panels(ctx: &mut Ctx) {
         names.iter().map(|n| Entry { name: n.to_string(), target: n.to_string(), uses: 0 }).collect(),
     );
     let voice = |n: usize, level, muted, live| Voice {
-        key: ctx.state.apps[n].key.clone(), name: ctx.state.apps[n].name.clone(), icon: ctx.state.apps[n].icon.clone(), level, muted, live,
+        key: ctx.state.apps[n].key.clone(), name: ctx.state.apps[n].name.clone(), icon: ctx.state.apps[n].icon.clone(), mic: false, level, muted, live,
     };
+    ctx.state.mic = Some(0.8);
     ctx.state.voices_ready = true;
     ctx.state.voices = vec![
         voice(2, 0.72, false, true), voice(1, 0.4, false, true), voice(3, 1.0, true, false), voice(4, 0.55, false, false),
-        Voice { key: "sistem".into(), name: "Sistem sesleri".into(), icon: None, level: 0.3, muted: false, live: false },
+        Voice { key: "sistem".into(), name: "Sistem sesleri".into(), icon: None, mic: false, level: 0.3, muted: false, live: false },
+        Voice { key: "mik|sohbet".into(), mic: true, ..voice(3, 1.0, false, true) },
     ];
     for (n, e) in names.iter().enumerate() {
         ctx.state.entry_icons.insert(e.to_string(), icon(n + 1).unwrap());
@@ -261,7 +264,7 @@ pub fn main() {
         let (mut ctx, _) = demo(size, scale, &mut text);
         ctx.state.brightness = Some(0.72);
         demo_panels(&mut ctx);
-        for (name, which) in [("sistem", Panel::System), ("hizli", Panel::Quick), ("arama", Panel::Launcher), ("takvim", Panel::Calendar), ("tema", Panel::Themes), ("sehir", Panel::Calendar), ("mikser", Panel::Mixer), ("hesap", Panel::Launcher)] {
+        for (name, which) in [("sistem", Panel::System), ("hizli", Panel::Quick), ("arama", Panel::Launcher), ("baslat", Panel::Start), ("takvim", Panel::Calendar), ("tema", Panel::Themes), ("sehir", Panel::Calendar), ("mikser", Panel::Mixer), ("hesap", Panel::Launcher)] {
             let mut m = wp.clone();
             ctx.state.notes.open = false;
             for s in ui::all(&ctx).iter_mut() {
@@ -273,7 +276,7 @@ pub fn main() {
                 Panel::System => drop(p.hover(&ctx, Some((b.w - 60.0, 118.0 + 36.0 * 2.0 + 20.0)))),
                 Panel::Launcher if name == "hesap" => "250*18 + %20".chars().for_each(|c| drop(p.key(&ctx, ui::Key::Char(c)))),
                 Panel::Launcher => "st".chars().for_each(|c| drop(p.key(&ctx, ui::Key::Char(c)))),
-                Panel::Quick | Panel::Themes => {}
+                Panel::Quick | Panel::Themes | Panel::Start => {}
                 Panel::Calendar if name == "sehir" => {
                     let place = |n: &str, a: &str| Place { city: City { name: n.into(), at: None }, area: a.into() };
                     ctx.state.places =
