@@ -3,6 +3,7 @@
 
 use super::util::Target;
 use super::window::{push, Event};
+use crate::ui::Drops;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
@@ -20,6 +21,11 @@ thread_local! {
     static DROPPED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     /// O an ustumuzde suruklenen dosya sayisi
     static COUNT: Cell<usize> = const { Cell::new(0) };
+    /// Dock'un ustunde suruklenen dosyalarin adlari
+    static CARRY: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    /// Farenin su anki yerine birakilabilir mi? Ana dongu her harekette yeniden soyler.
+    static WANT: Cell<bool> = const { Cell::new(true) };
+    static LAST: Cell<(i32, i32)> = const { Cell::new((i32::MIN, 0)) };
     /// Suruklenen dosyanin soluk resmi bizim ustumuzde de gorunsun. Hepsi ana is parcaciginda.
     static GHOST: OnceCell<Option<IDropTargetHelper>> = const { OnceCell::new() };
 }
@@ -35,10 +41,29 @@ pub fn dropped() -> Vec<String> {
     DROPPED.take()
 }
 
+/// Dock'un ustunde suruklenen dosyalar.
+pub fn carried() -> Vec<String> {
+    CARRY.with_borrow(|c| c.clone())
+}
+
+/// Birakilabilir mi, farenin isareti buna gore degisir.
+pub fn want(on: bool) {
+    WANT.set(on);
+}
+
 /// Dosya silinmis mi? Takili olmayan disk ya da ag klasoru "silinmis" sayilmaz.
+/// Agdaki dosyaya hic bakilmaz: ulasilamayan bir sunucu saniyelerce bekletir.
 pub fn gone(path: &str) -> bool {
+    if remote(path) {
+        return false;
+    }
     let p = Path::new(path);
     !p.exists() && p.parent().is_some_and(|d| d.exists())
+}
+
+fn remote(path: &str) -> bool {
+    const DRIVE_REMOTE: u32 = 4;
+    path.starts_with("\\\\") || path.get(..3).is_some_and(|r| unsafe { windows::Win32::Storage::FileSystem::GetDriveTypeW(&HSTRING::from(r)) } == DRIVE_REMOTE)
 }
 
 fn hdrop() -> FORMATETC {
@@ -70,7 +95,7 @@ fn read(d: &IDataObject, names: bool) -> (usize, Vec<String>) {
 
 /// Windows'un surukleme olaylarini siraya koyar; is ana dongude yapilir.
 #[implement(IDropTarget, Agile = false)]
-struct Gate(Target);
+struct Gate(Target, Drops);
 
 fn ghost(f: impl FnOnce(&IDropTargetHelper) -> Result<()>) {
     GHOST.with(|g| {
@@ -85,9 +110,17 @@ impl Gate_Impl {
     fn say(&self, msg: u32, n: usize) {
         push(Event { hwnd: self.0.hwnd(), msg, w: n, l: 0 });
     }
+    /// Dock'un ustunde farenin yeri de onemlidir.
+    fn walk(&self, msg: u32, p: &POINTL) {
+        let to = (p.x, p.y);
+        if LAST.replace(to) != to || msg == super::M_LAND {
+            let l = (p.x as u16 as isize) | (p.y as u16 as isize) << 16;
+            push(Event { hwnd: self.0.hwnd(), msg, w: 1, l });
+        }
+    }
     /// Asil dosyaya dokunulmasin diye asla "tasi" denmez.
     fn effect(&self, allowed: DROPEFFECT) -> DROPEFFECT {
-        let ok = |e: DROPEFFECT| COUNT.get() > 0 && allowed.0 & e.0 != 0;
+        let ok = |e: DROPEFFECT| COUNT.get() > 0 && WANT.get() && allowed.0 & e.0 != 0;
         if ok(DROPEFFECT_LINK) {
             DROPEFFECT_LINK
         } else if ok(DROPEFFECT_COPY) {
@@ -104,20 +137,30 @@ fn at(p: &POINTL) -> POINT {
 
 impl IDropTarget_Impl for Gate_Impl {
     fn DragEnter(&self, d: Ref<IDataObject>, _: MODIFIERKEYS_FLAGS, p: &POINTL, fx: *mut DROPEFFECT) -> Result<()> {
-        let n = if OUT.load(SeqCst) { 0 } else { d.as_ref().map_or(0, |d| read(d, false).0) };
+        let apps = self.1 == Drops::Apps;
+        let (n, names) = d.as_ref().filter(|_| !OUT.load(SeqCst)).map_or((0, Vec::new()), |d| read(d, apps));
         COUNT.set(n);
+        WANT.set(!apps);
+        if apps && n > 0 {
+            CARRY.set(names);
+            LAST.set((i32::MIN, 0));
+            self.walk(super::M_CARRY, p);
+        }
         unsafe {
             *fx = self.effect(*fx);
             if let Some(d) = d.as_ref() {
                 ghost(|g| g.DragEnter(self.0.hwnd(), d, &at(p), *fx));
             }
-            if *fx != DROPEFFECT_NONE {
+            if !apps && *fx != DROPEFFECT_NONE {
                 self.say(super::M_DRAG, n);
             }
         }
         Ok(())
     }
     fn DragOver(&self, _: MODIFIERKEYS_FLAGS, p: &POINTL, fx: *mut DROPEFFECT) -> Result<()> {
+        if self.1 == Drops::Apps && COUNT.get() > 0 {
+            self.walk(super::M_CARRY, p);
+        }
         unsafe {
             *fx = self.effect(*fx);
             ghost(|g| g.DragOver(&at(p), *fx));
@@ -126,7 +169,7 @@ impl IDropTarget_Impl for Gate_Impl {
     }
     fn DragLeave(&self) -> Result<()> {
         ghost(|g| unsafe { g.DragLeave() });
-        self.say(super::M_DRAG, 0);
+        self.say(if self.1 == Drops::Apps { super::M_CARRY } else { super::M_DRAG }, 0);
         Ok(())
     }
     fn Drop(&self, d: Ref<IDataObject>, _: MODIFIERKEYS_FLAGS, p: &POINTL, fx: *mut DROPEFFECT) -> Result<()> {
@@ -139,7 +182,11 @@ impl IDropTarget_Impl for Gate_Impl {
                 }
             }
         }
-        self.say(super::M_DROP, 0);
+        if self.1 == Drops::Apps {
+            self.walk(super::M_LAND, p);
+        } else {
+            self.say(super::M_DROP, 0);
+        }
         Ok(())
     }
 }
@@ -163,9 +210,9 @@ impl IDropSource_Impl for Hand_Impl {
 }
 
 /// Pencere artik dosya kabul eder.
-pub fn accept(hwnd: HWND) {
+pub fn accept(hwnd: HWND, d: Drops) {
     unsafe {
-        let g: IDropTarget = Gate(Target::new(hwnd)).into();
+        let g: IDropTarget = Gate(Target::new(hwnd), d).into();
         let _ = RegisterDragDrop(hwnd, &g);
     }
 }

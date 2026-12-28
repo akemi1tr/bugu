@@ -164,14 +164,14 @@ pub fn start(ui: Target, msg: u32) -> Sampler {
             }
             last = raw.iter().map(|r| (r.pid, r.time)).collect();
 
-            // Panelde yer bulabilecekler: en cok RAM ve en cok islemci kullanan 12'ser program.
+            // Panelde yer bulabilecekler: en cok RAM ve en cok islemci kullanan 20'ser program.
             let all: Vec<Proc> = rows.into_values().collect();
             let mut keep: HashSet<String> = HashSet::new();
             let mut by: Vec<&Proc> = all.iter().collect();
             by.sort_by(|a, b| b.mem.cmp(&a.mem));
-            keep.extend(by.iter().take(12).map(|p| p.key.clone()));
+            keep.extend(by.iter().take(20).map(|p| p.key.clone()));
             by.sort_by(|a, b| b.cpu.total_cmp(&a.cpu));
-            keep.extend(by.iter().take(12).map(|p| p.key.clone()));
+            keep.extend(by.iter().take(20).map(|p| p.key.clone()));
             // Panelde o an gorunen satirlar listeden dusunce "kapandi" sanilmasin.
             keep.extend(sys.rows.iter().map(|p| p.key.clone()));
             sys.rows = all.into_iter().filter(|p| keep.contains(&p.key)).collect();

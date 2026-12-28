@@ -7,9 +7,9 @@ use crate::gfx::Backdrop;
 use crate::state::Entry;
 use std::collections::HashMap;
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 use tiny_skia::Pixmap;
-use windows::core::{Interface, HSTRING};
+use windows::core::{Interface, HSTRING, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Com::*;
 use windows::Win32::UI::Shell::*;
@@ -34,7 +34,8 @@ pub enum Job {
 
 pub enum Done {
     Icon(String, Arc<Pixmap>),
-    EntryIcon(String, Arc<Pixmap>),
+    /// None: simgesi yok
+    EntryIcon(String, Option<Arc<Pixmap>>),
     /// Hangi ekranin duvar kagidi oldugu ekranin yerinden anlasilir
     Wallpaper(RECT, Backdrop),
     Index(Vec<Entry>),
@@ -56,7 +57,10 @@ pub fn start(ui: Target, msg: u32) -> (Sender<Job>, Receiver<Done>) {
             let r = match j {
                 Job::Icon(k, t, s) => image::icon(&t, s).map(|p| Done::Icon(k, Arc::new(p))),
                 Job::WindowIcon(k, i) => image::window_icon(i).map(|p| Done::Icon(k, Arc::new(p))),
-                Job::EntryIcon(t, s) => image::icon(&t, s).map(|p| Done::EntryIcon(t, Arc::new(p))),
+                Job::EntryIcon(t, s) => {
+                    let i = image::icon(&t, s).map(Arc::new);
+                    Some(Done::EntryIcon(t, i))
+                }
                 Job::Wallpaper(r) => Some(Done::Wallpaper(r, image::wallpaper(r))),
                 Job::Index => Some(Done::Index(index())),
                 Job::Gear => Some(Done::Gear(super::gear::headset())),
@@ -158,12 +162,50 @@ pub fn count_use(target: &str) {
     let _ = std::fs::write(uses_file(), s);
 }
 
-/// Program acmak saniyeler surebilir (ag surucusu, izin penceresi); kendi is parcaciginda yapilir.
+/// Acilamayan programlar; ana dongu adada soyler.
+static FAILED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static TELL: OnceLock<(Target, u32)> = OnceLock::new();
+
+pub fn tell(ui: Target, msg: u32) {
+    let _ = TELL.set((ui, msg));
+}
+
+pub fn failed() -> Vec<String> {
+    FAILED.lock().map(|mut v| std::mem::take(&mut *v)).unwrap_or_default()
+}
+
 pub fn open(target: String, args: String) {
+    run("open", target, args);
+}
+
+/// Program acmak saniyeler surebilir (ag surucusu, izin penceresi); kendi is parcaciginda yapilir.
+/// `verb`: "open" ya da yonetici icin "runas"
+pub fn run(verb: &'static str, target: String, args: String) {
     std::thread::spawn(move || unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-        let a = HSTRING::from(args.as_str());
-        ShellExecuteW(None, windows::core::w!("open"), &HSTRING::from(target.as_str()), &a, None, SW_SHOWNORMAL);
+        let (v, t, a) = (HSTRING::from(verb), HSTRING::from(target.as_str()), HSTRING::from(args.as_str()));
+        // Program kendi klasorunde baslar; kimisi dosyalarini orada arar.
+        let dir = target.to_lowercase().ends_with(".exe").then(|| target.rfind('\\').map(|n| HSTRING::from(&target[..n]))).flatten();
+        let mut i = SHELLEXECUTEINFOW {
+            cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+            fMask: SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC,
+            lpVerb: PCWSTR(v.as_ptr()),
+            lpFile: PCWSTR(t.as_ptr()),
+            lpParameters: PCWSTR(a.as_ptr()),
+            lpDirectory: dir.as_ref().map_or(PCWSTR::null(), |d| PCWSTR(d.as_ptr())),
+            nShow: SW_SHOWNORMAL.0,
+            ..Default::default()
+        };
+        let Err(e) = ShellExecuteExW(&mut i) else { return };
+        // Izin penceresinde "Hayır" denmesi hata degildir.
+        if e.code() != ERROR_CANCELLED.to_hresult() {
+            if let Ok(mut f) = FAILED.lock() {
+                f.push(target);
+            }
+            if let Some((ui, msg)) = TELL.get() {
+                ui.post(*msg);
+            }
+        }
     });
 }
 

@@ -1,6 +1,6 @@
 //! Hizli ayarlar: parlaklik, karanlik mod, ekran goruntusu, kilit ve guc. Ses kendi panelinde.
 
-use super::{corner, panel_glass, Button, Key, Surface, PAD};
+use super::{corner, mark, panel_glass, squeeze, Button, Confirm, Key, Spot, Surface, PAD};
 use crate::gfx::{Canvas, Rect, Rgba, WHITE};
 use crate::icons::Icon;
 use crate::state::{Action, Ctx, Panel, Power};
@@ -32,7 +32,7 @@ pub struct Quick {
     mouse: Option<(f32, f32)>,
     /// Parlaklik surukleniyor
     grab: bool,
-    confirm: Option<Power>,
+    confirm: Confirm<Power>,
 }
 
 pub const POWERS: [(Power, Icon, &str); 4] = [
@@ -44,7 +44,7 @@ pub const POWERS: [(Power, Icon, &str); 4] = [
 
 impl Quick {
     pub fn new(_: &Ctx) -> Self {
-        Self { mouse: None, grab: false, confirm: None }
+        Self { mouse: None, grab: false, confirm: Confirm::new() }
     }
     fn height(ctx: &Ctx) -> f32 {
         let slides = ctx.state.brightness.is_some() as u8 as f32;
@@ -98,8 +98,30 @@ impl Surface for Quick {
     fn key(&mut self, _: &Ctx, k: Key) -> Option<Action> {
         (k == Key::Esc).then_some(Action::ClosePanel)
     }
+    fn shrink(&self, ctx: &Ctx) -> f32 {
+        squeeze(ctx, Self::height(ctx) + 30.0)
+    }
+    fn under(&self, ctx: &Ctx, p: (f32, f32)) -> u64 {
+        mark(&self.hit(ctx, p))
+    }
+    fn spots(&self, ctx: &Ctx) -> Vec<Spot> {
+        let r = self.panel(ctx);
+        let mut v: Vec<Spot> = (0..8).map(|n| Spot::button(Self::tile(r, n))).collect();
+        v.extend(ctx.state.brightness.map(|_| Spot::slide(Self::slider(r))));
+        v.extend((0..4).map(|n| Spot::button(Self::power(r, n))));
+        v
+    }
+    fn press(&mut self, ctx: &Ctx, p: (f32, f32)) -> Option<Action> {
+        self.grab = matches!(self.hit(ctx, p), Some(Hit::Bright(_)));
+        self.drag(ctx, p)
+    }
+    fn moved(&mut self) -> bool {
+        self.grab
+    }
+    fn cancel(&mut self, _: &Ctx) {
+        self.grab = false;
+    }
     fn drag(&mut self, ctx: &Ctx, p: (f32, f32)) -> Option<Action> {
-        self.grab |= matches!(self.hit(ctx, p), Some(Hit::Bright(_)));
         self.grab.then(|| Action::SetBrightness(value(Self::slider(self.panel(ctx)), p.0)))
     }
     fn click(&mut self, ctx: &Ctx, p: (f32, f32), b: Button) -> Option<Action> {
@@ -107,7 +129,9 @@ impl Surface for Quick {
             return None;
         }
         let h = self.hit(ctx, p);
-        let was = self.confirm.take();
+        if !matches!(h, Some(Hit::Pow(_))) {
+            self.confirm.clear();
+        }
         Some(match h? {
             Hit::Dark => Action::ToggleDark,
             Hit::Net => Action::WindowsQuick,
@@ -119,10 +143,7 @@ impl Surface for Quick {
             Hit::Read => Action::ReadScreen,
             Hit::Bright(_) => return None,
             // Kapatma ve yeniden baslatma yanlislikla basilmasin diye iki tiklama ister.
-            Hit::Pow(k @ (Power::Off | Power::Restart)) if was != Some(k) => {
-                self.confirm = Some(k);
-                return None;
-            }
+            Hit::Pow(k @ (Power::Off | Power::Restart)) if !self.confirm.ask(k) => return None,
             Hit::Pow(k) => Action::Power(k),
         })
     }
@@ -163,7 +184,7 @@ impl Surface for Quick {
             let mut hint = None;
             for (n, (p, icon, name)) in POWERS.into_iter().enumerate() {
                 let q = Self::power(r, n);
-                let sure = self.confirm == Some(p);
+                let sure = self.confirm.waits(&p);
                 let over = hot == Some(Hit::Pow(p));
                 c.fill(q, 14.0, if sure { RED.a(0.85) } else { WHITE.a(if over { 0.15 } else { 0.08 }) });
                 c.icon(icon, (q.cx(), q.cy()), 17.0, WHITE.a(0.94));

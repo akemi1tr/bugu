@@ -1,6 +1,6 @@
 //! Hazir temalar: bir karta bas, butun ekran yumusakca o renge gecsin.
 
-use super::{center, corner, panel_glass, quick, Button, Key, Surface, PAD};
+use super::{center, corner, mark, panel_glass, quick, squeeze, Button, Key, Spot, Surface, PAD};
 use crate::gfx::{Canvas, Rect, Rgba, WHITE};
 use crate::icons::Icon;
 use crate::state::{Action, Ctx};
@@ -102,8 +102,33 @@ impl Surface for Themes {
     fn key(&mut self, _: &Ctx, k: Key) -> Option<Action> {
         (k == Key::Esc).then_some(Action::ClosePanel)
     }
+    fn shrink(&self, ctx: &Ctx) -> f32 {
+        squeeze(ctx, H + 30.0)
+    }
+    fn under(&self, _: &Ctx, p: (f32, f32)) -> u64 {
+        mark(&Self::hit(p))
+    }
+    fn spots(&self, _: &Ctx) -> Vec<Spot> {
+        let r = Self::panel();
+        let mut v: Vec<Spot> = (0..COUNT).map(|n| Spot::button(Self::card(r, n))).collect();
+        v.extend([Spot::slide(Self::line(r, 0)), Spot::button(Self::line(r, 1))]);
+        v
+    }
+    fn wheel(&mut self, ctx: &Ctx, p: (f32, f32), steps: i32) -> Option<Action> {
+        matches!(Self::hit(p), Some(Hit::Clear(_)))
+            .then(|| Action::SetClear((ctx.cfg.clear + steps as f32 * 0.03).clamp(0.0, 0.9), true))
+    }
+    fn press(&mut self, ctx: &Ctx, p: (f32, f32)) -> Option<Action> {
+        self.grab = matches!(Self::hit(p), Some(Hit::Clear(_)));
+        self.drag(ctx, p)
+    }
+    fn moved(&mut self) -> bool {
+        self.grab
+    }
+    fn cancel(&mut self, _: &Ctx) {
+        self.grab = false;
+    }
     fn drag(&mut self, _: &Ctx, p: (f32, f32)) -> Option<Action> {
-        self.grab |= matches!(Self::hit(p), Some(Hit::Clear(_)));
         self.grab.then(|| Action::SetClear(Self::clear_at(Self::panel(), p.0), false))
     }
     fn click(&mut self, ctx: &Ctx, p: (f32, f32), b: Button) -> Option<Action> {
@@ -171,9 +196,9 @@ mod tests {
         assert_eq!(t.click(&c, at(Themes::line(r, 1)), Button::Left), Some(Action::ToggleIsland));
         // Kaydirici: surukle, disari tasir, birak.
         let q = Themes::line(r, 0);
-        assert!(matches!(t.drag(&c, at(q)), Some(Action::SetClear(v, false)) if (v - 0.45).abs() < 0.01));
+        assert!(matches!(t.press(&c, at(q)), Some(Action::SetClear(v, false)) if (v - 0.45).abs() < 0.01));
         assert_eq!(t.drag(&c, (q.x + 900.0, 0.0)), Some(Action::SetClear(0.9, false)));
         assert_eq!(t.click(&c, (q.x - 50.0, 0.0), Button::Left), Some(Action::SetClear(0.0, true)));
-        assert!(t.drag(&c, at(Themes::card(r, 0))).is_none(), "birakinca kaydirici tutulu kalmamali");
+        assert!(t.press(&c, at(Themes::card(r, 0))).is_none() && t.drag(&c, at(q)).is_none(), "baska yerden gelen fare kaydiriciyi tutmaz");
     }
 }

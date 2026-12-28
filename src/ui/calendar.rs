@@ -1,6 +1,8 @@
 //! Takvim ve hava durumu paneli. Ust bardaki saate basinca acilir.
 
-use super::{center, corner, panel_glass, Button, Key, Surface, PAD};
+use super::field::{hint, Field, Ink, Typed};
+use super::{center, corner, mark, panel_glass, squeeze, Button, Key, Surface, PAD};
+use crate::remind;
 use crate::anim::Spring;
 use crate::date;
 use crate::gfx::{Canvas, Rect, Rgba, WHITE};
@@ -39,7 +41,9 @@ pub struct Calendar {
     height: Spring,
     mouse: Option<(f32, f32)>,
     /// Sehir yaziliyorsa metin.
-    edit: Option<String>,
+    edit: Option<Field>,
+    /// Yazida fareyle seciliyor
+    picking: bool,
     sel: usize,
     /// Son arama hangi metinle yapildi.
     asked: String,
@@ -56,6 +60,7 @@ impl Calendar {
             height: Spring::new(0.0, 0.3, 0.08),
             mouse: None,
             edit: None,
+            picking: false,
             sel: 0,
             asked: String::new(),
         };
@@ -158,7 +163,7 @@ impl Calendar {
     }
 
     fn start_edit(&mut self) {
-        self.edit = Some(String::new());
+        self.edit = Some(Field::new(40));
         self.asked.clear();
         self.sel = 0;
     }
@@ -172,6 +177,12 @@ impl Calendar {
         Some(Action::SetCity(to))
     }
 
+    /// Bu gune yazilmis tarihli hatirlatmalar
+    fn plans<'a>(ctx: &'a Ctx, y: i32, m: u8, d: u8) -> impl Iterator<Item = &'a str> {
+        let v = ctx.state.notes.items.iter().filter(|i| !i.done);
+        v.filter(move |i| remind::find(&i.text).is_some_and(|w| remind::on_day(w, y, m, d))).map(|i| i.text.as_str())
+    }
+
     fn month(&self, ctx: &Ctx, c: &mut Canvas, r: Rect, (y, m): (i32, u8), hot: Option<usize>) {
         let k = &ctx.state.clock;
         let now = Self::today(ctx) == (y, m);
@@ -179,7 +190,7 @@ impl Calendar {
             let q = Self::cell(r, n);
             let at = (q.cx(), q.cy());
             let today = now && off == 0 && d == k.day;
-            let free = off == 0 && date::holiday(m, d).is_some();
+            let free = off == 0 && date::holiday(y, m, d).is_some();
             if today {
                 c.fill(Rect::new(at.0 - 15.0, at.1 - 15.0, 30.0, 30.0), 15.0, ctx.cfg.accent);
             } else if hot == Some(n) {
@@ -193,6 +204,9 @@ impl Calendar {
                 _ => (WHITE.a(0.24), Weight::Medium),
             };
             center(c, &d.to_string(), at.0, at.1, 13.0, w, ink);
+            if off == 0 && Self::plans(ctx, y, m, d).next().is_some() {
+                c.fill(Rect::new(at.0 - 2.0, at.1 + 9.0, 4.0, 4.0), 2.0, if today { DARK } else { ctx.cfg.accent });
+            }
         }
     }
 
@@ -202,7 +216,15 @@ impl Calendar {
             let (d, off) = date::grid(self.at.0, self.at.1)[n];
             let (y, m) = date::shift(self.at.0, self.at.1, off as i32);
             let name = date::DAYS[date::weekday(y, m, d) as usize];
-            return match date::holiday(m, d) {
+            let mut plans = Self::plans(ctx, y, m, d).filter(|_| off == 0);
+            if let Some(t) = plans.next() {
+                let more = match plans.count() {
+                    0 => String::new(),
+                    n => format!(" ve {n} iş daha"),
+                };
+                return format!("{}{more}", remind::title(t));
+            }
+            return match date::holiday(y, m, d) {
                 Some(h) => format!("{d} {}, {h}", date::month(m)),
                 None => format!("{d} {}, {name}", date::month(m)),
             };
@@ -211,20 +233,16 @@ impl Calendar {
         if away { format!("Bugüne dön: {}", ctx.state.clock.date()) } else { format!("Bugün {}", ctx.state.clock.date()) }
     }
 
-    fn search(&self, ctx: &Ctx, c: &mut Canvas, r: Rect, hot: Option<Hit>) {
+    fn search(&mut self, ctx: &Ctx, c: &mut Canvas, r: Rect, hot: Option<Hit>) {
         let q = self.head(ctx, r);
-        let text = self.edit.as_deref().unwrap_or("");
         c.fill(q, 13.0, WHITE.a(0.10));
         c.icon(Icon::City, (q.x + 20.0, q.cy()), 17.0, ctx.cfg.accent);
         let x = q.x + 38.0;
-        let mut end = x;
-        if text.is_empty() {
-            c.label("Şehir ya da ilçe", x + 6.0, q.cy(), 14.0, Weight::Medium, WHITE.a(0.42));
-        } else {
-            end += c.label_fit(text, x, q.cy(), 14.0, Weight::SemiBold, WHITE, q.w - 56.0) + 2.0;
-            end += if text.ends_with(' ') { 4.0 } else { 0.0 };
+        let k = Ink { size: 14.0, weight: Weight::SemiBold, col: WHITE, accent: ctx.cfg.accent, focus: true };
+        match &mut self.edit {
+            Some(f) if !f.is_empty() => drop(f.paint(c, &k, x, q.cy(), q.w - 52.0)),
+            _ => hint(c, &k, "Şehir ya da ilçe", x, q.cy(), q.w - 52.0),
         }
-        c.fill(Rect::new(end, q.cy() - 9.0, 1.8, 18.0), 0.9, ctx.cfg.accent);
         if let Some(t) = self.note(ctx) {
             c.label_fit(t, r.x + IN + 6.0, r.y + SKY + 68.0, 11.5, Weight::Medium, WHITE.a(0.62), W - 2.0 * IN - 8.0);
         }
@@ -316,8 +334,33 @@ impl Surface for Calendar {
         self.mouse = p;
         was != p.and_then(|p| self.hit(ctx, p))
     }
+    fn under(&self, ctx: &Ctx, p: (f32, f32)) -> u64 {
+        mark(&self.hit(ctx, p))
+    }
+    fn shrink(&self, ctx: &Ctx) -> f32 {
+        squeeze(ctx, MAX_H + 30.0)
+    }
+    fn press(&mut self, ctx: &Ctx, p: (f32, f32)) -> Option<Action> {
+        self.picking = self.edit.is_some() && self.head(ctx, self.panel()).has(p);
+        if let Some(f) = self.edit.as_mut().filter(|_| self.picking) {
+            f.point(p, false);
+        }
+        None
+    }
+    fn drag(&mut self, _: &Ctx, p: (f32, f32)) -> Option<Action> {
+        if let Some(f) = self.edit.as_mut().filter(|_| self.picking) {
+            f.point(p, true);
+        }
+        None
+    }
+    fn moved(&mut self) -> bool {
+        self.picking
+    }
+    fn cancel(&mut self, _: &Ctx) {
+        self.picking = false;
+    }
     fn click(&mut self, ctx: &Ctx, p: (f32, f32), b: Button) -> Option<Action> {
-        if b != Button::Left {
+        if b != Button::Left || std::mem::take(&mut self.picking) {
             return None;
         }
         match self.hit(ctx, p)? {
@@ -327,8 +370,11 @@ impl Surface for Calendar {
                 let (t, a) = (Self::today(ctx), self.at);
                 self.go((t.0 - a.0) * 12 + t.1 as i32 - a.1 as i32);
             }
-            // Soluk gunler o aya goturur.
-            Hit::Day(n) => self.go(date::grid(self.at.0, self.at.1)[n].1 as i32),
+            // Soluk gunler o aya goturur; ayin gunune basinca o gune not yazilir.
+            Hit::Day(n) => match date::grid(self.at.0, self.at.1)[n] {
+                (d, 0) => return Some(Action::NoteFrom(format!("{d} {} 09:00 ", date::month(self.at.1)))),
+                (_, by) => self.go(by as i32),
+            },
             Hit::Edit => {
                 self.start_edit();
                 return Some(Action::FindCity(String::new()));
@@ -350,24 +396,30 @@ impl Surface for Calendar {
                 Key::Right => self.go(1),
                 Key::Up => self.go(-12),
                 Key::Down => self.go(12),
+                Key::Enter => {
+                    self.start_edit();
+                    return Some(Action::FindCity(String::new()));
+                }
                 _ => {}
             }
             return None;
         };
         match k {
             Key::Esc => self.edit = None,
-            Key::Back => drop(text.pop()),
-            Key::Char(c) if !c.is_control() && text.chars().count() < 40 => text.push(c),
             Key::Up if n > 0 => self.sel = (self.sel + n - 1) % n,
             Key::Down if n > 0 => self.sel = (self.sel + 1) % n,
             // Metin son aramadan beri degismediyse Enter secili sonucu alir.
-            Key::Enter if n > 0 && *text == self.asked => return self.pick(ctx, self.sel),
-            Key::Enter if text.trim().chars().count() > 1 => {
-                self.asked = text.clone();
+            Key::Enter if n > 0 && text.text() == self.asked => return self.pick(ctx, self.sel),
+            Key::Enter if text.text().trim().chars().count() > 1 => {
+                self.asked = text.text().into();
                 self.sel = 0;
-                return Some(Action::FindCity(text.trim().to_string()));
+                return Some(Action::FindCity(self.asked.trim().to_string()));
             }
-            _ => {}
+            k => {
+                if let Some(Typed::Copy(t, _)) = text.key(k) {
+                    return Some(Action::Clip(t));
+                }
+            }
         }
         None
     }
@@ -440,6 +492,7 @@ mod tests {
         assert_eq!(p.at, (2025, 11));
         p.click(&c, (r.x + 40.0, r.y + 25.0), Button::Left);
         assert_eq!(p.at, (2026, 12), "basliga basinca bugune doner");
+        assert_eq!(p.click(&c, at(Calendar::cell(r, 28)), Button::Left), Some(Action::NoteFrom("28 Aralık 09:00 ".into())));
         // Tablonun ilk kutusu 30 Kasim
         p.click(&c, at(Calendar::cell(r, 0)), Button::Left);
         assert_eq!(p.at, (2026, 11));

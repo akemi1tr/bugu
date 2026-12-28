@@ -6,6 +6,7 @@
 pub mod bar;
 pub mod calendar;
 pub mod dock;
+pub mod field;
 pub mod island;
 pub mod launcher;
 pub mod mixer;
@@ -17,7 +18,8 @@ pub mod system;
 pub mod themes;
 
 use crate::anim::Spring;
-use crate::gfx::{Canvas, Glass, Rect, Rgba};
+use crate::gfx::{Canvas, Glass, Rect, Rgba, WHITE};
+use crate::icons::Icon;
 use crate::state::{Action, Ctx, Panel};
 use crate::text::Weight;
 
@@ -26,6 +28,15 @@ pub enum Button {
     Left,
     Middle,
     Right,
+}
+
+/// Birakilan dosyalara ne olur?
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Drops {
+    /// Dosya rafina konur; yer fark etmez.
+    Shelf,
+    /// Altindaki uygulamayla acilir ya da dock'a sabitlenir.
+    Apps,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -38,6 +49,145 @@ pub enum Key {
     Right,
     Enter,
     Esc,
+    /// Sekme; `true` = Shift ile, geriye
+    Tab(bool),
+    Edit(Edit),
+}
+
+/// Yazi alanindaki kisayollar.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Edit {
+    /// `true` = Shift basili, giderken secer
+    Go(Go, bool),
+    Delete,
+    WordBack,
+    WordDelete,
+    All,
+    Copy,
+    Cut,
+    Undo,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Go {
+    Left,
+    Right,
+    WordLeft,
+    WordRight,
+    Home,
+    End,
+}
+
+/// Klavyeyle gezilebilen bir yer: dugme ya da (`slide`) kaydirici.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Spot {
+    pub at: Rect,
+    pub slide: bool,
+}
+
+impl Spot {
+    pub fn button(at: Rect) -> Self {
+        Self { at, slide: false }
+    }
+    pub fn slide(at: Rect) -> Self {
+        Self { at, slide: true }
+    }
+    pub fn mid(&self) -> (f32, f32) {
+        (self.at.cx(), self.at.cy())
+    }
+}
+
+/// Bir tus gezilen yerlerde ne yapar?
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Walk {
+    To(usize),
+    /// Secili dugmeye bas.
+    Press(usize),
+    /// Secili kaydiriciyi oynat.
+    Slide(usize, i32),
+}
+
+pub fn walk(spots: &[Spot], now: Option<usize>, k: Key) -> Option<Walk> {
+    if spots.is_empty() {
+        return None;
+    }
+    let now = now.filter(|n| *n < spots.len());
+    let Some(n) = now else {
+        return match k {
+            Key::Tab(true) => Some(Walk::To(spots.len() - 1)),
+            Key::Tab(false) | Key::Up | Key::Down | Key::Left | Key::Right => Some(Walk::To(0)),
+            _ => None,
+        };
+    };
+    let (len, a) = (spots.len(), spots[n]);
+    let dir = match k {
+        Key::Tab(back) => return Some(Walk::To((n + if back { len - 1 } else { 1 }) % len)),
+        Key::Enter | Key::Char(' ') if !a.slide => return Some(Walk::Press(n)),
+        Key::Left if a.slide => return Some(Walk::Slide(n, -1)),
+        Key::Right if a.slide => return Some(Walk::Slide(n, 1)),
+        Key::Left => (-1.0, 0.0),
+        Key::Right => (1.0, 0.0),
+        Key::Up => (0.0, -1.0),
+        Key::Down => (0.0, 1.0),
+        _ => return None,
+    };
+    // O yondeki en yakin yer; yana kacan daha uzak sayilir.
+    let far = |s: &Spot| {
+        let (x, y) = (s.at.cx() - a.at.cx(), s.at.cy() - a.at.cy());
+        let (on, off) = (x * dir.0 + y * dir.1, (x * dir.1).abs() + (y * dir.0).abs());
+        (on > 1.0 && (dir.0 == 0.0 || off < a.at.h)).then_some(on + 2.0 * off)
+    };
+    let best = spots.iter().enumerate().filter_map(|(i, s)| Some((i, far(s)?))).min_by(|a, b| a.1.total_cmp(&b.1));
+    Some(Walk::To(best.map_or(n, |b| b.0)))
+}
+
+/// Yanlislikla basilmasin diye iki tiklama ister. Cift tiklama tek sayilir.
+pub struct Confirm<T>(Option<(T, std::time::Instant)>);
+
+/// Ikinci basis en az bu kadar sonra gelmeli.
+const SURE: std::time::Duration = std::time::Duration::from_millis(550);
+
+impl<T: PartialEq> Confirm<T> {
+    pub fn new() -> Self {
+        Self(None)
+    }
+    /// Bu ikinci ve bilerek yapilmis basissa true.
+    pub fn ask(&mut self, what: T) -> bool {
+        let now = std::time::Instant::now();
+        match &self.0 {
+            Some((w, t)) if *w == what => {
+                let sure = now - *t >= SURE;
+                if sure {
+                    self.0 = None;
+                }
+                sure
+            }
+            _ => {
+                self.0 = Some((what, now));
+                false
+            }
+        }
+    }
+    pub fn waits(&self, what: &T) -> bool {
+        self.0.as_ref().is_some_and(|w| w.0 == *what)
+    }
+    pub fn what(&self) -> Option<&T> {
+        self.0.as_ref().map(|w| &w.0)
+    }
+    pub fn clear(&mut self) {
+        self.0 = None;
+    }
+    #[cfg(test)]
+    pub fn wait(&mut self) {
+        if let Some(w) = &mut self.0 {
+            w.1 -= SURE;
+        }
+    }
+}
+
+/// Farenin altindaki seyin parmak izi (bkz. `Surface::under`).
+pub fn mark<T: std::fmt::Debug>(t: &T) -> u64 {
+    format!("{t:?}").bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3))
 }
 
 pub trait Surface {
@@ -55,14 +205,33 @@ pub trait Surface {
     fn wheel(&mut self, _ctx: &Ctx, _p: (f32, f32), _steps: i32) -> Option<Action> {
         None
     }
-    /// Sol tus basili: basildigi an ve surukledikce cagrilir (kaydiricilar icin).
+    /// Sol tusa basildi. Kaydirici tutulacaksa burada tutulur; baska yerde baslayan surukleme
+    /// ustunden gecti diye tutulmaz.
+    fn press(&mut self, _ctx: &Ctx, _p: (f32, f32)) -> Option<Action> {
+        None
+    }
+    /// Sol tus basiliyken fare oynadi.
     fn drag(&mut self, _ctx: &Ctx, _p: (f32, f32)) -> Option<Action> {
         None
     }
-    /// Surukleme pencereyi yerinden oynatti mi?
+    /// Bir sey tutulmus surukleniyor mu? Oyleyse birakilan yer onemsizdir ve hep yeniden cizilir.
     fn moved(&mut self) -> bool {
         false
     }
+    /// Buradaki seyi ayirt eden sayi (`mark`). Basilan ve birakilan yer farkliysa tiklama sayilmaz.
+    fn under(&self, _ctx: &Ctx, _p: (f32, f32)) -> u64 {
+        0
+    }
+    /// Klavyeyle gezilebilen yerler, sirayla.
+    fn spots(&self, _ctx: &Ctx) -> Vec<Spot> {
+        Vec::new()
+    }
+    /// Sigmiyorsa ne kadar kuculsun? 1 = oldugu gibi.
+    fn shrink(&self, _ctx: &Ctx) -> f32 {
+        1.0
+    }
+    /// Basili tus Windows tarafindan elimizden alindi (Alt+Tab, izin penceresi): surukleme iptal.
+    fn cancel(&mut self, _ctx: &Ctx) {}
     /// Klavye odagi geldi ya da gitti.
     fn focus(&mut self, _ctx: &Ctx, _on: bool) -> Option<Action> {
         None
@@ -96,8 +265,15 @@ pub trait Surface {
         false
     }
     /// Uzerine dosya birakilabilir mi?
-    fn takes_files(&self) -> bool {
-        false
+    fn takes_files(&self) -> Option<Drops> {
+        None
+    }
+    /// Suruklenen dosyalar farenin su anki yerine birakilabilir mi? (Yalnizca `Drops::Apps`)
+    fn wants_files(&self, _ctx: &Ctx) -> bool {
+        true
+    }
+    fn drop_files(&mut self, _ctx: &Ctx, _p: (f32, f32), _files: Vec<String>) -> Option<Action> {
+        None
     }
     /// Fare hangi uygulamanin ustunde: Some((anahtar, ekrandaki x)). Pencere onizlemesi bununla
     /// acilir. Distaki None: bu parcanin onizlemeyle ilgisi yok.
@@ -158,11 +334,23 @@ const LIFT: f32 = 8.0;
 /// `h` pencerenin boyudur: 6 ust bosluk, icerik, `UNDER`.
 pub fn corner(ctx: &Ctx, w: f32, h: f32) -> Rect {
     let y = if ctx.low {
-        (ctx.screen.1 - reserved_bottom(ctx) - LIFT - (h - UNDER)).max(0.0)
+        (ctx.screen.1 - (reserved_bottom(ctx) + LIFT) / ctx.fit - (h - UNDER)).max(0.0)
     } else {
-        TOP + PILL + 2.0
+        (TOP + PILL + 2.0) / ctx.fit
     };
     Rect::new(ctx.screen.0 - w + PAD - 12.0, y, w, h)
+}
+
+/// Ekran kenari ile cubuk arasindaki bosluk: goze gorunmez ama fareyi yakalar. Camdan sonra
+/// cizilir; once cizilirse camin hazir pikselleri kullanilamaz.
+pub fn edge(c: &mut Canvas, r: Rect) {
+    c.fill(r, 0.0, crate::gfx::Rgba(0, 0, 0, 0.006));
+}
+
+/// Cubugun paneli icin kalan yere gore kuculme: alcak ekranda alt satirlar ekranin disina tasmasin.
+pub fn squeeze(ctx: &Ctx, h: f32) -> f32 {
+    let room = ctx.screen.1 - if ctx.low { reserved_bottom(ctx) + LIFT } else { TOP + PILL + 2.0 };
+    ((room - 6.0) / h).clamp(0.6, 1.0)
 }
 
 pub fn panel(which: Panel, ctx: &Ctx) -> Box<dyn Surface> {
@@ -216,13 +404,26 @@ impl Appear {
     }
 }
 
+/// Uygulama simgesi. Henuz okunmadiysa soluk bir kutu, hic yoksa genel bir isaret durur.
+pub fn app_icon(c: &mut Canvas, icon: Option<&std::sync::Arc<tiny_skia::Pixmap>>, none: bool, r: Rect) {
+    match icon {
+        Some(m) => c.image(m.as_ref().as_ref(), r, 0.0),
+        None => {
+            c.fill(r, r.w * 0.27, WHITE.a(0.09));
+            if none {
+                c.icon(Icon::App, (r.cx(), r.cy()), r.w * 0.56, WHITE.a(0.7));
+            }
+        }
+    }
+}
+
 pub fn panel_glass(ctx: &Ctx) -> Glass {
     let mut g = ctx.glass();
     // Paneller baska pencerelerin ustune acilir; yazi okunsun diye daha dolgun.
     g.tint.3 = (g.tint.3 + 0.2).min(0.94);
     // Not kutusu acikken panel onun ustune gelir; yazilari icinden gorunmesin.
     // Alttaki cubuktan acilan panel de hep bir uygulamanin ustune gelir.
-    g.clear *= if ctx.state.notes.open { 0.0 } else if ctx.low { 0.1 } else { 0.3 };
+    g.clear *= if ctx.state.notes.open { 0.0 } else if ctx.low { 0.1 } else { 0.2 };
     g
 }
 
@@ -233,4 +434,39 @@ pub fn reserved_top(ctx: &Ctx) -> f32 {
 
 pub fn reserved_bottom(ctx: &Ctx) -> f32 {
     if ctx.cfg.dock { dock::height(ctx) + dock::MARGIN + 6.0 } else { 0.0 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn klavyeyle_gezilir() {
+        let b = |x: f32, y: f32| Spot::button(Rect::new(x, y, 40.0, 40.0));
+        // 0 1
+        // 2 3
+        // 4 (kaydirici)
+        let v = [b(0.0, 0.0), b(50.0, 0.0), b(0.0, 50.0), b(50.0, 50.0), Spot::slide(Rect::new(0.0, 100.0, 90.0, 40.0))];
+        let go = |n: usize, k: Key| walk(&v, Some(n), k);
+        assert_eq!(walk(&v, None, Key::Tab(false)), Some(Walk::To(0)));
+        assert_eq!(walk(&v, None, Key::Tab(true)), Some(Walk::To(4)));
+        assert_eq!(walk(&v, None, Key::Enter), None);
+        assert_eq!(go(4, Key::Tab(false)), Some(Walk::To(0)));
+        assert_eq!((go(0, Key::Right), go(0, Key::Down), go(3, Key::Up)), (Some(Walk::To(1)), Some(Walk::To(2)), Some(Walk::To(1))));
+        assert_eq!((go(2, Key::Down), go(4, Key::Up)), (Some(Walk::To(4)), Some(Walk::To(2))));
+        assert_eq!((go(4, Key::Left), go(4, Key::Enter), go(1, Key::Enter)), (Some(Walk::Slide(4, -1)), None, Some(Walk::Press(1))));
+        // Kenarda yerinde kalir, Esc panele gider.
+        assert_eq!((go(1, Key::Right), go(1, Key::Esc)), (Some(Walk::To(1)), None));
+        assert_eq!(walk(&[], None, Key::Tab(false)), None);
+    }
+
+    #[test]
+    fn cift_tiklama_onay_sayilmaz() {
+        let mut c = Confirm::new();
+        assert!(!c.ask(1) && !c.ask(1) && c.waits(&1));
+        c.wait();
+        assert!(!c.ask(2), "baska dugme");
+        c.wait();
+        assert!(c.ask(2) && c.what().is_none());
+    }
 }

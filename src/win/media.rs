@@ -18,6 +18,8 @@ use windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
 pub enum Cmd {
     /// Oturum listesi degisti.
     Session,
+    /// Sarkinin adi ya da kapagi degisti. Kapak cogu zaman addan sonra gelir, yeniden okunur.
+    Song,
     /// Ayni oturumda sarki, konum ya da durum degisti.
     Refresh,
     Toggle,
@@ -51,7 +53,7 @@ pub fn start(ui: Target, msg: u32) -> Link {
 fn listen(s: &Session, tx: &Sender<Cmd>) -> Result<()> {
     let t = tx.clone();
     s.MediaPropertiesChanged(&TypedEventHandler::new(move |_, _| {
-        let _ = t.send(Cmd::Refresh);
+        let _ = t.send(Cmd::Song);
         Ok(())
     }))?;
     let t = tx.clone();
@@ -84,7 +86,8 @@ fn run(tx: Sender<Cmd>, rx: Receiver<Cmd>, now: Arc<Mutex<Option<Media>>>, ui: T
         for c in std::iter::once(first).chain(rx.try_iter()) {
             let s = session.as_ref();
             match c {
-                Cmd::Session => fresh = true,
+                Cmd::Session => (fresh, art.0) = (true, String::new()),
+                Cmd::Song => art.0.clear(),
                 Cmd::Refresh => {}
                 Cmd::Toggle => drop(s.map(|s| s.TryTogglePlayPauseAsync())),
                 Cmd::Next => drop(s.map(|s| s.TrySkipNextAsync())),

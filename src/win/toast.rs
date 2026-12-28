@@ -60,14 +60,34 @@ pub fn start(out: Sender<Out>, ui: Target, msg: u32) -> Link {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         }
-        let ok = open().ok();
-        let _ = out.send(Out::Access(ok.is_some()));
-        ui.post(msg);
-        if let Some(l) = ok {
-            watch(&l, ev, rx, out, ui, msg);
-        }
+        let mut told = false;
+        let l = loop {
+            let ok = open().ok();
+            if ok.is_some() || !told {
+                let _ = out.send(Out::Access(ok.is_some()));
+                ui.post(msg);
+                told = true;
+            }
+            if let Some(l) = ok {
+                break l;
+            }
+            // Kullanici izni ayarlardan sonra verebilir; arada bir yeniden bak.
+            loop {
+                match rx.recv_timeout(Duration::from_secs(20)) {
+                    Err(RecvTimeoutError::Timeout) if allowed() => break,
+                    Err(RecvTimeoutError::Timeout) => {}
+                    Ok(Cmd::Stop) | Err(RecvTimeoutError::Disconnected) => return,
+                    Ok(_) => {}
+                }
+            }
+        };
+        watch(&l, ev, rx, out, ui, msg);
     });
     Link { tx }
+}
+
+fn allowed() -> bool {
+    UserNotificationListener::Current().and_then(|l| l.GetAccessStatus()).is_ok_and(|s| s == UserNotificationListenerAccessStatus::Allowed)
 }
 
 fn open() -> Result<UserNotificationListener> {

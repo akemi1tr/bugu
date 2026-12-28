@@ -49,8 +49,22 @@ pub fn grid(y: i32, m: u8) -> [(u8, i8); 42] {
     })
 }
 
-/// Tarihi her yil ayni olan resmi tatiller.
-pub fn holiday(m: u8, d: u8) -> Option<&'static str> {
+/// Dini bayramlarin ilk gunu: (yil, Ramazan, Kurban). Diyanet yeni yilin takvimini acikladikca eklenir.
+const FEASTS: [(i32, (u8, u8), (u8, u8)); 2] = [(2026, (3, 20), (5, 27)), (2027, (3, 9), (5, 16))];
+
+/// Resmi tatiller.
+pub fn holiday(y: i32, m: u8, d: u8) -> Option<&'static str> {
+    if let Some((_, r, k)) = FEASTS.iter().find(|f| f.0 == y) {
+        let from = |(fm, fd): (u8, u8)| {
+            let days = |m: u8, d: u8| (1..m).map(|m| days_in(y, m) as i32).sum::<i32>() + d as i32;
+            days(m, d) - days(fm, fd)
+        };
+        match (from(*r), from(*k)) {
+            (0..=2, _) => return Some("Ramazan Bayramı"),
+            (_, 0..=3) => return Some("Kurban Bayramı"),
+            _ => {}
+        }
+    }
     Some(match (m, d) {
         (1, 1) => "Yılbaşı",
         (4, 23) => "Ulusal Egemenlik ve Çocuk Bayramı",
@@ -85,6 +99,13 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn bayramlar() {
+        let v: Vec<_> = (1..=31).filter(|d| holiday(2027, 5, *d) == Some("Kurban Bayramı")).collect();
+        assert_eq!(v, [16, 17, 18, 19]);
+        assert_eq!((holiday(2027, 3, 8), holiday(2027, 3, 11), holiday(2031, 1, 1)), (None, Some("Ramazan Bayramı"), Some("Yılbaşı")));
     }
 
     #[test]

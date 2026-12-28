@@ -43,6 +43,10 @@ pub struct Tracker {
     pub icons: HashMap<String, Arc<Pixmap>>,
     /// Simgesi pencereden alinan uygulamalar ve son istenen simge
     shots: HashMap<String, isize>,
+    /// Sabitlenen dosya yerinde duruyor mu diye bir kez bakilan uygulamalar
+    checked: Vec<String>,
+    /// Guncellenince yeri degisen sabitler: (anahtar, yeni hedef)
+    pub moved: Vec<(String, String)>,
     /// Yeni istenecek pencere simgeleri: (anahtar, HICON)
     pub fresh: Vec<(String, isize)>,
     flashing: Vec<isize>,
@@ -63,7 +67,7 @@ pub fn pid(h: HWND) -> u32 {
     p
 }
 
-fn is_app_window(h: HWND) -> bool {
+pub fn is_app_window(h: HWND) -> bool {
     unsafe {
         if !IsWindowVisible(h).as_bool() {
             return false;
@@ -180,8 +184,29 @@ fn opener(p: &Process, exe: &str) -> Option<String> {
     None
 }
 
+/// Penceresini ayri bir yardimci programa actiranlar ("steamwebhelper.exe"): pencere,
+/// klasorunun icinde bulundugu asil programindir.
+fn boss(p: &Process, path: &str, exe: &str) -> Option<String> {
+    if !exe.contains("helper") {
+        return None;
+    }
+    let up = Process::open(p.parent()?, PROCESS_QUERY_LIMITED_INFORMATION)?;
+    let main = up.path().filter(|_| up.born() <= p.born())?;
+    inside(path, &main).then_some(main)
+}
+
+/// `path`, `main` programinin klasorunun icinde bir yerde mi?
+fn inside(path: &str, main: &str) -> bool {
+    let (path, main) = (path.to_lowercase(), main.to_lowercase());
+    let dir = &main[..main.rfind('\\').map_or(0, |n| n + 1)];
+    dir.len() > 3 && path != main && path.starts_with(dir) && !doorman(&file_name(&main))
+}
+
 /// Pencerenin gorev cubugu icin verdigi simge; takilmis pencere beklenmez.
 fn window_icon(h: HWND) -> isize {
+    if unsafe { IsHungAppWindow(h) }.as_bool() {
+        return 0;
+    }
     [ICON_BIG, ICON_SMALL2]
         .into_iter()
         .find_map(|k| {
@@ -229,6 +254,9 @@ fn identify(h: HWND, pid: u32) -> Option<Info> {
         let name = display_name(&target).unwrap_or_else(|| pretty_name(&path));
         return Some(Info::new(pid, exe, name, target));
     }
+    if let Some(main) = process.as_ref().and_then(|p| boss(p, &path, &exe)) {
+        return Some(Info::new(pid, file_name(&main), pretty_name(&main), main));
+    }
     let page = browser(&exe) && id.as_deref().is_some_and(app_page);
     if page {
         // Arayuzunu Edge ya da Chrome ile gosteren program: pencere onundur. Tarayici zaten
@@ -266,9 +294,17 @@ impl Tracker {
         Some(i)
     }
 
+    /// Sabit olmayan uygulamayi baskasinin onune alir; None = sona.
+    pub fn put(&mut self, key: &str, next: Option<&str>) {
+        self.order.retain(|k| k != key);
+        let at = next.and_then(|n| self.order.iter().position(|k| k == n)).unwrap_or(self.order.len());
+        self.order.insert(at, key.to_string());
+    }
+
     /// Bu pencerenin basligi ya da simgesi degisince dock da degisir mi?
+    /// Taninmayan pencere yeni baslik almis olabilir: dock'a simdi girer.
     pub fn live(&self, h: isize) -> bool {
-        self.known.get(&h).is_some_and(|i| i.live)
+        self.known.get(&h).map_or_else(|| topable(HWND(h as *mut _)), |i| i.live)
     }
 
     /// Simgesi pencereden mi geliyor? Oyleyse exe'ninki istenmez.
@@ -306,7 +342,8 @@ impl Tracker {
     /// (dock uygulamalari, etkin uygulamanin anahtari)
     pub fn scan(&mut self, pins: &[Pin]) -> Vec<App> {
         let wins = windows();
-        let front = unsafe { GetForegroundWindow() }.0 as isize;
+        // "Farklı kaydet" gibi kutular asil pencerenin sayilir.
+        let front = unsafe { GetAncestor(GetForegroundWindow(), GA_ROOTOWNER) }.0 as isize;
         let alive: Vec<isize> = wins.iter().map(|h| h.0 as isize).collect();
         self.known.retain(|k, _| alive.contains(k));
         self.flashing.retain(|k| *k != front && alive.contains(k));
@@ -332,8 +369,18 @@ impl Tracker {
                 seen.push((i.key.clone(), i.icon));
             }
             let id = h.0 as isize;
-            let app = match apps.iter_mut().chain(running.iter_mut()).find(|a| a.key == i.key) {
-                Some(a) => a,
+            let app = match apps.iter_mut().chain(running.iter_mut()).find(|a| same(a, &i)) {
+                Some(a) => {
+                    // Guncellenen programin klasoru degisir, kaldirilan kisayol silinir.
+                    if a.pinned && a.target != i.target && !i.target.is_empty() && !self.checked.contains(&a.key) {
+                        self.checked.push(a.key.clone());
+                        if !a.target.starts_with("shell:") && !std::path::Path::new(&a.target).exists() {
+                            a.target = i.target.clone();
+                            self.moved.push((a.key.clone(), i.target.clone()));
+                        }
+                    }
+                    a
+                }
                 None => {
                     running.push(App {
                         icon: self.icons.get(&i.key).cloned(),
@@ -366,6 +413,23 @@ impl Tracker {
     }
 }
 
+/// Bu pencere bu uygulamanin mi? Magaza kisayolu kimlikle, penceresi exe adiyla gelebilir.
+fn same(a: &App, i: &Info) -> bool {
+    a.key == i.key || i.target.strip_prefix("shell:AppsFolder\\").is_some_and(|t| t.eq_ignore_ascii_case(&a.key))
+}
+
+/// Windows'un gorev cubugu klasorundeki kisayollar, oradan sabit kaldirilinca silinir: kendi
+/// kopyamiza gecilir. Degisen olduysa true.
+pub fn keep_pins(pins: &mut [Pin]) -> bool {
+    let mut any = false;
+    for p in pins.iter_mut().filter(|p| p.target.to_lowercase().contains("\\user pinned\\taskbar\\")) {
+        if let Some(n) = pin_file(&p.target).filter(|n| n.target != p.target) {
+            (p.target, any) = (n.target, true);
+        }
+    }
+    any
+}
+
 /// Ilk acilista Windows gorev cubugundaki sabitleri dock'a tasir.
 pub fn import_pins() -> Vec<Pin> {
     let mut out: Vec<Pin> = Vec::new();
@@ -385,12 +449,52 @@ pub fn import_pins() -> Vec<Pin> {
             if !path.to_lowercase().ends_with(".lnk") {
                 continue;
             }
-            let Some(l) = read_link(&path) else { continue };
-            let name = f.file_stem().unwrap_or_default().to_string_lossy().to_string();
-            add(&name, path, link_key(&l.path, &l.args, &l.app_id));
+            if let Some(p) = pin_file(&path) {
+                add(&p.name, p.target, p.key);
+            }
         }
     }
     out
+}
+
+/// Dock'a birakilan program ya da kisayol. Kisayolun bir kopyasi alinir ki asli silinince
+/// dock'taki bozulmasin.
+pub fn pin_file(path: &str) -> Option<Pin> {
+    let p = std::path::Path::new(path);
+    let name = p.file_stem()?.to_string_lossy().to_string();
+    if path.to_lowercase().ends_with(".exe") {
+        return Some(Pin { name: pretty_name(path), target: path.into(), key: file_name(path) });
+    }
+    let key = match read_link(path) {
+        Some(l) => link_key(&l.path, &l.args, &l.app_id),
+        None => file_name(path),
+    };
+    let dir = super::util::data_dir().join("sabit");
+    let copy = dir.join(p.file_name()?);
+    let ok = std::fs::create_dir_all(&dir).is_ok() && std::fs::copy(p, &copy).is_ok();
+    let target = if ok { copy.to_string_lossy().to_string() } else { path.to_string() };
+    Some(Pin { name, target, key }).filter(|p| !p.key.is_empty())
+}
+
+/// Baslat menusundeki ya da aramadaki uygulama.
+pub fn pin_entry(name: &str, target: &str) -> Option<Pin> {
+    let Some(id) = target.strip_prefix("shell:AppsFolder\\") else { return pin_file(target) };
+    let l = image::shell_link(target);
+    let key = link_key(&l.path, &l.args, id);
+    Some(Pin { name: name.into(), target: target.into(), key })
+}
+
+/// Acilan programin exe dosyasi; magaza uygulamalarinda yoktur.
+pub fn real_path(target: &str) -> Option<String> {
+    let low = target.to_lowercase();
+    let p = if low.starts_with("shell:") {
+        image::shell_link(target).path
+    } else if low.ends_with(".lnk") {
+        read_link(target)?.path
+    } else {
+        target.to_string()
+    };
+    (p.contains('\\') && std::path::Path::new(&p).is_file()).then_some(p)
 }
 
 /// Kisayolun acacagi pencerenin anahtari.
@@ -417,31 +521,53 @@ fn link_key(path: &str, args: &str, app_id: &str) -> String {
     file_name(path)
 }
 
-/// Pencereyi one getir. `front` etkinse ve tek pencereyse kucult.
-pub fn activate(windows: &[isize]) {
+/// Kucultme ve geri getirme. Yonetici olarak acilmis pencere bunu reddedebilir; o zaman false.
+fn change(h: HWND, to: SHOW_WINDOW_CMD) -> bool {
+    let cmd = if to == SW_MINIMIZE { SC_MINIMIZE } else { SC_RESTORE };
     unsafe {
-        let front = GetForegroundWindow().0 as isize;
+        ShowWindowAsync(h, to).as_bool() || PostMessageW(Some(h), WM_SYSCOMMAND, WPARAM(cmd as usize), LPARAM(0)).is_ok()
+    }
+}
+
+/// Pencereyi one getir. `front` etkinse ve tek pencereyse kucult. Olmadiysa false.
+pub fn activate(windows: &[isize]) -> bool {
+    unsafe {
+        let front = GetAncestor(GetForegroundWindow(), GA_ROOTOWNER).0 as isize;
         let h = match windows {
-            [] => return,
-            [only] if *only == front => {
-                let _ = ShowWindowAsync(HWND(front as *mut _), SW_MINIMIZE);
-                return;
-            }
+            [] => return true,
+            [only] if *only == front => return change(HWND(front as *mut _), SW_MINIMIZE),
             // Zaten bu uygulamadayiz: en alttaki pencereye gec, boylece hepsi sirayla gezilir.
             w if w.contains(&front) => *w.last().unwrap(),
             w => w[0],
         };
-        self::front(h);
+        self::front(h)
     }
 }
 
-pub fn front(h: isize) {
+pub fn front(h: isize) -> bool {
     let h = HWND(h as *mut _);
     unsafe {
-        if IsIconic(h).as_bool() {
-            let _ = ShowWindowAsync(h, SW_RESTORE);
+        let ok = !IsIconic(h).as_bool() || change(h, SW_RESTORE);
+        // Uzerinde acik bir kutu ("Farklı kaydet") varsa klavye ona gitmeli.
+        let top = GetLastActivePopup(h);
+        let _ = SetForegroundWindow(if IsWindowVisible(top).as_bool() { top } else { h });
+        ok
+    }
+}
+
+/// Dosya suruklenirken: pencere gorunsun de dosya icine birakilabilsin. Fare o sirada baska
+/// programda oldugu icin Windows one getirmeye izin vermeyebilir; o zaman yalnizca uste cikar.
+pub fn show(h: isize) {
+    let w = HWND(h as *mut _);
+    unsafe {
+        if IsIconic(w).as_bool() {
+            let _ = ShowWindowAsync(w, SW_SHOWNOACTIVATE);
         }
-        let _ = SetForegroundWindow(h);
+        if !SetForegroundWindow(w).as_bool() && !on_top(h) {
+            for z in [HWND_TOPMOST, HWND_NOTOPMOST] {
+                let _ = SetWindowPos(w, Some(z), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+            }
+        }
     }
 }
 
@@ -500,12 +626,13 @@ pub fn title(h: isize) -> String {
     String::from_utf16_lossy(&b[..n.max(0) as usize])
 }
 
-pub fn close(windows: &[isize]) {
-    for w in windows {
-        unsafe {
-            let _ = PostMessageW(Some(HWND(*w as *mut _)), WM_CLOSE, WPARAM(0), LPARAM(0));
-        }
-    }
+/// Kibarca kapatir. Hicbirine ulasilamadiysa false.
+pub fn close(windows: &[isize]) -> bool {
+    let send = |w: isize| unsafe {
+        let h = Some(HWND(w as *mut _));
+        PostMessageW(h, WM_CLOSE, WPARAM(0), LPARAM(0)).is_ok() || PostMessageW(h, WM_SYSCOMMAND, WPARAM(SC_CLOSE as usize), LPARAM(0)).is_ok()
+    };
+    windows.iter().filter(|w| send(**w)).count() > 0 || windows.is_empty()
 }
 
 /// Ondeki programin exe adi, kucuk harf. Okunamiyorsa None.
@@ -602,6 +729,16 @@ pub fn maximized(list: &[(RECT, HMONITOR)]) -> Vec<bool> {
     out
 }
 
+/// Ondeki pencerenin yeri ve hali. Degismedikce butun pencerelere bakmaya gerek yok.
+pub fn front_shape() -> (isize, [i32; 4], bool) {
+    unsafe {
+        let h = GetForegroundWindow();
+        let mut r = RECT::default();
+        let _ = GetWindowRect(h, &mut r);
+        (h.0 as isize, [r.left, r.top, r.right, r.bottom], IsZoomed(h).as_bool())
+    }
+}
+
 /// Bagli ekranlar: once ana ekran, sonra soldan saga.
 pub fn monitors() -> Vec<(RECT, HMONITOR)> {
     unsafe extern "system" fn each(m: HMONITOR, _: HDC, _: *mut RECT, l: LPARAM) -> BOOL {
@@ -670,6 +807,17 @@ mod tests {
         assert!(web_app("firefox.exe", guid) && !web_app("baska.exe", guid) && !web_app("firefox.exe", "308046B0AF4A39CB"));
         assert!(web_app("chrome.exe", "Chrome._crx_abc"));
         assert_eq!(link_key(r"C:\P\firefox.exe", &format!("\"-taskbar-tab\" \"{guid}\""), guid), guid);
+    }
+
+    #[test]
+    fn yardimcinin_penceresi_asil_programindir() {
+        let main = r"C:\P\Steam\steam.exe";
+        assert!(inside(r"C:\P\Steam\bin\cef\steamwebhelper.exe", main));
+        assert!(!inside(r"C:\P\Baska\webhelper.exe", main) && !inside(main, main));
+        assert!(!inside(r"C:\Windows\System32\x\helper.exe", r"C:\Windows\explorer.exe"));
+        let a = |key: &str| App { key: key.into(), name: String::new(), target: String::new(), icon: None, pinned: true, windows: vec![], active: false, attention: false };
+        let i = Info::new(1, "spotify.exe".into(), String::new(), store_target("Muzik_abc!App"));
+        assert!(same(&a("muzik_abc!app"), &i) && same(&a("spotify.exe"), &i) && !same(&a("baska"), &i));
     }
 
     #[test]

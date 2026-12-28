@@ -218,6 +218,32 @@ impl Text {
         out
     }
 
+    /// Yazinin hangi harflerde alt satira gececegi: (bas, son). Aradaki bosluk ust satirda kalir.
+    pub fn breaks(&mut self, s: &str, size: f32, weight: Weight, max: f32) -> Vec<(usize, usize)> {
+        let mut out = Vec::new();
+        let mut at = 0;
+        loop {
+            let rest = &s[at..];
+            if self.line(rest.trim_end(), size, weight).width <= max {
+                out.push((at, s.len()));
+                return out;
+            }
+            let ends: Vec<usize> = rest.char_indices().map(|(i, c)| i + c.len_utf8()).collect();
+            let (mut lo, mut hi) = (0, ends.len() - 1);
+            while lo < hi {
+                let mid = (lo + hi).div_ceil(2);
+                if self.line(rest[..ends[mid]].trim_end(), size, weight).width <= max { lo = mid } else { hi = mid - 1 }
+            }
+            let end = ends[lo];
+            let cut = match rest[end..].starts_with(' ') || rest[..end].ends_with(' ') {
+                true => end + rest[end..].len() - rest[end..].trim_start_matches(' ').len(),
+                false => rest[..end].rfind(' ').map_or(end, |c| c + 1),
+            };
+            out.push((at, at + cut));
+            at += cut;
+        }
+    }
+
     /// Rakamlari esit genislikte dizer; saat ve sure ziplamasin diye.
     pub fn line_tabular(&mut self, s: &str, size: f32, weight: Weight) -> Line {
         let cell = ('0'..='9').map(|c| self.line(&c.to_string(), size, weight).width).fold(0.0, f32::max);

@@ -66,20 +66,45 @@ impl Screens {
     /// Yuklu ekranin olculeri; ustunun dolu olup olmadigi degisince de cagrilir.
     pub fn fit(&self, ctx: &mut Ctx) {
         let s = &self.list[self.at];
-        (ctx.screen, ctx.scale) = (s.size, s.scale);
+        (ctx.screen, ctx.scale, ctx.fit) = (s.size, s.scale, 1.0);
         // Dock yoksa altta ayrilmis yer de yoktur; bar uygulamanin ustune binerdi.
         ctx.low = s.tuck && ctx.cfg.dock;
     }
 
     /// Bundan sonraki olcu ve cizimler `n` numarali ekrana gore yapilir.
     pub fn enter(&mut self, ctx: &mut Ctx, n: usize) {
-        if n == self.at || n >= self.list.len() {
-            return;
+        if n != self.at && n < self.list.len() {
+            std::mem::swap(&mut ctx.back, &mut self.list[self.at].back);
+            std::mem::swap(&mut ctx.back, &mut self.list[n].back);
+            self.at = n;
         }
-        std::mem::swap(&mut ctx.back, &mut self.list[self.at].back);
-        std::mem::swap(&mut ctx.back, &mut self.list[n].back);
-        self.at = n;
         self.fit(ctx);
+    }
+
+    /// Bu parca ekrana sigmiyorsa olculeri onun icin kucultur; sonraki `enter` ya da `fit` geri alir.
+    pub fn squeeze(&self, ctx: &mut Ctx, s: &dyn crate::ui::Surface) {
+        let k = s.shrink(ctx);
+        if k < 1.0 {
+            let (w, h) = ctx.screen;
+            (ctx.screen, ctx.scale, ctx.fit) = ((w / k, h / k), ctx.scale * k, k);
+        }
+    }
+
+    /// Bir ekranin olcegi okundugundan beri degisti mi?
+    pub fn stale(&self) -> bool {
+        self.list.iter().any(|s| (scale(s.mon) - s.scale).abs() > 0.001)
+    }
+
+    /// Ekrandaki bir noktanin (fiziksel piksel) bulundugu ekran.
+    pub fn under(&self, p: (i32, i32)) -> Option<usize> {
+        self.list.iter().position(|s| p.0 >= s.rect.left && p.0 < s.rect.right && p.1 >= s.rect.top && p.1 < s.rect.bottom)
+    }
+
+    /// Yeniden okunan ekranlara eskilerin tam ekran penceresini tasir: oyunun ustune dock binmesin.
+    pub fn remember(&mut self, old: &Screens) {
+        for s in &mut self.list {
+            s.big = old.list.iter().find(|o| o.mon == s.mon || o.rect == s.rect).and_then(|o| o.big);
+        }
     }
 
     pub fn cur(&self) -> &Screen {

@@ -1,6 +1,7 @@
 //! Not kutusu: yapilacaklar listesi. Basligindan suruklenir, tiklenir, kapatilir.
 
-use super::{panel_glass, Button, Key, Surface, PAD, PILL, TOP};
+use super::field::{hint, Field, Ink, Typed};
+use super::{mark, panel_glass, Button, Edit, Key, Surface, PAD, PILL, TOP};
 use crate::anim::Spring;
 use crate::gfx::{Canvas, Rect, Rgba, WHITE};
 use crate::icons::Icon;
@@ -15,6 +16,8 @@ const LINE: f32 = 18.0;
 const SIZE: f32 = 13.5;
 /// Saatli notun altindaki saat satiri
 const WHEN: f32 = 16.0;
+/// Bir notun en uzun hali (harf)
+const LONG: usize = 300;
 /// Liste en fazla bu kadar uzar, sonrasi tekerlekle kayar.
 const LIST: f32 = 380.0;
 
@@ -22,17 +25,34 @@ pub struct NoteBox {
     data: Notes,
     pos: (f32, f32),
     mouse: Option<(f32, f32)>,
-    grab: Option<(f32, f32)>,
-    moved: bool,
-    input: String,
+    /// Basligindan tutuldu: tutulan nokta ve o zamandan beri oynadi mi
+    grab: Option<((f32, f32), bool)>,
+    /// Siralamak icin tutulan not
+    lift: Option<Lift>,
+    /// Yazida fareyle seciliyor
+    picking: bool,
+    /// Yeni not
+    draft: Field,
     /// Duzenlenen satir; None = yeni not yaziliyor.
-    edit: Option<usize>,
+    edit: Option<(usize, Field)>,
+    /// Silmeden onceki liste; geri alinabilsin.
+    undo: Option<Vec<Note>>,
     focus: bool,
     scroll: usize,
     anim: Vec<Row>,
     /// Son cizimdeki satir yerleri; tiklama buna bakar.
     rows: Vec<(usize, Rect)>,
     height: Spring,
+}
+
+struct Lift {
+    n: usize,
+    /// Basilan nokta ve satirin neresinden tutuldugu
+    from: (f32, f32),
+    grip: f32,
+    /// Satirin ustu (liste basindan)
+    y: f32,
+    on: bool,
 }
 
 /// Bir satirin hareketleri.
@@ -63,6 +83,7 @@ enum Hit {
     Close,
     Pin,
     Clear,
+    Undo,
     Head,
     Tick(usize),
     Delete(usize),
@@ -76,12 +97,14 @@ impl NoteBox {
         let mut n = Self {
             pos: data.pos.unwrap_or((ctx.screen.0 - W - 14.0, TOP + PILL + 14.0)),
             anim: data.items.iter().map(|i| Row::new(i.done, true)).collect(),
+            draft: Field::with(LONG, &data.draft),
             data,
             mouse: None,
             grab: None,
-            moved: false,
-            input: String::new(),
+            lift: None,
+            picking: false,
             edit: None,
+            undo: None,
             focus: false,
             scroll: 0,
             rows: Vec::new(),
@@ -109,6 +132,9 @@ impl NoteBox {
     fn clear_at(r: Rect) -> Rect {
         Rect::new(r.x + r.w - 98.0, r.y + 9.0, 28.0, 28.0)
     }
+    fn undo_at(&self, r: Rect) -> Rect {
+        if self.any_done() { Rect { x: r.x + r.w - 128.0, ..Self::clear_at(r) } } else { Self::clear_at(r) }
+    }
     fn input_at(r: Rect) -> Rect {
         Rect::new(r.x + 10.0, r.y + r.h - INPUT - 2.0, r.w - 20.0, INPUT - 8.0)
     }
@@ -126,6 +152,9 @@ impl NoteBox {
         }
         if self.any_done() && Self::clear_at(r).has(p) {
             return Some(Hit::Clear);
+        }
+        if self.undo.is_some() && self.undo_at(r).has(p) {
+            return Some(Hit::Undo);
         }
         if Self::input_at(r).has(p) {
             return Some(Hit::Input);
@@ -150,29 +179,91 @@ impl NoteBox {
 
     /// Yazilani listeye isler. Duzenlenen not bos birakilirsa silinir.
     fn commit(&mut self, ctx: &Ctx) -> bool {
-        let t = std::mem::take(&mut self.input);
-        let t = remind::fix_day(t.trim(), &ctx.state.clock);
-        match self.edit.take() {
-            Some(n) if n < self.data.items.len() => {
-                if t.is_empty() {
-                    self.remove(n);
-                } else {
-                    self.data.items[n].text = t;
-                }
-                true
+        let fix = |t: &str| remind::fix_day(t.trim(), &ctx.state.clock);
+        if let Some((n, f)) = self.edit.take() {
+            let t = fix(f.text());
+            match self.data.items.get_mut(n) {
+                Some(_) if t.is_empty() => self.remove(n),
+                Some(i) if i.text != t => i.text = t,
+                _ => return false,
             }
-            None if !t.is_empty() => {
-                self.data.items.push(Note { text: t, done: false });
-                self.anim.push(Row::new(false, false));
-                // Yeni eklenen her zaman gorunsun; cizim sirasinda sinira cekilir.
-                self.scroll = usize::MAX;
-                true
-            }
+            return true;
+        }
+        let t = fix(&self.draft.take());
+        self.data.draft.clear();
+        if t.is_empty() {
+            return false;
+        }
+        self.data.items.push(Note { text: t, done: false });
+        self.anim.push(Row::new(false, false));
+        // Yeni eklenen her zaman gorunsun; cizim sirasinda sinira cekilir.
+        self.scroll = usize::MAX;
+        true
+    }
+
+    /// Su an yazilan alan
+    fn field(&mut self) -> &mut Field {
+        match &mut self.edit {
+            Some((_, f)) => f,
+            None => &mut self.draft,
+        }
+    }
+
+    /// Bu yer su an yazilan alan mi?
+    fn writing(&self, h: Option<Hit>) -> bool {
+        match (&self.edit, h) {
+            (Some((n, _)), Some(Hit::Text(m))) => *n == m,
+            (None, Some(Hit::Input)) => true,
             _ => false,
         }
     }
 
+    /// Tutulan notu farenin yanina getirir; komsusunu yarisina kadar gecince yer degistirirler.
+    fn slide(&mut self, p: (f32, f32)) {
+        let Some(l) = self.lift.as_mut() else { return };
+        let (Some(first), Some(end)) = (self.rows.first().copied(), self.rows.last().copied()) else { return };
+        let Some(at) = self.rows.iter().position(|r| r.0 == l.n) else { return };
+        let top = first.1.y;
+        let mut tall: Vec<f32> = self.rows.iter().map(|r| r.1.h).collect();
+        let h = tall.remove(at);
+        let y = (p.1 - l.grip).clamp(top, end.1.y + end.1.h - h);
+        l.y = y - top;
+        let (mut to, mut sum) = (0, top);
+        for t in &tall {
+            if y + h / 2.0 > sum + (t + h) / 2.0 {
+                to += 1;
+            }
+            sum += t;
+        }
+        if to == at {
+            return;
+        }
+        tall.insert(to, h);
+        let (from, to) = (l.n, first.0 + to);
+        l.n = to;
+        let (i, a) = (self.data.items.remove(from), self.anim.remove(from));
+        self.data.items.insert(to, i);
+        self.anim.insert(to, a);
+        let mut y = top;
+        for (r, h) in self.rows.iter_mut().zip(tall) {
+            (r.1.y, r.1.h) = (y, h);
+            y += h;
+        }
+    }
+
+    fn remember(&mut self) {
+        self.undo = Some(self.data.items.clone());
+    }
+
+    fn bring_back(&mut self) -> Option<Action> {
+        self.data.items = self.undo.take()?;
+        self.anim = self.data.items.iter().map(|i| Row::new(i.done, true)).collect();
+        self.edit = None;
+        self.save()
+    }
+
     fn remove(&mut self, n: usize) {
+        self.remember();
         self.data.items.remove(n);
         self.anim.remove(n);
     }
@@ -188,7 +279,13 @@ impl Surface for NoteBox {
     fn changed(&mut self, ctx: &Ctx) -> bool {
         // Hatirlatmadan "bitti" denmis olabilir; listeyi asil veriyle esitle.
         let new = &ctx.state.notes.items;
-        if *new == self.data.items || self.edit.is_some() {
+        // Takvimden bir gune not yazilmak istendi.
+        let draft = &ctx.state.notes.draft;
+        if *draft != self.data.draft && self.draft.is_empty() {
+            self.draft = Field::with(LONG, draft);
+            (self.edit, self.data.draft) = (None, draft.clone());
+        }
+        if *new == self.data.items || self.edit.is_some() || self.lift.as_ref().is_some_and(|l| l.on) {
             return false;
         }
         if new.len() == self.data.items.len() {
@@ -216,28 +313,72 @@ impl Surface for NoteBox {
         self.mouse = p;
         old != p.and_then(|p| self.hit(p))
     }
-    fn drag(&mut self, ctx: &Ctx, p: (f32, f32)) -> Option<Action> {
-        match self.grab {
-            None => {
-                self.moved = false;
-                // Baska yerden baslayan surukleme kutuyu oynatmasin.
-                self.grab = Some(if self.hit(p) == Some(Hit::Head) { p } else { (f32::NAN, 0.0) });
+    fn under(&self, _: &Ctx, p: (f32, f32)) -> u64 {
+        mark(&self.hit(p))
+    }
+    fn press(&mut self, _: &Ctx, p: (f32, f32)) -> Option<Action> {
+        let h = self.hit(p);
+        self.grab = (h == Some(Hit::Head)).then_some((p, false));
+        self.picking = self.writing(h) && self.focus;
+        self.lift = match h {
+            Some(Hit::Text(n) | Hit::Tick(n)) if !self.writing(h) && self.data.items.len() > 1 => {
+                let y = self.rows.iter().find(|r| r.0 == n).map_or(p.1, |r| r.1.y);
+                Some(Lift { n, from: p, grip: p.1 - y, y: 0.0, on: false })
             }
-            Some(g) if g.0.is_nan() => {}
-            Some(g) => {
+            _ => None,
+        };
+        if self.picking {
+            self.field().point(p, false);
+        }
+        None
+    }
+    fn drag(&mut self, ctx: &Ctx, p: (f32, f32)) -> Option<Action> {
+        if self.picking {
+            self.field().point(p, true);
+        }
+        if self.lift.as_ref().is_some_and(|l| !l.on && (p.0 - l.from.0).hypot(p.1 - l.from.1) > 5.0) {
+            let n = self.data.items.len();
+            // Yazilan not varsa once o kaydedilir; bos birakilip silindiyse siralar kaymistir.
+            if self.edit.is_some() && self.commit(ctx) && self.data.items.len() != n {
+                self.lift = None;
+                return self.save();
+            }
+            self.lift = self.lift.take().map(|l| Lift { on: true, ..l });
+        }
+        if self.lift.as_ref().is_some_and(|l| l.on) {
+            self.slide(p);
+        }
+        if let Some((g, moved)) = &mut self.grab {
+            // Titreyen el kutuyu oynatmasin.
+            *moved |= (p.0 - g.0).hypot(p.1 - g.1) > 3.0;
+            if *moved {
                 self.pos = (self.pos.0 + p.0 - g.0, self.pos.1 + p.1 - g.1);
                 self.clamp(ctx);
-                self.moved = true;
             }
         }
         None
     }
     fn moved(&mut self) -> bool {
-        self.grab.is_some() && self.moved
+        self.picking || self.grab.is_some_and(|g| g.1) || self.lift.as_ref().is_some_and(|l| l.on)
+    }
+    fn cancel(&mut self, ctx: &Ctx) {
+        self.picking = false;
+        if self.lift.take().is_some_and(|l| l.on) {
+            // Yarim kalan siralama geri alinir.
+            self.changed(ctx);
+        }
+        if self.grab.take().is_some_and(|g| g.1) {
+            self.data.pos = Some(self.pos);
+        }
     }
     fn click(&mut self, ctx: &Ctx, p: (f32, f32), b: Button) -> Option<Action> {
-        self.grab = None;
-        if std::mem::take(&mut self.moved) {
+        if std::mem::take(&mut self.picking) {
+            return None;
+        }
+        if self.lift.take().is_some_and(|l| l.on) {
+            return self.save();
+        }
+        if self.grab.take().is_some_and(|g| g.1) {
             self.data.pos = Some(self.pos);
             return self.save();
         }
@@ -245,16 +386,23 @@ impl Surface for NoteBox {
         if b != Button::Left {
             return None;
         }
-        // Yazarken baska bir yere tiklandi: yazilan kaybolmasin.
-        let editing = self.edit;
-        let wrote = h != Some(Hit::Input) && h != Some(Hit::Head) && editing.is_some() && self.commit(ctx);
-        self.focus = true;
-        // Bos birakilan not silindiyse siralar kaymistir; bu tiklamayi yok say.
+        // Kapanirken yazilanlari `focus` kaydeder.
+        if h == Some(Hit::Close) {
+            return Some(Action::ToggleNotes);
+        }
         let n = self.data.items.len();
+        // Yazarken baska bir yere tiklandi: yazilan kaybolmasin.
+        let wrote = h != Some(Hit::Head) && !self.writing(h) && self.edit.is_some() && self.commit(ctx);
+        self.focus = true;
+        // Bos birakilan not silindi, siralar kaydi: bu tiklama yanlis nota denk gelirdi.
+        if self.data.items.len() != n {
+            return self.save();
+        }
         match h {
-            Some(Hit::Close) => return Some(Action::ToggleNotes),
+            Some(Hit::Undo) => return self.bring_back(),
             Some(Hit::Pin) => self.data.on_top = !self.data.on_top,
             Some(Hit::Clear) => {
+                self.remember();
                 let keep: Vec<bool> = self.data.items.iter().map(|i| !i.done).collect();
                 let mut k = keep.iter();
                 self.data.items.retain(|_| *k.next().unwrap());
@@ -268,8 +416,11 @@ impl Surface for NoteBox {
             }
             Some(Hit::Delete(i)) if i < n => self.remove(i),
             Some(Hit::Text(i)) if i < n => {
-                self.input = self.data.items[i].text.clone();
-                self.edit = Some(i);
+                if !self.writing(h) {
+                    let mut f = Field::with(LONG, &self.data.items[i].text);
+                    f.point(p, false);
+                    self.edit = Some((i, f));
+                }
                 return if wrote { self.save() } else { None };
             }
             _ => return if wrote { self.save() } else { None },
@@ -283,21 +434,28 @@ impl Surface for NoteBox {
     fn focus(&mut self, ctx: &Ctx, on: bool) -> Option<Action> {
         self.focus = on;
         // Baska pencereye gecince duzenleme kaydedilir; yeni not taslagi yerinde kalir.
-        if !on && self.edit.is_some() && self.commit(ctx) {
-            return self.save();
+        if on {
+            return None;
         }
-        None
+        let wrote = self.edit.is_some() && self.commit(ctx);
+        let new = self.data.draft != self.draft.text();
+        self.data.draft = self.draft.text().into();
+        if wrote || new { self.save() } else { None }
     }
     fn key(&mut self, ctx: &Ctx, k: Key) -> Option<Action> {
         match k {
             Key::Enter => return if self.commit(ctx) { self.save() } else { None },
             Key::Esc => {
-                self.input.clear();
-                self.edit = None;
+                if self.edit.take().is_none() {
+                    self.draft.clear();
+                }
             }
-            Key::Back => drop(self.input.pop()),
-            Key::Char(c) if !c.is_control() && self.input.chars().count() < 300 => self.input.push(c),
-            _ => {}
+            Key::Edit(Edit::Undo) => return self.bring_back(),
+            k => {
+                if let Some(Typed::Copy(t, _)) = self.field().key(k) {
+                    return Some(Action::Clip(t));
+                }
+            }
         }
         None
     }
@@ -306,17 +464,23 @@ impl Surface for NoteBox {
         let accent = ctx.cfg.accent;
         let max = (W - 16.0 - 34.0 - 30.0) * c.s;
         let mut lines: Vec<Vec<Line>> = Vec::with_capacity(self.data.items.len());
+        let editing = self.edit.as_ref().map(|e| e.0);
+        // Duzenlenen notun tamami gorunur.
+        let parts = self.edit.as_ref().map(|(_, f)| c.text.breaks(f.text(), SIZE * c.s, Weight::Medium, max)).unwrap_or_default();
         // Duzenlenirken saat satiri da yazilanla birlikte degisir.
         let when: Vec<Option<String>> = (self.data.items.iter().enumerate())
-            .map(|(n, i)| remind::find(if self.edit == Some(n) { &self.input } else { &i.text }).map(remind::label))
+            .map(|(n, i)| {
+                let t = self.edit.as_ref().filter(|e| e.0 == n).map_or(i.text.as_str(), |e| e.1.text());
+                remind::find(t).map(remind::label)
+            })
             .collect();
         for (n, i) in self.data.items.iter().enumerate() {
             // Saat kendi satirinda durur; duzenlerken yazinin tamami gorunur.
             let short = if when[n].is_some() { remind::title(&i.text) } else { i.text.clone() };
-            let t = if self.edit == Some(n) { &self.input } else { &short };
-            lines.push(c.text.wrap(t, SIZE * c.s, Weight::Medium, max, 5));
+            lines.push(if editing == Some(n) { Vec::new() } else { c.text.wrap(&short, SIZE * c.s, Weight::Medium, max, 5) });
         }
-        let tall = |n: usize| lines[n].len() as f32 * LINE + 14.0 + if when[n].is_some() { WHEN } else { 0.0 };
+        let count = |n: usize| if editing == Some(n) { parts.len() } else { lines[n].len() };
+        let tall = |n: usize| count(n) as f32 * LINE + 14.0 + if when[n].is_some() { WHEN } else { 0.0 };
         // Sondan geriye sayarak kaydirilabilecek en son satiri bul.
         let (mut last, mut sum) = (lines.len(), 0.0);
         while last > 0 && sum + tall(last - 1) <= LIST {
@@ -325,6 +489,7 @@ impl Surface for NoteBox {
         }
         self.scroll = self.scroll.min(last);
         let mut used = 0.0;
+        let lift = self.lift.as_ref().filter(|l| l.on).map(|l| (l.n, l.y));
         let mut shown = Vec::new();
         for n in self.scroll..lines.len() {
             if used + tall(n) > LIST {
@@ -341,6 +506,7 @@ impl Surface for NoteBox {
         self.height.to(h);
         for (n, a) in self.anim.iter_mut().enumerate() {
             match shown.iter().find(|s| s.0 == n) {
+                Some(_) if lift.is_some_and(|l| l.0 == n) => a.y.jump(lift.unwrap().1),
                 Some((_, y)) => a.place(*y),
                 None => a.y = Spring::new(f32::NAN, 0.28, 0.1),
             }
@@ -372,14 +538,20 @@ impl Surface for NoteBox {
         if self.any_done() {
             button(c, Self::clear_at(r), Icon::Trash, Hit::Clear, WHITE.a(0.6));
         }
+        if self.undo.is_some() {
+            button(c, self.undo_at(r), Icon::Undo, Hit::Undo, WHITE.a(0.8));
+        }
 
         self.rows.clear();
         if lines.is_empty() {
             c.label("Liste boş. Aşağıya yaz, Enter'a bas.", r.x + 18.0, r.y + HEAD + 16.0, 12.5, Weight::Medium, WHITE.a(0.5));
         }
+        let place = |n: usize, y: f32| Rect::new(r.x + 8.0, r.y + HEAD + y, r.w - 16.0, tall(n));
+        self.rows.extend(shown.iter().map(|(n, y)| (*n, place(*n, *y))));
+        // Tutulan satir digerlerinin ustunde durur.
+        shown.sort_by_key(|s| lift.is_some_and(|l| l.0 == s.0));
         for (n, y) in shown {
-            let mut q = Rect::new(r.x + 8.0, r.y + HEAD + y, r.w - 16.0, tall(n));
-            self.rows.push((n, q));
+            let mut q = place(n, y);
             let rise = self.anim[n].rise.x;
             q.y = r.y + HEAD + self.anim[n].y.x;
             q.x -= (1.0 - rise) * 18.0;
@@ -389,11 +561,15 @@ impl Surface for NoteBox {
                 continue;
             }
             let (anim, rows, focus) = (&self.anim, &lines, self.focus);
-            let edit = self.edit;
+            let edit = &mut self.edit;
             c.with_alpha(fade, |c| {
                 let over = matches!(hot, Some(Hit::Tick(m) | Hit::Text(m) | Hit::Delete(m)) if m == n);
-                let editing = edit == Some(n);
-                if over || editing {
+                let editing = editing == Some(n);
+                if lift.is_some_and(|l| l.0 == n) {
+                    let t = ctx.cfg.tint;
+                    c.fill(q, 11.0, Rgba(t.0, t.1, t.2, 0.9));
+                    c.fill(q, 11.0, WHITE.a(0.16));
+                } else if over || editing {
                     c.fill(q, 11.0, WHITE.a(if editing { 0.13 } else { 0.07 }));
                 }
                 let t = anim[n].tick.x;
@@ -416,13 +592,11 @@ impl Surface for NoteBox {
                         c.fill(Rect::new(q.x + 36.0, y, w, 1.3), 0.6, WHITE.a(0.55));
                     }
                 }
-                if editing && focus {
-                    let l = rows[n].last().unwrap();
-                    let y = first + (rows[n].len() - 1) as f32 * LINE;
-                    c.fill(Rect::new(q.x + 37.5 + l.width / c.s, y - 8.0, 1.6, 16.0), 0.8, accent);
+                if let (true, Some((_, f))) = (editing, edit) {
+                    f.paint_lines(c, &Ink { size: SIZE, weight: Weight::Medium, col: ink, accent, focus }, &parts, q.x + 36.0, first, LINE);
                 }
                 if let Some(w) = &when[n] {
-                    let y = first + rows[n].len() as f32 * LINE - 1.0;
+                    let y = first + count(n) as f32 * LINE - 1.0;
                     let k = 1.0 - 0.6 * t.clamp(0.0, 1.0);
                     c.icon(Icon::Alarm, (q.x + 42.0, y), 12.0, accent.a(k));
                     c.label(w, q.x + 52.0, y + 0.5, 11.5, Weight::SemiBold, accent.a(k));
@@ -439,24 +613,11 @@ impl Surface for NoteBox {
         c.fill(q, 12.0, WHITE.a(if typing && self.focus { 0.12 } else { 0.07 }));
         c.icon(Icon::Plus, (q.x + 17.0, q.cy()), 13.0, WHITE.a(0.6));
         let x = q.x + 32.0;
-        if typing && !self.input.is_empty() {
-            // Uzun yazarken hep son yazilan kisim gorunsun.
-            let room = (q.w - 46.0) * c.s;
-            let mut from = 0;
-            let mut l = c.text.line(&self.input, SIZE * c.s, Weight::Medium);
-            while l.width > room {
-                from += self.input[from..].chars().next().map_or(1, |c| c.len_utf8());
-                l = c.text.line(&self.input[from..], SIZE * c.s, Weight::Medium);
-            }
-            c.draw(&l, x, q.cy(), WHITE);
-            if self.focus {
-                c.fill(Rect::new(x + l.width / c.s + 1.5, q.cy() - 8.0, 1.6, 16.0), 0.8, accent);
-            }
+        let k = Ink { size: SIZE, weight: Weight::Medium, col: WHITE, accent, focus: typing && self.focus };
+        if self.draft.is_empty() {
+            hint(c, &k, "Yeni iş, örnek: 18:00 kargo", x, q.cy(), q.w - 40.0);
         } else {
-            if typing && self.focus {
-                c.fill(Rect::new(x, q.cy() - 8.0, 1.6, 16.0), 0.8, accent);
-            }
-            c.label("Yeni iş, örnek: 18:00 kargo", x + 5.0, q.cy(), 13.0, Weight::Medium, WHITE.a(0.45));
+            self.draft.paint(c, &k, x, q.cy(), q.w - 44.0);
         }
     }
 }
@@ -464,6 +625,7 @@ impl Surface for NoteBox {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::Go;
 
     fn ctx() -> Ctx {
         let mut c = Ctx::empty((1920.0, 1080.0));
@@ -487,6 +649,7 @@ mod tests {
         assert!(n.data.items[0].done);
         // Yaziyi duzenleyip baska satiri tiklemek duzenlemeyi kaydeder.
         n.click(&c, (120.0, 110.0), Button::Left);
+        n.key(&c, Key::Edit(Edit::Go(Go::End, false)));
         write(&mut n, &c, "!");
         n.click(&c, (40.0, 80.0), Button::Left);
         assert_eq!(n.data.items[1].text, "iki!");
@@ -505,11 +668,72 @@ mod tests {
         let mut n = NoteBox::new(&c);
         n.height.jump(300.0);
         let x = n.pos.0;
-        n.drag(&c, (60.0, 30.0));
+        n.press(&c, (60.0, 30.0));
+        assert!(!n.moved());
         n.drag(&c, (40.0, 50.0));
         assert_eq!(n.pos.0, x - 20.0);
         n.drag(&c, (-9000.0, -9000.0));
         assert_eq!(n.pos, (0.0, 0.0));
         assert!(matches!(n.click(&c, (0.0, 0.0), Button::Left), Some(Action::SaveNotes(d)) if d.pos == Some((0.0, 0.0))));
+    }
+
+    fn open(c: &Ctx) -> NoteBox {
+        let mut n = NoteBox::new(c);
+        n.height.jump(400.0);
+        n.rows = (0..n.data.items.len()).map(|i| (i, Rect::new(30.0, 70.0 + 32.0 * i as f32, 260.0, 32.0))).collect();
+        n
+    }
+
+    #[test]
+    fn surukleyince_siralanir() {
+        let c = ctx();
+        let mut n = open(&c);
+        n.press(&c, (120.0, 80.0));
+        n.drag(&c, (120.0, 83.0));
+        assert!(!n.moved(), "titreyen el siralamaz");
+        n.drag(&c, (120.0, 110.0));
+        assert!(n.moved() && n.data.items[1].text == "bir");
+        n.drag(&c, (120.0, 900.0));
+        assert!(matches!(n.click(&c, (120.0, 900.0), Button::Left), Some(Action::SaveNotes(d)) if d.items[0].text == "iki" && d.items.len() == 2));
+        // Yarida kalirsa eski sirasina doner.
+        let mut n = open(&c);
+        n.press(&c, (120.0, 110.0));
+        n.drag(&c, (120.0, 60.0));
+        assert_eq!(n.data.items[0].text, "iki");
+        n.cancel(&c);
+        assert_eq!(n.data.items[0].text, "bir");
+    }
+
+    #[test]
+    fn bosaltilan_notun_tiklamasi_komsusuna_gitmez() {
+        let c = ctx();
+        let mut n = open(&c);
+        n.click(&c, (120.0, 80.0), Button::Left);
+        n.key(&c, Key::Edit(Edit::All));
+        n.key(&c, Key::Back);
+        // Ayni satirin carpisi
+        n.click(&c, (285.0, 80.0), Button::Left);
+        assert!(n.data.items.len() == 1 && n.data.items[0].text == "iki");
+        // Geri alinca ikisi de gelir.
+        assert!(matches!(n.key(&c, Key::Edit(Edit::Undo)), Some(Action::SaveNotes(d)) if d.items.len() == 2));
+        assert!(n.key(&c, Key::Edit(Edit::Undo)).is_none());
+    }
+
+    #[test]
+    fn taslak_ve_duzenleme_kaybolmaz() {
+        let mut c = ctx();
+        let mut n = open(&c);
+        write(&mut n, &c, "yarım");
+        n.click(&c, (120.0, 80.0), Button::Left);
+        n.key(&c, Key::Edit(Edit::Go(Go::End, false)));
+        write(&mut n, &c, "x");
+        assert_eq!(n.draft.text(), "yarım");
+        // Kapatirken pencere katmani once odagi birakir.
+        assert!(matches!(n.click(&c, (NoteBox::close_at(n.panel()).cx(), NoteBox::close_at(n.panel()).cy()), Button::Left), Some(Action::ToggleNotes)));
+        let Some(Action::SaveNotes(d)) = n.focus(&c, false) else { panic!() };
+        assert!(d.items[0].text == "birx" && d.draft == "yarım");
+        c.state.notes = Notes::parse(&d.render());
+        assert_eq!(NoteBox::new(&c).draft.text(), "yarım");
+        assert!(n.focus(&c, false).is_none(), "degismeyen yeniden yazilmaz");
     }
 }

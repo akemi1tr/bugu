@@ -68,6 +68,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             push(ev);
             LRESULT(0)
         }
+        // Gizli merkez penceresi (saydam degildir) Alt+F4 ile kapanmaz; o tus baska programa niyetlidir.
+        WM_SYSKEYDOWN if wp.0 == VK_F4 && GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_LAYERED.0 == 0 => LRESULT(0),
         WM_SYSCHAR | WM_SYSKEYDOWN if wp.0 != VK_F4 => LRESULT(0),
         _ => {
             if msg != WM_PAINT && msg != WM_NCHITTEST && msg != WM_SETCURSOR {
@@ -94,15 +96,16 @@ pub fn register_class() {
     }
 }
 
-pub fn create(ex: WINDOW_EX_STYLE) -> windows::core::Result<HWND> {
+/// `at`: duracagi ekranin kosesi. Baska olcekli ekrandan tasinirsa Windows olcek degisti sanir.
+pub fn create(ex: WINDOW_EX_STYLE, at: (i32, i32)) -> windows::core::Result<HWND> {
     unsafe {
         CreateWindowExW(
             ex,
             w!("BuguPencere"),
             w!("Buğu"),
             WS_POPUP,
-            0,
-            0,
+            at.0,
+            at.1,
             0,
             0,
             None,
@@ -183,6 +186,15 @@ pub struct Win {
     life: Appear,
     pub tracking: bool,
     pub pressed: bool,
+    /// Basilan sey (`Surface::under`); baska yerde birakilirsa tiklama sayilmaz.
+    pub held: u64,
+    /// Klavyeyle gelinen yer (`Surface::spots` sirasi) ve farenin o anki yeri
+    pub focus: Option<usize>,
+    pub mouse: (i32, i32),
+    /// Dokunmatik yuzey tekerlegi kucuk parcalar halinde yollar; tam adim olana kadar birikir.
+    pub wheel: i32,
+    /// Emoji iki parca gelir; ilki burada bekler.
+    pub high: u32,
     /// Ekrandaki sol ust kose, fiziksel piksel.
     pub pos: (i32, i32),
     dib: Option<Dib>,
@@ -193,7 +205,7 @@ pub struct Win {
 }
 
 impl Win {
-    pub fn new(surf: Box<dyn Surface>, panel: Option<Panel>, ctx: &Ctx) -> windows::core::Result<Self> {
+    pub fn new(surf: Box<dyn Surface>, panel: Option<Panel>, ctx: &Ctx, at: (i32, i32)) -> windows::core::Result<Self> {
         let floating = surf.floating(ctx);
         let mut ex = WS_EX_LAYERED | WS_EX_TOOLWINDOW;
         if floating != Some(false) {
@@ -214,9 +226,9 @@ impl Win {
             None if b.y > ctx.screen.1 / 2.0 => FROM_LOW,
             None => FROM_TOP,
         });
-        let hwnd = create(ex)?;
-        if surf.takes_files() {
-            super::shelf::accept(hwnd);
+        let hwnd = create(ex, at)?;
+        if let Some(d) = surf.takes_files() {
+            super::shelf::accept(hwnd, d);
         }
         Ok(Self {
             life,
@@ -232,6 +244,11 @@ impl Win {
             card: false,
             tracking: false,
             pressed: false,
+            held: 0,
+            focus: None,
+            mouse: (i32::MIN, 0),
+            wheel: 0,
+            high: 0,
             pos: (0, 0),
             dib: None,
             cache: GlassCache::default(),
@@ -240,8 +257,8 @@ impl Win {
         })
     }
 
-    pub fn card(surf: Box<dyn Surface>, ctx: &Ctx) -> windows::core::Result<Self> {
-        let mut w = Self::new(surf, None, ctx)?;
+    pub fn card(surf: Box<dyn Surface>, ctx: &Ctx, at: (i32, i32)) -> windows::core::Result<Self> {
+        let mut w = Self::new(surf, None, ctx, at)?;
         w.card = true;
         w.life = Appear::new(12.0);
         Ok(w)
@@ -298,6 +315,9 @@ impl Win {
         let px = unsafe { std::slice::from_raw_parts_mut(d.bits, (w * h * 4) as usize) };
         if let Some(mut c) = Canvas::new(px, w, h, ctx.scale, local, text, &mut self.cache) {
             self.surf.paint(ctx, &mut c);
+            if let Some(s) = self.focus.and_then(|n| self.surf.spots(ctx).get(n).copied()) {
+                c.outline(s.at.inset(-1.5), 14.0_f32.min(s.at.h / 2.0 + 1.5), 2.0, ctx.cfg.accent);
+            }
         }
     }
 
@@ -377,7 +397,7 @@ impl Win {
 impl Drop for Win {
     fn drop(&mut self) {
         unsafe {
-            if self.surf.takes_files() {
+            if self.surf.takes_files().is_some() {
                 super::shelf::refuse(self.hwnd);
             }
             let _ = DestroyWindow(self.hwnd);

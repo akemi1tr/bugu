@@ -1,6 +1,7 @@
 //! Hizli arama: yaz, Enter'a bas, acilsin.
 
-use super::{panel_glass, Button, Key, Surface, PAD};
+use super::field::{hint, Field, Ink, Typed};
+use super::{mark, panel_glass, Button, Key, Surface, PAD};
 use crate::calc::{self, Answer};
 use crate::gfx::{Canvas, Rect, Rgba, WHITE};
 use crate::icons::Icon;
@@ -9,16 +10,20 @@ use crate::text::Weight;
 
 const W: f32 = 560.0;
 pub const HEAD: f32 = 58.0;
-const ROW: f32 = 46.0;
+pub const ROW: f32 = 46.0;
 const MAX: usize = 7;
 
 pub struct Launcher {
-    query: String,
+    query: Field,
+    /// En fazla kac satir sigar
+    pub max: usize,
     /// Yazilan bir hesapsa sonucu; ilk satirda durur.
     sum: Option<Answer>,
     found: Vec<Entry>,
     sel: usize,
     asked: Vec<String>,
+    /// Yazi kutusunda fareyle seciliyor
+    held: bool,
 }
 
 /// Turkce harfleri sadelestirir: "Çizim" -> "cizim", "IŞIK" -> "isik".
@@ -81,18 +86,22 @@ pub fn search(all: &[Entry], query: &str, max: usize) -> Vec<Entry> {
 
 impl Launcher {
     pub fn new(ctx: &Ctx) -> Self {
-        let mut l = Self { query: String::new(), sum: None, found: Vec::new(), sel: 0, asked: Vec::new() };
+        let mut l = Self { query: Field::new(60), max: MAX + 1, sum: None, found: Vec::new(), sel: 0, asked: Vec::new(), held: false };
         l.refresh(ctx);
         l
     }
     fn refresh(&mut self, ctx: &Ctx) {
-        self.sum = calc::answer(&self.query);
-        self.found = search(&ctx.state.entries, &self.query, MAX - self.sum.is_some() as usize);
+        self.sum = calc::answer(self.query.text());
+        self.found = search(&ctx.state.entries, self.query.text(), MAX.min(self.max - 1) - self.sum.is_some() as usize);
         self.sel = self.sel.min(self.rows().saturating_sub(1));
     }
     /// Son satir her zaman "dosyalarda ara".
     fn rows(&self) -> usize {
-        self.sum.is_some() as usize + self.found.len() + !self.query.trim().is_empty() as usize
+        self.sum.is_some() as usize + self.found.len() + !self.words().is_empty() as usize
+    }
+    /// Yazilanin basindaki ve sonundaki bosluklar atilmis hali
+    fn words(&self) -> &str {
+        self.query.text().trim()
     }
     fn panel(&self) -> Rect {
         let n = self.rows();
@@ -120,8 +129,20 @@ impl Launcher {
         };
         match self.found.get(n) {
             Some(e) => Some(Action::Launch(e.target.clone())),
-            None if n == self.found.len() && !self.query.trim().is_empty() => Some(Action::FindFiles(self.query.trim().to_string())),
+            None if n == self.found.len() && !self.words().is_empty() => Some(Action::FindFiles(self.words().to_string())),
             None => None,
+        }
+    }
+    /// Bu satirin sag tik menusu.
+    pub fn menu(&self, n: usize) -> Option<Action> {
+        let e = self.found.get(n.checked_sub(self.sum.is_some() as usize)?)?;
+        Some(Action::EntryMenu(e.name.clone(), e.target.clone()))
+    }
+    /// Yazi kutusuna basildiysa imlec oraya gelir, surukledikce secer.
+    pub fn grab(&mut self, r: Rect, p: (f32, f32)) {
+        self.held = !self.query.is_empty() && Rect::new(r.x, r.y, r.w, HEAD).has(p);
+        if self.held {
+            self.query.point(p, false);
         }
     }
     /// Yeni gorunen sonuclarin simgelerini iste.
@@ -167,28 +188,54 @@ impl Surface for Launcher {
         }
         false
     }
+    fn under(&self, _: &Ctx, p: (f32, f32)) -> u64 {
+        mark(&self.at(self.panel(), p))
+    }
+    fn press(&mut self, _: &Ctx, p: (f32, f32)) -> Option<Action> {
+        self.grab(self.panel(), p);
+        None
+    }
+    fn drag(&mut self, _: &Ctx, p: (f32, f32)) -> Option<Action> {
+        if self.held {
+            self.query.point(p, true);
+        }
+        None
+    }
+    fn moved(&mut self) -> bool {
+        self.held
+    }
+    fn cancel(&mut self, _: &Ctx) {
+        self.held = false;
+    }
     fn click(&mut self, _: &Ctx, p: (f32, f32), b: Button) -> Option<Action> {
+        if std::mem::take(&mut self.held) {
+            return None;
+        }
         let n = self.at(self.panel(), p)?;
-        if b == Button::Left { self.open(n) } else { None }
+        match b {
+            Button::Left => self.open(n),
+            Button::Right => self.menu(n),
+            Button::Middle => None,
+        }
     }
     fn key(&mut self, ctx: &Ctx, k: Key) -> Option<Action> {
         let n = self.rows();
         match k {
             Key::Esc => return Some(Action::ClosePanel),
             Key::Enter => return self.open(self.sel),
-            Key::Down if n > 0 => self.sel = (self.sel + 1) % n,
-            Key::Up if n > 0 => self.sel = (self.sel + n - 1) % n,
-            Key::Back => {
-                self.query.pop();
-                self.sel = 0;
-                self.refresh(ctx);
-            }
-            Key::Char(c) if !c.is_control() && self.query.chars().count() < 60 => {
-                self.query.push(c);
-                self.sel = 0;
-                self.refresh(ctx);
-            }
-            _ => {}
+            Key::Down | Key::Tab(false) if n > 0 => self.sel = (self.sel + 1) % n,
+            Key::Up | Key::Tab(true) if n > 0 => self.sel = (self.sel + n - 1) % n,
+            k => match self.query.key(k) {
+                None | Some(Typed::Moved) => {}
+                Some(Typed::Copy(t, false)) => return Some(Action::Clip(t)),
+                Some(t) => {
+                    self.sel = 0;
+                    self.refresh(ctx);
+                    if let Typed::Copy(t, _) = t {
+                        return Some(Action::Clip(t));
+                    }
+                }
+            },
         }
         self.icons(ctx)
     }
@@ -206,17 +253,15 @@ impl Surface for Launcher {
 
 /// Baslat menusu de ayni kutuyu ve ayni sonuclari cizer.
 impl Launcher {
-    pub fn paint_head(&self, ctx: &Ctx, c: &mut Canvas, r: Rect) {
+    pub fn paint_head(&mut self, ctx: &Ctx, c: &mut Canvas, r: Rect) {
         let y = r.y + HEAD / 2.0;
         c.icon(Icon::Search, (r.x + 30.0, y), 20.0, WHITE.a(0.8));
         let x = r.x + 54.0;
+        let k = Ink { size: 18.0, weight: Weight::SemiBold, col: WHITE, accent: ctx.cfg.accent, focus: true };
         if self.query.is_empty() {
-            c.fill(Rect::new(x, y - 11.0, 2.0, 22.0), 1.0, ctx.cfg.accent);
-            c.label("Uygulama ara ya da hesapla…", x + 7.0, y, 18.0, Weight::Medium, WHITE.a(0.42));
+            hint(c, &k, "Uygulama ara ya da hesapla…", x, y, r.w - 80.0);
         } else {
-            let w = c.label_fit(&self.query, x, y, 18.0, Weight::SemiBold, WHITE, r.w - 90.0);
-            let space = if self.query.ends_with(' ') { 5.0 } else { 0.0 };
-            c.fill(Rect::new(x + w + 2.0 + space, y - 11.0, 2.0, 22.0), 1.0, ctx.cfg.accent);
+            self.query.paint(c, &k, x, y, r.w - 84.0);
         }
     }
     pub fn paint_rows(&self, ctx: &Ctx, c: &mut Canvas, r: Rect) {
@@ -243,15 +288,12 @@ impl Launcher {
             }
             match self.found.get(n - self.sum.is_some() as usize) {
                 Some(e) => {
-                    match ctx.state.entry_icons.get(&e.target) {
-                        Some(m) => c.image(m.as_ref().as_ref(), i, 0.0),
-                        None => c.fill(i, 8.0, WHITE.a(0.10)),
-                    }
+                    super::app_icon(c, ctx.state.entry_icons.get(&e.target), ctx.state.no_icon.contains(&e.target), i);
                     c.label_fit(&e.name, q.x + 50.0, q.cy(), 15.0, Weight::SemiBold, ink, q.w - 100.0);
                 }
                 None => {
                     c.icon(Icon::Files, (i.cx(), i.cy()), 20.0, WHITE.a(0.7));
-                    let s = format!("Dosyalarda ara: {}", self.query.trim());
+                    let s = format!("Dosyalarda ara: {}", self.words());
                     c.label_fit(&s, q.x + 50.0, q.cy(), 14.0, Weight::Medium, ink.a(0.85), q.w - 100.0);
                 }
             }

@@ -50,6 +50,8 @@ enum Fit {
     Stretch,
     /// Bire bir boyut, ortali.
     Center,
+    /// Tek resim butun ekranlara yayilir; her ekran kendi parcasini gosterir.
+    Span,
 }
 
 fn fill(f: &IWICImagingFactory, src: &IWICBitmapSource, w: u32, h: u32, cell: f32, fit: Fit, bg: u32) -> Option<Pixmap> {
@@ -60,7 +62,7 @@ fn fill(f: &IWICImagingFactory, src: &IWICBitmapSource, w: u32, h: u32, cell: f3
     }
     let (fw, fh) = (w as f32 / sw as f32, h as f32 / sh as f32);
     let (kx, ky) = match fit {
-        Fit::Cover => (fw.max(fh), fw.max(fh)),
+        Fit::Cover | Fit::Span => (fw.max(fh), fw.max(fh)),
         Fit::Contain => (fw.min(fh), fw.min(fh)),
         Fit::Stretch => (fw, fh),
         Fit::Center => (1.0 / cell, 1.0 / cell),
@@ -103,6 +105,7 @@ pub fn wallpaper(screen: RECT) -> Backdrop {
             fit = match d.GetPosition() {
                 Ok(DWPOS_FIT) => Fit::Contain,
                 Ok(DWPOS_STRETCH) => Fit::Stretch,
+                Ok(DWPOS_SPAN) => Fit::Span,
                 Ok(DWPOS_CENTER) | Ok(DWPOS_TILE) => Fit::Center,
                 _ => Fit::Cover,
             };
@@ -144,6 +147,16 @@ pub fn wallpaper(screen: RECT) -> Backdrop {
             .ok()?;
         let frame: IWICBitmapSource = d.GetFrame(0).ok()?.cast().ok()?;
         let c = Backdrop::CELL;
+        if fit == Fit::Span {
+            let m = |i| GetSystemMetrics(i);
+            let (vx, vy, vw, vh) = (m(SM_XVIRTUALSCREEN), m(SM_YVIRTUALSCREEN), m(SM_CXVIRTUALSCREEN), m(SM_CYVIRTUALSCREEN));
+            let cell = |v: i32| (v.max(0) as u32 / c) as i32;
+            let all = fill(&f, &frame, cell(vw).max(1) as u32, cell(vh).max(1) as u32, c as f32, fit, bg)?;
+            let (w, h) = ((w / c).clamp(1, all.width()), (h / c).clamp(1, all.height()));
+            let x = cell(screen.left - vx).min((all.width() - w) as i32);
+            let y = cell(screen.top - vy).min((all.height() - h) as i32);
+            return all.clone_rect(tiny_skia::IntRect::from_xywh(x, y, w, h)?);
+        }
         fill(&f, &frame, (w / c).max(1), (h / c).max(1), c as f32, fit, bg)
     };
     load(&path).or_else(|| load(&copy)).map_or_else(solid, Backdrop::new)
@@ -361,6 +374,16 @@ pub fn icon(target: &str, size: u32) -> Option<Pixmap> {
 }
 
 /// Kabuk ogesinin gorunen adi ("Hesap Makinesi").
+/// Uygulama listesindeki ogenin gosterdigi exe ve parametreleri; magaza uygulamasinda bostur.
+pub fn shell_link(target: &str) -> Link {
+    use windows::Win32::Storage::EnhancedStorage::{PKEY_Link_Arguments, PKEY_Link_TargetParsingPath};
+    unsafe {
+        let Ok(i) = SHCreateItemFromParsingName::<_, _, IShellItem2>(&HSTRING::from(target), None) else { return Link::default() };
+        let get = |k| i.GetString(k).map(take).unwrap_or_default();
+        Link { path: get(&PKEY_Link_TargetParsingPath), args: get(&PKEY_Link_Arguments), ..Default::default() }
+    }
+}
+
 pub fn display_name(target: &str) -> Option<String> {
     unsafe {
         let i: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(target), None).ok()?;

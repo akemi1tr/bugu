@@ -184,6 +184,10 @@ pub struct Notes {
     pub on_top: bool,
     /// Sol ust kose; None = sagdaki varsayilan yer.
     pub pos: Option<(f32, f32)>,
+    /// Hangi ekranda; 0 = ana ekran
+    pub screen: usize,
+    /// Yazilip henuz Enter'a basilmamis not
+    pub draft: String,
 }
 
 impl Notes {
@@ -196,9 +200,11 @@ impl Notes {
                 match w.next() {
                     Some("acik") => n.open = true,
                     Some("ustte") => n.on_top = true,
+                    Some("taslak") => n.draft = c.trim_start().trim_start_matches("taslak").trim().into(),
                     Some("konum") => {
                         let mut f = || w.next()?.parse::<f32>().ok().filter(|v| v.is_finite());
                         n.pos = f().zip(f());
+                        n.screen = f().map_or(0, |s| s.clamp(0.0, 9.0) as usize);
                     }
                     _ => {}
                 }
@@ -224,7 +230,10 @@ impl Notes {
             s += "#ustte\n";
         }
         if let Some((x, y)) = self.pos {
-            s += &format!("#konum {x:.0} {y:.0}\n");
+            s += &format!("#konum {x:.0} {y:.0} {}\n", self.screen);
+        }
+        if !self.draft.trim().is_empty() {
+            s += &format!("#taslak {}\n", self.draft.trim().replace(['\n', '\r'], " "));
         }
         for i in &self.items {
             s += &format!("[{}] {}\n", if i.done { 'x' } else { ' ' }, i.text.replace(['\n', '\r'], " "));
@@ -281,12 +290,16 @@ pub struct Toast {
     pub act: Option<Box<Action>>,
     /// Bilgisayar basinda kimse yoksa gorulene kadar beklesin (hatirlatma gibi).
     pub stay: bool,
+    /// Kullanicinin istedigi bir isin cevabi: ada cekilmisse bile cikip gosterir.
+    pub now: bool,
+    /// Sagdaki kucuk dugme ("10 dk ertele")
+    pub extra: Option<(String, Box<Action>)>,
 }
 
 impl Toast {
     #[cfg_attr(not(windows), allow(dead_code))]
     pub fn new(app: &str, title: impl Into<String>, body: impl Into<String>, glyph: Icon) -> Self {
-        Self { id: 0, app: app.into(), title: title.into(), body: body.into(), icon: None, glyph, act: None, stay: false }
+        Self { id: 0, app: app.into(), title: title.into(), body: body.into(), icon: None, glyph, act: None, stay: false, now: false, extra: None }
     }
     #[cfg_attr(not(windows), allow(dead_code))]
     pub fn on_click(mut self, a: Action) -> Self {
@@ -362,6 +375,8 @@ pub struct State {
     pub entries: Arc<Vec<Entry>>,
     /// Arama ve baslat menusunun simgeleri. Yeniden okumak saniyeler surebildigi icin durur (~1 MB).
     pub entry_icons: std::collections::HashMap<String, Arc<Pixmap>>,
+    /// Simgesi bulunamayanlar
+    pub no_icon: std::collections::HashSet<String>,
     /// 0..1; None = ekran parlaklik ayarini desteklemiyor.
     pub brightness: Option<f32>,
     pub dark: bool,
@@ -376,7 +391,11 @@ pub struct State {
     pub shelf: Vec<Item>,
     /// Adanin uzerinde suruklenen dosya sayisi
     pub dropping: Option<usize>,
+    /// Dock'un ustunde suruklenen dosyalar
+    pub carry: Vec<String>,
     pub toast: Option<Toast>,
+    /// Ses panel disindan her degistiginde artar; ada seridi gosterir.
+    pub loud: u32,
     /// Sirada bekleyen haber sayisi
     pub toasts_more: usize,
     pub game: bool,
@@ -423,6 +442,7 @@ impl Default for State {
             sys: Sys::default(),
             entries: Arc::default(),
             entry_icons: Default::default(),
+            no_icon: Default::default(),
             brightness: None,
             dark: true,
             notes: Notes::default(),
@@ -434,7 +454,9 @@ impl Default for State {
             timer: None,
             shelf: Vec::new(),
             dropping: None,
+            carry: Vec::new(),
             toast: None,
+            loud: 0,
             toasts_more: 0,
             game: false,
             voices: Vec::new(),
@@ -456,6 +478,8 @@ pub struct Ctx {
     /// O an cizilen ekran, mantiksal birimlerle.
     pub screen: (f32, f32),
     pub scale: f32,
+    /// Sigmadigi icin kucultulen parcada 1'den azdir; `scale` ve `screen` buna gore verilir.
+    pub fit: f32,
     /// O ekranin ustu dolu: bar ve panelleri dock'un hizasinda, sag altta durur.
     pub low: bool,
     pub now: Instant,
@@ -470,6 +494,7 @@ impl Ctx {
             back: Backdrop::plain(80, 80, crate::gfx::BLACK),
             screen,
             scale: 1.0,
+            fit: 1.0,
             low: false,
             now: Instant::now(),
         }
@@ -499,6 +524,17 @@ pub enum Power {
     Lock,
     Sleep,
     Restart,
+    Off,
+}
+
+/// Dock'ta yeni yer: verilen anahtardan once, None = bolumun sonuna.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Spot {
+    /// Sabitlerin arasina
+    Pin(Option<String>),
+    /// Acik uygulamalarin arasina
+    Rest(Option<String>),
+    /// Sabitlerden cikar
     Off,
 }
 
@@ -554,6 +590,8 @@ pub enum Action {
     /// Ayar sayfasi ya da dosya ac
     Open(String),
     ToastOpen,
+    /// Haberin sagdaki dugmesi
+    ToastExtra,
     ToastClose,
     ToggleGame,
     /// Mikrofonun seviyesi
@@ -570,7 +608,17 @@ pub enum Action {
     /// Yeni pencere/kopya ac.
     AppNew(String),
     AppMenu(String),
+    /// Baslat menusundeki ya da aramadaki uygulamanin sag tik menusu: (ad, hedef)
+    EntryMenu(String, String),
     MainMenu,
+    /// Dock'ta suruklenen uygulama buraya birakildi.
+    DockPlace(String, Spot),
+    /// Bu dosyalari (exe, kisayol) dock'a sabitle; verilen anahtardan once, None = sona.
+    PinFiles(Vec<String>, Option<String>),
+    /// Dosyalari bu programla ac.
+    OpenWith(String, Vec<String>),
+    /// Pencere onizlemesini kapat.
+    HideCard,
     MediaPrev,
     MediaToggle,
     MediaNext,
@@ -585,8 +633,14 @@ pub enum Action {
     ToggleLyrics,
     /// Ekrandan yer sectirip icindeki yaziyi kopyala
     ReadScreen,
-    /// Panoya yaz
+    /// Panoya yaz ve haber ver
     Copy(String),
+    /// Bu notu biraz sonra yine hatirlat
+    Snooze(String),
+    /// Not kutusunu ac ve bu yaziyla basla
+    NoteFrom(String),
+    /// Panoya sessizce yaz (yazi kutusunda Ctrl+C)
+    Clip(String),
     /// Hatirlatmadaki isi bitmis say
     FinishNote(String),
 }
@@ -621,6 +675,8 @@ mod tests {
             open: true,
             on_top: false,
             pos: Some((1500.0, 80.0)),
+            screen: 1,
+            draft: "yarım kalan".into(),
         };
         assert_eq!(Notes::parse(&n.render()), n);
         // Elle yazilmis duz satirlar da not sayilir.

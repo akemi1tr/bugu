@@ -26,6 +26,12 @@ impl Spring {
         self.v = 0.0;
     }
 
+    /// Elle tasinirken: hedefi degistirmeden bu yere koyar.
+    pub fn put(&mut self, x: f32) {
+        self.x = x;
+        self.v = 0.0;
+    }
+
     pub fn moving(&self) -> bool {
         (self.x - self.target).abs() > 0.001 || self.v.abs() > 0.01
     }

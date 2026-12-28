@@ -138,6 +138,7 @@ pub fn demo(screen: (u32, u32), scale: f32, text: &mut Text) -> (Ctx, Pixmap) {
         back,
         screen: (screen.0 as f32 / scale, screen.1 as f32 / scale),
         scale,
+        fit: 1.0,
         low: false,
         now: Instant::now(),
     };
@@ -314,8 +315,8 @@ pub fn main() {
                     3 => (c.state.media, c.state.timer, c.state.shelf) = (song.clone(), Some(Timer::new(Kind::Count, 10, ago(137))), shelf[..3].to_vec()),
                     4 => c.state.shelf = shelf[..2].to_vec(),
                     5 => c.state.dropping = Some(3),
-                    6 => c.state.toast = Some(Toast { id: 1, app: "Sohbet".into(), title: "Ayşe".into(), body: "Akşam geliyor musun? Bilet aldım, yedide kapıda ol, geç kalırsan ararım".into(), icon: c.state.apps[3].icon.clone(), glyph: Icon::Bell, act: None, stay: false }),
-                    7 => (c.state.toast, c.state.toasts_more) = (Some(Toast { id: 2, app: "Odak".into(), title: "Mola vakti, 5 dakika".into(), body: String::new(), icon: None, glyph: Icon::Coffee, act: None, stay: false }), 2),
+                    6 => c.state.toast = Some(Toast { id: 1, app: "Sohbet".into(), title: "Ayşe".into(), body: "Akşam geliyor musun? Bilet aldım, yedide kapıda ol, geç kalırsan ararım".into(), icon: c.state.apps[3].icon.clone(), glyph: Icon::Bell, act: None, stay: false, now: false, extra: None }),
+                    7 => (c.state.toast, c.state.toasts_more) = (Some(Toast { id: 2, app: "Odak".into(), title: "Mola vakti, 5 dakika".into(), body: String::new(), icon: None, glyph: Icon::Coffee, act: None, stay: false, now: false, extra: None }), 2),
                     8 => open = Some(1),
                     9 => (c.state.timer, open) = (Some(Timer::new(Kind::Focus, 25, ago(400))), Some(1)),
                     10 => (c.state.timer, open) = (Some(Timer::new(Kind::Count, 90, ago(137))), Some(1)),

@@ -18,10 +18,10 @@ pub struct Thumb {
 
 impl Thumb {
     /// Goruntu alinamiyorsa (simge durumundaki bazi pencereler gibi) None; kart simge gosterir.
-    pub fn new(id: isize) -> Option<Self> {
+    pub fn new(id: isize, at: (i32, i32)) -> Option<Self> {
         unsafe {
             let ex = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE;
-            let mut t = Self { id, ratio: 1.5, host: create(ex).ok()?, link: 0, last: None };
+            let mut t = Self { id, ratio: 1.5, host: create(ex, at).ok()?, link: 0, last: None };
             // Windows 11'de koseler yuvarlak olsun; Windows 10 bunu yok sayar.
             let (round, none) = (DWMWCP_ROUND, DWMWA_COLOR_NONE);
             let _ = DwmSetWindowAttribute(t.host, DWMWA_WINDOW_CORNER_PREFERENCE, &round as *const _ as *const _, 4);

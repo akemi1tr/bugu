@@ -1,7 +1,7 @@
 //! Ust bar: solda etkin uygulama, sagda durum simgeleri ve saat. Buyuk bir uygulama ekranin
 //! ustunu kaplayinca durum cubugu dock'un hizasina, sag alta iner.
 
-use super::{dock, Button, Surface, PAD, PILL, TOP};
+use super::{dock, edge, mark, Button, Surface, PAD, PILL, TOP};
 use crate::anim::Spring;
 use crate::gfx::{Canvas, Rect, Rgba, WHITE};
 use crate::icons::Icon;
@@ -20,6 +20,8 @@ pub struct Active {
     width: Spring,
     fade: Spring,
     shown: String,
+    /// Simge addan sonra gelebilir; adresi degisince yeniden cizilir.
+    icon: usize,
     measured: bool,
 }
 
@@ -29,6 +31,7 @@ impl Active {
             width: Spring::new(0.0, 0.3, 0.1),
             fade: Spring::new(1.0, 0.2, 0.0),
             shown: String::new(),
+            icon: 0,
             measured: false,
         }
     }
@@ -39,8 +42,10 @@ impl Surface for Active {
         Rect::new(0.0, 0.0, 300.0, TOP + PILL + PAD + 4.0)
     }
     fn changed(&mut self, ctx: &Ctx) -> bool {
+        let icon = ctx.state.active_icon.as_ref().map_or(0, |i| std::sync::Arc::as_ptr(i) as usize);
+        let new = std::mem::replace(&mut self.icon, icon) != icon;
         if ctx.state.active_name == self.shown {
-            return false;
+            return new;
         }
         self.shown = ctx.state.active_name.clone();
         self.measured = false;
@@ -70,6 +75,7 @@ impl Surface for Active {
         }
         let r = Rect::new(SIDE, TOP, self.width.x, PILL);
         c.glass(r, PILL / 2.0, &ctx.back, &ctx.glass());
+        edge(c, Rect::new(0.0, 0.0, r.x + r.w, TOP));
         c.with_alpha(self.fade.x, |c| {
             let q = Rect::new(r.x + 12.0, r.cy() - 9.0, 18.0, 18.0);
             match &ctx.state.active_icon {
@@ -98,7 +104,10 @@ enum Part {
     Bell,
 }
 
-/// Alttayken dock'un yanina sigmazsa sirayla bunlar birakilir; saat ve zil hep kalir.
+/// Kapali adanin soz gosterirkenki en genis hali
+const ISLAND: f32 = 420.0;
+
+/// Dock'un ya da adanin yanina sigmazsa sirayla bunlar birakilir; saat ve zil hep kalir.
 /// Hepsine sag tikla acilan menuden de ulasilir.
 const DROP: [Part; 11] = [
     Part::Date, Part::Desk, Part::Notes, Part::System, Part::Net, Part::Battery, Part::Weather, Part::Game, Part::Volume, Part::Mic,
@@ -116,8 +125,8 @@ struct Look {
     net: Net,
     /// oyun, mikrofon kapali, mikrofon kullaniliyor, notlar acik, simgeler gorunuyor
     on: [bool; 5],
-    /// Alttayken dock'tan kalan yer
-    room: Option<f32>,
+    /// Alttayken dock'tan, ustteyken adadan kalan yer
+    room: f32,
 }
 
 impl Look {
@@ -125,7 +134,7 @@ impl Look {
         let s = &ctx.state;
         Self {
             clock: s.clock.time(ctx.cfg.clock24),
-            date: if ctx.low { format!("{} {}", s.clock.day, date::month(s.clock.month)) } else { String::new() },
+            date: format!("{} {}", s.clock.day, date::month(s.clock.month)),
             sky: s.weather.as_ref().map(|w| (weather::look(w.code, w.day).0, weather::degrees(w.temp))),
             battery: s.battery,
             volume: s.volume.map(|v| {
@@ -140,7 +149,7 @@ impl Look {
             }),
             net: s.net,
             on: [s.game, s.mic_off, s.mic_used(), s.notes.open, s.desk_icons],
-            room: ctx.low.then(|| (ctx.screen.0 - dock::width(ctx)) / 2.0 - SIDE - 12.0),
+            room: (ctx.screen.0 - if ctx.low { dock::width(ctx) } else { ISLAND }) / 2.0 - SIDE - 12.0,
         }
     }
 }
@@ -172,7 +181,20 @@ impl Status {
     /// Ekranin kenarina vurulan fare de sayilir.
     fn at(&self, ctx: &Ctx, p: (f32, f32)) -> Option<Part> {
         let y = if ctx.low { p.1 >= PAD } else { p.1 < TOP + PILL };
-        self.parts.iter().find(|(_, r)| y && p.0 >= r.x && p.0 < r.x + r.w).map(|x| x.0)
+        // Sag kosenin kendisi en sagdaki dugmedir.
+        let x = p.0.min(self.parts.first().map_or(p.0, |f| f.1.x + f.1.w - 1.0));
+        let p = self.parts.iter().find(|(_, r)| y && x >= r.x && x < r.x + r.w)?.0;
+        // Tarih saatin parcasidir, ikisi tek dugme.
+        Some(if p == Part::Date { Part::Clock } else { p })
+    }
+    /// Dugmenin parlayan yeri.
+    fn cell(&self, p: Part) -> Option<Rect> {
+        let of = |p| self.parts.iter().find(|x| x.0 == p).map(|x| x.1);
+        let r = of(p)?;
+        Some(match of(Part::Date).filter(|_| p == Part::Clock) {
+            Some(d) => Rect::new(d.x, r.y, r.x + r.w - d.x, r.h),
+            None => r,
+        })
     }
 }
 
@@ -183,7 +205,7 @@ impl Surface for Status {
             let (w, h) = (640.0, PAD + PILL + dock::MARGIN + (dock::height(ctx) - PILL) / 2.0);
             return Rect::new(ctx.screen.0 - w, ctx.screen.1 - h, w, h);
         }
-        let w = 540.0;
+        let w = 640.0;
         Rect::new(ctx.screen.0 - w, 0.0, w, TOP + PILL + PAD + 4.0)
     }
     fn each_screen(&self) -> bool {
@@ -206,8 +228,8 @@ impl Surface for Status {
             return false;
         }
         self.hot = hot;
-        match self.parts.iter().find(|x| Some(x.0) == hot) {
-            Some((_, r)) => {
+        match hot.and_then(|p| self.cell(p)) {
+            Some(r) => {
                 if self.glow.x < 0.05 {
                     self.glow_x.jump(r.x);
                     self.glow_w.jump(r.w);
@@ -220,6 +242,9 @@ impl Surface for Status {
         }
         true
     }
+    fn under(&self, ctx: &Ctx, p: (f32, f32)) -> u64 {
+        mark(&self.at(ctx, p))
+    }
     fn click(&mut self, ctx: &Ctx, p: (f32, f32), b: Button) -> Option<Action> {
         if b == Button::Right {
             return Some(Action::MainMenu);
@@ -229,7 +254,7 @@ impl Surface for Status {
             (_, Button::Middle) => return None,
             (Part::Tray, _) => Action::Tray,
             (Part::Bell, _) => Action::Notifications,
-            (Part::Clock | Part::Date | Part::Weather, _) => Action::Panel(Panel::Calendar),
+            (Part::Clock | Part::Weather, _) => Action::Panel(Panel::Calendar),
             (Part::Desk, _) => Action::ToggleDesk,
             (Part::Game, _) => Action::ToggleGame,
             (Part::Mic, _) => Action::ToggleMic,
@@ -246,7 +271,7 @@ impl Surface for Status {
         let look = Look::of(ctx);
         let s = &ctx.state;
         let clock = c.text.line_tabular(&look.clock, 14.0 * c.s, Weight::SemiBold);
-        let day = ctx.low.then(|| c.text.line_tabular(&look.date, 13.0 * c.s, Weight::Medium));
+        let day = c.text.line_tabular(&look.date, 13.0 * c.s, Weight::Medium);
         let bat = s.battery.map(|b| c.text.line_tabular(&format!("%{}", b.percent), 12.5 * c.s, Weight::SemiBold));
         let sky = s.weather.as_ref().zip(look.sky.as_ref()).map(|(w, l)| {
             (weather::look(w.code, w.day), c.text.line_tabular(&l.1, 13.5 * c.s, Weight::SemiBold))
@@ -256,7 +281,7 @@ impl Surface for Status {
         let mut want = vec![(Part::Bell, 30.0), (Part::Clock, clock.width / c.s + 18.0)];
         let mut put = |on: bool, p: Part, w: f32| if on { want.push((p, w)) };
         let wide = |l: &Option<crate::text::Line>| l.as_ref().map_or(0.0, |l| l.width / c.s);
-        put(day.is_some(), Part::Date, wide(&day) + 8.0);
+        put(true, Part::Date, day.width / c.s + 8.0);
         put(sky.is_some(), Part::Weather, sky.as_ref().map_or(0.0, |x| x.1.width / c.s) + 40.0);
         put(true, Part::Net, 29.0);
         put(s.volume.is_some(), Part::Volume, 29.0);
@@ -268,7 +293,7 @@ impl Surface for Status {
         put(s.mic_off || s.mic_used(), Part::Mic, 29.0);
         put(true, Part::Tray, 28.0);
         for p in DROP {
-            if look.room.is_none_or(|room| want.iter().map(|x| x.1).sum::<f32>() + 10.0 <= room) {
+            if want.iter().map(|x| x.1).sum::<f32>() + 10.0 <= look.room {
                 break;
             }
             want.retain(|x| x.0 != p);
@@ -282,7 +307,11 @@ impl Surface for Status {
             self.parts.push((p, Rect::new(x, top + 4.0, w, PILL - 8.0)));
         }
         let r = Rect::new(x - 5.0, top, right - x + 5.0, PILL);
+        // Kose ve kenar da tiklanir.
+        let b = self.bounds(ctx);
+        let y = if ctx.low { top + PILL } else { 0.0 };
         c.glass(r, PILL / 2.0, &ctx.back, &ctx.glass());
+        edge(c, Rect::new(r.x, y, b.w - r.x, if ctx.low { b.h - y } else { TOP }));
         if self.glow.x > 0.01 {
             c.fill(
                 Rect::new(self.glow_x.x, top + 4.0, self.glow_w.x, PILL - 8.0),
@@ -312,11 +341,7 @@ impl Surface for Status {
                 Part::System => c.icon(Icon::Gauge, m, 17.0, ink),
                 Part::Bell => c.icon(Icon::Bell, m, 16.0, ink),
                 Part::Clock => c.draw(&clock, q.x + 9.0, q.cy(), WHITE),
-                Part::Date => {
-                    if let Some(l) = &day {
-                        c.draw(l, q.x + 9.0, q.cy(), WHITE.a(0.72));
-                    }
-                }
+                Part::Date => c.draw(&day, q.x + 9.0, q.cy(), WHITE.a(0.72)),
                 Part::Net => {
                     let (i, z, k) = match s.net {
                         Net::Wifi => (Icon::Wifi, 17.0, ink),
@@ -393,6 +418,17 @@ mod tests {
             assert_eq!(s.click(&c, (q.cx(), b.h - 1.0), Button::Left), Some(Action::Panel(want)));
             assert_eq!(s.click(&c, (q.cx(), 2.0), Button::Left), None);
         }
+    }
+
+    #[test]
+    fn tarih_ve_saat_tek_dugme() {
+        let c = ctx((1920.0, 1080.0), 6);
+        let mut s = drawn(&c);
+        let of = |s: &Status, p| s.parts.iter().find(|x| x.0 == p).unwrap().1;
+        let (d, k) = (of(&s, Part::Date), of(&s, Part::Clock));
+        assert!(s.hover(&c, Some((d.cx(), d.cy()))));
+        assert_eq!((s.glow_x.target, s.glow_w.target), (d.x, k.x + k.w - d.x));
+        assert!(!s.hover(&c, Some((k.cx(), k.cy()))), "tarihten saate gecince yeniden cizilmez");
     }
 
     #[test]

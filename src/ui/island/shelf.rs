@@ -99,11 +99,17 @@ impl Page for Shelf {
         Some(if (p.0 - k.0).abs() < 9.0 && (p.1 - k.1).abs() < 9.0 { n + CLOSE } else { n })
     }
 
-    fn drag(&mut self, ctx: &Ctx, r: Rect, p: (f32, f32)) -> Option<Action> {
-        let Some((n, from)) = self.grab else {
-            self.grab = self.spot(ctx, r, p).filter(|n| *n <= ALL).map(|n| (n, p));
-            return None;
-        };
+    fn press(&mut self, ctx: &Ctx, r: Rect, p: (f32, f32)) {
+        self.grab = self.spot(ctx, r, p).filter(|n| *n <= ALL).map(|n| (n, p));
+    }
+
+    fn release(&mut self) -> Option<Action> {
+        self.grab = None;
+        None
+    }
+
+    fn drag(&mut self, _: &Ctx, _: Rect, p: (f32, f32)) -> Option<Action> {
+        let (n, from) = self.grab?;
         if (p.0 - from.0).abs().max((p.1 - from.1).abs()) < PULL {
             return None;
         }

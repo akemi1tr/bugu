@@ -348,6 +348,15 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// Yuvarlak koseli ince cerceve.
+    pub fn outline(&mut self, r: Rect, radius: f32, width: f32, c: Rgba) {
+        if let Some(p) = rounded(self.phys(r), radius * self.s) {
+            self.touch();
+            let st = Stroke { width: width * self.s, ..Default::default() };
+            self.px.stroke_path(&p, &Self::paint(Shader::SolidColor(c.a(self.alpha).sk())), &st, Transform::identity(), None);
+        }
+    }
+
     /// Mac tarzi siyah ada govdesi. `lift` 0..1: acildikca golge belirir.
     pub fn notch(&mut self, r: Rect, radius: f32, ear: f32, lift: f32) {
         if lift > 0.01 {
@@ -679,7 +688,7 @@ fn arc(b: &mut PathBuilder, p0: (f32, f32), r: (f32, f32), rot: f32, large: bool
 /// Beyaz yazi her duvar kagidinda okunsun: arka plan parlaksa cam gerektigi kadar koyulasir.
 /// (renk miktari, saydamlik) dondurur.
 fn readable(g: &Glass, light: f32) -> (f32, f32) {
-    const MAX: f32 = 0.42;
+    const MAX: f32 = 0.36;
     let ink = (g.tint.0 as f32 * 0.3 + g.tint.1 as f32 * 0.59 + g.tint.2 as f32 * 0.11) / 255.0;
     let (mut tint, mut clear) = (g.tint.3, g.clear);
     let result = |tint: f32, clear: f32| light * clear + (1.0 - clear) * (light * (1.0 - tint) + ink * tint);
@@ -711,27 +720,48 @@ impl Backdrop {
         Some((m, (x0 as f32, y0 as f32)))
     }
 
-    /// Verilen alanin altindaki duvar kagidinin ortalama parlakligi, 0..1.
+    /// Verilen alanin altindaki duvar kagidinin en parlak ceyreginin ortalamasi, 0..1. Butun
+    /// alanin ortalamasi yetmez: cubugun yalnizca bir ucu parlaksa oradaki simgeler kaybolurdu.
     fn light(&self, r: &Rect, origin: (f32, f32)) -> f32 {
         let (w, h) = (self.map.width() as i32, self.map.height() as i32);
         let at = |v: f32, max: i32| ((v / self.cell) as i32).clamp(0, max - 1);
         let (x0, x1) = (at(r.x + origin.0, w), at(r.x + r.w + origin.0, w));
         let (y0, y1) = (at(r.y + origin.1, h), at(r.y + r.h + origin.1, h));
-        let (mut sum, mut n) = (0u64, 0u64);
+        let mut all: Vec<u32> = Vec::with_capacity(((x1 - x0 + 1) * (y1 - y0 + 1)) as usize);
         for y in y0..=y1 {
             for p in &self.map.pixels()[(y * w + x0) as usize..=(y * w + x1) as usize] {
                 // Kirmizi/mavi sirasi onemsiz: ikisinin agirligini esit al.
-                sum += p.red() as u64 * 2 + p.green() as u64 * 6 + p.blue() as u64 * 2;
-                n += 10;
+                all.push(p.red() as u32 * 2 + p.green() as u32 * 6 + p.blue() as u32 * 2);
             }
         }
-        sum as f32 / n.max(1) as f32 / 255.0
+        let n = all.len().div_ceil(4);
+        let cut = all.len() - n;
+        all.select_nth_unstable(cut);
+        all[cut..].iter().map(|v| *v as f32).sum::<f32>() / n as f32 / 2550.0
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bir_ucu_parlak_cubuk_da_koyulasir() {
+        let mut m = Pixmap::new(100, 10).unwrap();
+        m.fill(Rgba(10, 30, 40, 1.0).sk());
+        for (n, p) in m.data_mut().chunks_exact_mut(4).enumerate() {
+            if n % 100 < 26 {
+                p.copy_from_slice(&[250, 250, 250, 255]);
+            }
+        }
+        let b = Backdrop { map: m, hue: None, cell: 8.0, id: 0 };
+        assert!(b.light(&Rect::new(0.0, 0.0, 799.0, 79.0), (0.0, 0.0)) > 0.9);
+        assert!(b.light(&Rect::new(300.0, 0.0, 400.0, 79.0), (0.0, 0.0)) < 0.15);
+        let g = Glass { tint: Rgba(18, 17, 26, 0.45), shadow: 1.0, clear: 0.45 };
+        let (tint, clear) = readable(&g, 0.95);
+        assert!(tint > 0.75 && clear < 0.25);
+        assert_eq!(readable(&g, 0.1), (0.45, 0.45), "koyu duvar kagidinda cam aynen kalir");
+    }
 
     #[test]
     fn svg_yayi_daire_cizer() {

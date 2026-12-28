@@ -9,7 +9,7 @@ mod music;
 mod shelf;
 
 use super::bar::{CAM, MIC, MIC_OFF};
-use super::{center, Button, Surface, PAD, PILL, TOP};
+use super::{center, edge, mark, Button, Surface, PAD, PILL, TOP};
 use crate::anim::{lerp, Spring};
 use crate::gfx::{Canvas, Rect, WHITE};
 use crate::icons::Icon;
@@ -25,6 +25,9 @@ const TOAST: (f32, f32) = (384.0, 76.0);
 /// Bildirimin ikinci satiri
 const LINE: f32 = 18.0;
 const DROP: (f32, f32) = (300.0, 104.0);
+/// Ses degisince gorunen serit ve suresi (saniye)
+const LEVEL: (f32, f32) = (236.0, 40.0);
+const SHOW_LEVEL: f32 = 1.4;
 /// Mac tarzinda ada ekranin ustune yapisik; icerik bu kadar asagidan baslar.
 const NOTCH_TOP: f32 = 6.0;
 const NOTCH_H: f32 = 37.0;
@@ -66,7 +69,16 @@ trait Page {
     /// None = bos yer; oraya tiklaninca ada kapanir.
     fn spot(&self, ctx: &Ctx, r: Rect, p: (f32, f32)) -> Option<usize>;
     fn click(&mut self, ctx: &Ctx, r: Rect, p: (f32, f32), spot: usize) -> Option<Action>;
+    /// Sol tusa basildi.
+    fn press(&mut self, _: &Ctx, _r: Rect, _p: (f32, f32)) {}
     fn drag(&mut self, _: &Ctx, _r: Rect, _p: (f32, f32)) -> Option<Action> {
+        None
+    }
+    /// Bir kaydirici tutuluyor mu? Oyleyse tus nerede kalkarsa kalksin `release` cagrilir.
+    fn grabbed(&self) -> bool {
+        false
+    }
+    fn release(&mut self) -> Option<Action> {
         None
     }
     fn wheel(&mut self, _: &Ctx, steps: i32) -> Option<Action> {
@@ -78,6 +90,8 @@ trait Page {
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Stage {
     Small,
+    /// Ses seridi
+    Level,
     Toast,
     Drop,
     Page(usize),
@@ -88,6 +102,7 @@ enum Hot {
     Tab(usize),
     Spot(usize),
     Close,
+    Extra,
 }
 
 pub struct Island {
@@ -119,6 +134,9 @@ pub struct Island {
     /// Kapanirken de cizilebilsin diye saklanir.
     toast: Option<Toast>,
     files: usize,
+    /// En son gosterilen ses degisimi ve seridin kalan suresi
+    loud: u32,
+    level: f32,
 }
 
 impl Island {
@@ -146,6 +164,8 @@ impl Island {
             hot: None,
             toast: None,
             files: ctx.state.shelf.len(),
+            loud: ctx.state.loud,
+            level: 0.0,
         };
         i.changed(ctx);
         i.h.jump(i.h.target);
@@ -166,9 +186,14 @@ impl Island {
             Stage::Page(self.page)
         } else if ctx.state.toast.is_some() {
             Stage::Toast
+        } else if self.level > 0.0 {
+            Stage::Level
         } else {
             Stage::Small
         }
+    }
+    fn grabbed(&self) -> bool {
+        matches!(self.to, Stage::Page(n) if self.pages[n].grabbed())
     }
 
     /// Duruma uygun bicime yonelir.
@@ -182,7 +207,7 @@ impl Island {
             self.hot = None;
         }
         let (w, h) = self.size(ctx, to);
-        let big = to != Stage::Small;
+        let big = !matches!(to, Stage::Small | Stage::Level);
         self.w.to(w);
         self.h.to(h + if big && ctx.cfg.mac_island { NOTCH_TOP } else { 0.0 });
         self.grow.to(big as u8 as f32);
@@ -191,6 +216,7 @@ impl Island {
     fn size(&self, ctx: &Ctx, s: Stage) -> (f32, f32) {
         match s {
             Stage::Small => (self.small, if ctx.cfg.mac_island { NOTCH_H } else { PILL }),
+            Stage::Level => LEVEL,
             Stage::Toast => (TOAST.0, TOAST.1 + if self.long() { LINE } else { 0.0 }),
             Stage::Drop => DROP,
             Stage::Page(n) => (BIG.0, BIG.1 + self.pages[n].extra(ctx)),
@@ -230,6 +256,10 @@ impl Island {
         v.into_iter().enumerate().map(|(k, n)| (n, (x, r.y + BIG.1 / 2.0 + (k as f32 - mid) * step))).collect()
     }
 
+    fn toast_extra(&self, r: Rect) -> Option<Rect> {
+        self.toast.as_ref()?.extra.as_ref().map(|_| Rect::new(r.x + r.w - 104.0, r.y + r.h / 2.0 - 1.0, 90.0, 28.0))
+    }
+
     fn toast_close(r: Rect) -> (f32, f32) {
         (r.x + r.w - 20.0, r.y + 20.0)
     }
@@ -242,6 +272,7 @@ impl Island {
                 .find(|t| near(t.1, 15.0))
                 .map(|t| Hot::Tab(t.0))
                 .or_else(|| self.pages[n].spot(ctx, Self::sheet(r), p).map(Hot::Spot)),
+            Stage::Toast if self.toast_extra(r).is_some_and(|q| q.has(p)) => Some(Hot::Extra),
             Stage::Toast => near(Self::toast_close(r), 13.0).then_some(Hot::Close),
             _ => None,
         }
@@ -399,10 +430,16 @@ impl Island {
             }
         }
         let x = r.x + 70.0;
-        let w = r.w - 70.0 - 16.0;
+        let extra = self.toast_extra(r).zip(t.extra.as_ref());
+        let full = r.w - 70.0 - 16.0;
+        let w = if extra.is_some() { full - 96.0 } else { full };
+        if let Some((q, (name, _))) = extra {
+            c.fill(q, 14.0, WHITE.a(if self.hot == Some(Hot::Extra) { 0.26 } else { 0.14 }));
+            center(c, name, q.cx(), q.cy(), 12.0, Weight::SemiBold, WHITE);
+        }
         let more = ctx.state.toasts_more;
         let head = if more > 0 { format!("{} · {more} bildirim daha", t.app) } else { t.app.clone() };
-        c.label_fit(&head, x, r.y + 18.0, 11.5, Weight::SemiBold, WHITE.a(0.56), w - 24.0);
+        c.label_fit(&head, x, r.y + 18.0, 11.5, Weight::SemiBold, WHITE.a(0.56), full - 24.0);
         if t.body.is_empty() {
             c.label_fit(&t.title, x, r.y + 44.0, 15.0, Weight::Bold, WHITE, w);
         } else {
@@ -417,6 +454,21 @@ impl Island {
             c.fill(Rect::new(k.0 - 10.0, k.1 - 10.0, 20.0, 20.0), 10.0, WHITE.a(if self.hot == Some(Hot::Close) { 0.26 } else { 0.14 }));
             c.icon(Icon::Close, k, 9.5, WHITE.a(0.95));
         }
+    }
+
+    fn paint_level(&self, ctx: &Ctx, c: &mut Canvas, r: Rect) {
+        let Some(v) = ctx.state.volume else { return };
+        let off = v.muted || v.level < 0.005;
+        let icon = if off { Icon::VolMute } else if v.level < 0.45 { Icon::VolLow } else { Icon::VolHigh };
+        let cy = r.y + if ctx.cfg.mac_island { NOTCH_H } else { LEVEL.1 } / 2.0;
+        c.icon(icon, (r.x + 25.0, cy), 18.0, if off { MIC_OFF } else { WHITE });
+        let t = Rect::new(r.x + 44.0, cy - 3.0, r.w - 104.0, 6.0);
+        c.fill(t, 3.0, WHITE.a(0.18));
+        if !off {
+            c.fill(Rect { w: (t.w * v.level).max(6.0), ..t }, 3.0, ctx.cfg.accent);
+        }
+        let l = c.text.line_tabular(&if v.muted { "Sessiz".into() } else { format!("%{:.0}", v.level * 100.0) }, 13.0 * c.s, Weight::Bold);
+        c.draw(&l, r.x + r.w - 16.0 - l.width / c.s, cy, WHITE);
     }
 
     fn paint_drop(&self, ctx: &Ctx, c: &mut Canvas, r: Rect) {
@@ -444,7 +496,7 @@ impl Island {
 
     /// Hap tarzinda adanin ustunde bosluk var; icerik ancak sigacak kadar acilinca gorunur.
     fn room(&self, ctx: &Ctx, s: Stage) -> f32 {
-        if s == Stage::Small || ctx.cfg.mac_island {
+        if matches!(s, Stage::Small | Stage::Level) || ctx.cfg.mac_island {
             return 1.0;
         }
         ((self.panel(ctx).h / self.size(ctx, s).1 - 0.78) / 0.2).clamp(0.0, 1.0)
@@ -456,6 +508,7 @@ impl Island {
                 let r = self.panel(ctx);
                 self.small = self.paint_small(ctx, c, r);
             }
+            Stage::Level => self.paint_level(ctx, c, self.panel(ctx)),
             Stage::Toast => self.paint_toast(ctx, c, self.inner(ctx, s)),
             Stage::Drop => self.paint_drop(ctx, c, self.inner(ctx, s)),
             Stage::Page(n) => {
@@ -490,6 +543,9 @@ impl Surface for Island {
             self.fade.jump(0.0);
             self.fade.to(1.0);
         }
+        if ctx.state.loud != self.loud {
+            (self.loud, self.level) = (ctx.state.loud, SHOW_LEVEL);
+        }
         let files = ctx.state.shelf.len();
         if files > self.files {
             // Yeni dosya geldi: rafi biraz goster.
@@ -503,7 +559,14 @@ impl Surface for Island {
 
     fn tick(&mut self, ctx: &Ctx, dt: f32) -> bool {
         let mut m = false;
-        if self.open && !self.inside {
+        if self.level > 0.0 {
+            self.level -= dt;
+            if self.level <= 0.0 {
+                self.settle(ctx);
+            }
+            m = true;
+        }
+        if self.open && !self.inside && !self.grabbed() {
             self.linger += dt;
             if self.linger > LINGER {
                 self.open = false;
@@ -530,18 +593,28 @@ impl Surface for Island {
         redraw || (!self.inside && self.open)
     }
 
+    fn under(&self, ctx: &Ctx, p: (f32, f32)) -> u64 {
+        // Bildirim tam basarken degistiyse yenisi acilmasin.
+        mark(&(self.to, self.hit(ctx, p), self.panel(ctx).has(p), self.toast.as_ref().map(|t| t.id)))
+    }
+
     fn click(&mut self, ctx: &Ctx, p: (f32, f32), b: Button) -> Option<Action> {
         match b {
             Button::Right => return Some(Action::MainMenu),
             Button::Middle => return ctx.state.media.is_some().then_some(Action::MediaToggle),
             Button::Left => {}
         }
+        if let (Stage::Page(n), true) = (self.to, self.grabbed()) {
+            return self.pages[n].release();
+        }
         let hot = self.hit(ctx, p);
         let act = match (self.to, hot) {
             (Stage::Toast, Some(Hot::Close)) => Some(Action::ToastClose),
+            (Stage::Toast, Some(Hot::Extra)) => Some(Action::ToastExtra),
             (Stage::Toast, _) => Some(Action::ToastOpen),
             (Stage::Drop, _) => None,
-            (Stage::Small, _) => {
+            (Stage::Small | Stage::Level, _) => {
+                self.level = 0.0;
                 (self.page, self.open, self.linger) = (self.first(ctx, p), true, 0.0);
                 None
             }
@@ -560,6 +633,22 @@ impl Surface for Island {
         };
         self.settle(ctx);
         act
+    }
+
+    fn press(&mut self, ctx: &Ctx, p: (f32, f32)) -> Option<Action> {
+        if let Stage::Page(n) = self.to {
+            let r = Self::sheet(self.inner(ctx, self.to));
+            self.pages[n].press(ctx, r, p);
+        }
+        None
+    }
+
+    fn moved(&mut self) -> bool {
+        self.grabbed()
+    }
+
+    fn cancel(&mut self, _: &Ctx) {
+        self.pages.iter_mut().for_each(|p| drop(p.release()));
     }
 
     fn drag(&mut self, ctx: &Ctx, p: (f32, f32)) -> Option<Action> {
@@ -587,8 +676,8 @@ impl Surface for Island {
         true
     }
 
-    fn takes_files(&self) -> bool {
-        true
+    fn takes_files(&self) -> Option<super::Drops> {
+        Some(super::Drops::Shelf)
     }
 
     fn paint(&mut self, ctx: &Ctx, c: &mut Canvas) {
@@ -611,6 +700,7 @@ impl Surface for Island {
             c.notch(r, lerp(15.0, 30.0, t), EAR, t);
         } else {
             c.glass(r, lerp(PILL / 2.0, 26.0, t), &ctx.back, &g);
+            edge(c, Rect::new(r.x, 0.0, r.w, TOP));
         }
         let (from, to, m, f) = (self.from, self.to, self.mix.x, self.fade.x);
         if m < 0.45 {

@@ -35,11 +35,29 @@ FARE
                    gösterge sistem paneli,
                    tik yapılacaklar, dört kare masaüstü simgelerini
                    gizler / geri getirir, ok asıl görev çubuğunu gösterir.
-                   Hoparlörün üstünde tekerlek: ses, orta tık: sustur
+                   Hoparlörün üstünde tekerlek: ses, orta tık: sustur.
+                   Ses değişince yüzdesi adada görünür
+  Bir düğmeye basıp vazgeçersen: farenin tuşunu başka yerde bırak.
+
+DOCK'U DÜZENLEME
+  Simgeyi tut, istediğin yere sürükle; sırası kaydedilir.
+  Çizginin solu sabit uygulamalar, sağı açık olanlar. Açık bir uygulamayı sola
+  sürüklersen sabitlenir. Dock'tan yukarı çekip bırakırsan kaldırılır.
+  Masaüstünden bir exe'yi ya da kısayolu simgelerin arasına bırak: sabitlenir.
+  Bir dosyayı simgenin üstüne bırak: o uygulamayla açılır. Üstünde biraz
+  beklersen uygulamanın penceresi öne gelir, dosyayı içine bırakabilirsin.
+  Sağ tık: yönetici olarak aç, dosya konumunu aç, hep üstte tut, kapat.
+
+KLAVYEYLE GEZME
+  Açık panelde Tab ve ok tuşlarıyla dolaş, Enter ya da Boşluk'la bas.
+  Ses gibi kaydırıcıları sağ / sol ok değiştirir. Esc paneli kapatır.
+  Yazı alanlarında Ctrl + A, C, X, Z ve Ctrl + ok tuşları çalışır.
 
 BAŞLAT MENÜSÜ
   Dock'taki Windows simgesine bas. Üstte sık kullandıkların, altta bütün
   uygulamalar durur; tekerlekle kaydır ya da ok tuşlarıyla gez.
+  Uygulamaya sağ tık: dock'a sabitle, yönetici olarak aç, dosya konumunu aç,
+  kaldır. Aramada çıkanlarda da aynı.
   Yazmaya başlayınca arar. Altta kilitle, uyut, yeniden başlat ve kapat var.
   Windows'un kendi menüsü: alttaki Windows düğmesi ya da klavyede Win tuşu.
 
@@ -132,7 +150,9 @@ SES VE MİKROFON
 
 TAKVİM VE HAVA DURUMU
   Saate bas. Oklarla ya da fare tekerleğiyle aylar arasında gez,
-  ay adına bas: bugüne dön. Resmî tatiller renkli görünür.
+  ay adına bas: bugüne dön. Resmî tatiller renkli görünür (dinî bayramlar
+  2026 ve 2027 için kayıtlı). Noktalı günlerde hatırlatman var.
+  Bir güne bas: o gün için not yazmaya başla.
   Hava durumu için alttaki satıra bas, şehrini yaz, Enter'a bas, listeden seç.
   Şehir seçersen yarım saatte bir Open-Meteo.com'dan bakar; oraya yalnızca
   şehrin adı ve konumu gider. Şehir seçmez, şarkı sözlerini de açmazsan
@@ -152,10 +172,15 @@ YAPILACAKLAR
   Alttaki satıra yaz, Enter'a bas. Kutucuğa tıkla: bitti.
   Yazıya tıkla: düzenle. Satırın sağındaki çarpı: sil.
   Çöp kutusu bitenleri temizler, iğne kutuyu hep üstte tutar.
-  Başlığından tutup istediğin yere sürükle.
+  Yanlış sildiysen geri ok düğmesine bas ya da Ctrl + Z.
+  Notu tutup yukarı aşağı sürükle: sırası değişir.
+  Başlığından tutup istediğin yere sürükle, öbür ekrana da gider.
   Hatırlatma: işin içine saat yaz, saati gelince ada haber verir ve zil çalar.
     18:00 kargoyu ver            yarın 09:00 toplantı
     28 Aralık 14:30 dişçi        cuma 20:00 maç
+    her pazartesi 09:00 rapor    10 dk sonra çayı kapat
+    akşam 8'de annemi ara        hafta içi 07:30 ilaç
+  Haberdeki "10 dk ertele" düğmesi biraz sonra yeniden söyler.
   Habere tıklarsan iş bitti sayılır. Günü olmayan hatırlatma, sen bitirene
   kadar her gün aynı saatte tekrar gelir. Bilgisayar kapalıyken saati geçerse
   açılınca söyler.
@@ -178,10 +203,13 @@ AYARLAR
   ustte_tut_tusu      yazi_oku_tusu   kısayolları değiştirir, yok: kapalı
   Eski ayarların durur, yeni satırlar dosyana kendiliğinden eklenir.
   Dosyalar: %APPDATA%\Bugu  (ayarlar.ini, notlar.txt, raf.txt;
-  hata olursa hata.txt)
+  hata olursa hata.txt). ayarlar.yedek bir önceki ayarların: dosya bozulursa
+  Buğu ondan devam eder. Dosyaya # ile yazdığın notlar silinmez.
 
 BİLİNEN SINIRLAR
   Harici ekranda parlaklık, ekran DDC/CI destekliyorsa görünür.
+  Yönetici olarak açılmış pencereyi Windows korur: dock küçültemez ya da
+  kapatamazsa ada bunu söyler.
 
 KAYNAK KOD
   kaynak.zip içinde. Yeni parça eklemek için: src/ui altına yeni dosya aç,

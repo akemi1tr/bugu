@@ -1,9 +1,9 @@
 //! Baslat menusu: dock'taki uygulamalar, sik kullanilanlar, butun uygulamalar ve guc dugmeleri.
 //! Yazmaya baslayinca hizli aramanin sonuclari cikar.
 
-use super::launcher::{fold, Launcher, HEAD};
+use super::launcher::{fold, Launcher, HEAD, ROW};
 use super::quick::{POWERS, RED};
-use super::{center, dock, panel_glass, reserved_bottom, Button, Key, Surface, PAD};
+use super::{center, dock, mark, panel_glass, reserved_bottom, Button, Confirm, Key, Surface, PAD};
 use crate::anim::Spring;
 use crate::gfx::{Canvas, Glass, Rect, Rgba, WHITE};
 use crate::icons::Icon;
@@ -46,7 +46,7 @@ pub struct Start {
     top: usize,
     scroll: Spring,
     mouse: Option<(f32, f32)>,
-    confirm: Option<Power>,
+    confirm: Confirm<Power>,
     asked: Vec<String>,
 }
 
@@ -64,7 +64,7 @@ impl Start {
             top: 0,
             scroll: Spring::new(0.0, 0.24, 0.0),
             mouse: None,
-            confirm: None,
+            confirm: Confirm::new(),
             asked: Vec::new(),
         };
         s.fill(ctx);
@@ -72,6 +72,9 @@ impl Start {
     }
 
     fn fill(&mut self, ctx: &Ctx) {
+        // Sonuclar alttaki guc dugmelerinin ustune tasmasin.
+        self.find.max = ((Self::panel(ctx).h - HEAD - FOOT) / ROW) as usize;
+        self.find.changed(ctx);
         let pinned: Vec<_> = ctx.state.apps.iter().filter(|a| a.pinned).take(2 * COLS).collect();
         let mut used: Vec<&Entry> = ctx.state.entries.iter().filter(|e| e.uses > 0 && !pinned.iter().any(|a| a.name == e.name)).collect();
         used.sort_by(|a, b| b.uses.cmp(&a.uses).then_with(|| a.name.cmp(&b.name)));
@@ -173,14 +176,15 @@ impl Start {
 
     fn paint_cell(&self, ctx: &Ctx, c: &mut Canvas, n: usize, q: Rect) {
         let s = &ctx.state;
-        let (name, icon) = match self.favs.get(n) {
+        let gone = |e: &Entry| s.no_icon.contains(&e.target);
+        let (name, icon, none) = match self.favs.get(n) {
             Some(Fav::Dock(k)) => match s.apps.iter().find(|a| &a.key == k) {
-                Some(a) => (a.name.as_str(), a.icon.as_ref()),
+                Some(a) => (a.name.as_str(), a.icon.as_ref(), true),
                 None => return,
             },
-            Some(Fav::Used(e)) => (e.name.as_str(), s.entry_icons.get(&e.target)),
+            Some(Fav::Used(e)) => (e.name.as_str(), s.entry_icons.get(&e.target), gone(e)),
             None => match self.all.get(n - self.favs.len()) {
-                Some(e) => (e.name.as_str(), s.entry_icons.get(&e.target)),
+                Some(e) => (e.name.as_str(), s.entry_icons.get(&e.target), gone(e)),
                 None => return,
             },
         };
@@ -189,10 +193,7 @@ impl Start {
             c.fill(q.inset(3.0), 16.0, WHITE.a(0.12));
         }
         let i = Rect::new(q.cx() - ICON / 2.0, q.y + 9.0, ICON, ICON);
-        match icon {
-            Some(m) => c.image(m.as_ref().as_ref(), i, 0.0),
-            None => c.fill(i, 10.0, WHITE.a(0.08)),
-        }
+        super::app_icon(c, icon, none, i);
         let lines = c.text.wrap(name, 11.5 * c.s, Weight::SemiBold, (q.w - 12.0) * c.s, 2);
         for (k, l) in lines.iter().enumerate() {
             c.draw(l, q.cx() - l.width / c.s / 2.0, q.y + 58.0 + k as f32 * 13.0, WHITE.a(if on { 1.0 } else { 0.86 }));
@@ -240,14 +241,14 @@ impl Start {
         let mut hint = None;
         let mut button = |c: &mut Canvas, n: usize, icon: Icon, name: &str, h: Hit| {
             let q = Self::button(r, n);
-            let sure = matches!(h, Hit::Pow(p) if self.confirm == Some(p));
+            let sure = matches!(h, Hit::Pow(p) if self.confirm.waits(&p));
             if sure || hot == Some(h) {
                 c.fill(q, 13.0, if sure { RED.a(0.85) } else { WHITE.a(0.14) });
             }
             c.icon(icon, (q.cx(), q.cy()), 18.0, WHITE.a(0.9));
             if sure {
                 hint = Some(format!("{name}: emin misin? Bir daha bas."));
-            } else if hot == Some(h) && self.confirm.is_none() {
+            } else if hot == Some(h) && self.confirm.what().is_none() {
                 hint = Some(name.to_string());
             }
         };
@@ -273,7 +274,6 @@ impl Surface for Start {
         Rect::new((ctx.screen.0 - w) / 2.0, (ctx.screen.1 - low - GAP + PAD - h).max(0.0), w, h)
     }
     fn changed(&mut self, ctx: &Ctx) -> bool {
-        self.find.changed(ctx);
         self.fill(ctx);
         true
     }
@@ -315,25 +315,58 @@ impl Surface for Start {
         self.needs(ctx)
     }
     fn click(&mut self, ctx: &Ctx, p: (f32, f32), b: Button) -> Option<Action> {
-        if b != Button::Left {
-            return None;
+        if self.find.moved() {
+            return self.find.click(ctx, p, b);
         }
-        let was = self.confirm.take();
-        match self.hit(ctx, p)? {
+        let hit = self.hit(ctx, p);
+        if b != Button::Left {
+            return match hit.filter(|_| b == Button::Right)? {
+                Hit::Cell(n) => Some(match self.favs.get(n) {
+                    Some(Fav::Dock(k)) => Action::AppMenu(k.clone()),
+                    Some(Fav::Used(e)) => Action::EntryMenu(e.name.clone(), e.target.clone()),
+                    None => self.all.get(n - self.favs.len()).map(|e| Action::EntryMenu(e.name.clone(), e.target.clone()))?,
+                }),
+                Hit::Found(n) => self.find.menu(n),
+                _ => None,
+            };
+        }
+        if !matches!(hit, Some(Hit::Pow(_))) {
+            self.confirm.clear();
+        }
+        match hit? {
             Hit::Cell(n) => self.open(n),
             Hit::Found(n) => self.find.open(n),
             Hit::Windows => Some(Action::Start),
             Hit::Settings => Some(Action::Open("ms-settings:".into())),
             // Kapatma ve yeniden baslatma yanlislikla basilmasin diye iki tiklama ister.
-            Hit::Pow(k @ (Power::Off | Power::Restart)) if was != Some(k) => {
-                self.confirm = Some(k);
-                None
-            }
+            Hit::Pow(k @ (Power::Off | Power::Restart)) if !self.confirm.ask(k) => None,
             Hit::Pow(k) => Some(Action::Power(k)),
         }
     }
+    fn under(&self, ctx: &Ctx, p: (f32, f32)) -> u64 {
+        mark(&self.hit(ctx, p))
+    }
+    fn press(&mut self, ctx: &Ctx, p: (f32, f32)) -> Option<Action> {
+        // Yazi kutusu ayni yerde durur ama panel daha genistir.
+        self.find.grab(Self::panel(ctx), p);
+        None
+    }
+    fn drag(&mut self, ctx: &Ctx, p: (f32, f32)) -> Option<Action> {
+        self.find.drag(ctx, p)
+    }
+    fn moved(&mut self) -> bool {
+        self.find.moved()
+    }
+    fn cancel(&mut self, ctx: &Ctx) {
+        self.find.cancel(ctx);
+    }
     fn key(&mut self, ctx: &Ctx, k: Key) -> Option<Action> {
-        self.confirm = None;
+        self.confirm.clear();
+        // Yazi yokken sekme de ok tuslari gibi gezdirir.
+        let k = match k {
+            Key::Tab(back) if !self.find.typing() => if back { Key::Left } else { Key::Right },
+            k => k,
+        };
         if self.find.typing() || !matches!(k, Key::Up | Key::Down | Key::Left | Key::Right | Key::Enter) {
             self.sel = None;
             // Silerek bos kutuya donunce bu listenin simgeleri eksik olabilir.
@@ -384,6 +417,7 @@ mod tests {
             back: Backdrop::plain(1920, 1080, Rgba(0, 0, 0, 1.0)),
             screen: (1920.0, 1080.0),
             scale: 1.0,
+            fit: 1.0,
             low: false,
             now: std::time::Instant::now(),
         }
@@ -458,6 +492,8 @@ mod tests {
         let off = Start::button(r, 5);
         let p = (off.cx(), off.cy());
         assert!(s.click(&c, p, Button::Left).is_none());
+        assert!(s.click(&c, p, Button::Left).is_none(), "cift tiklama onay sayilmaz");
+        s.confirm.wait();
         assert!(matches!(s.click(&c, p, Button::Left), Some(Action::Power(Power::Off))));
     }
 

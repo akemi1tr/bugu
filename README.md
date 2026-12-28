@@ -12,12 +12,14 @@ kapatınca eski görünüm geri döner.
 
 ## Neler var
 
-- **Dock:** iki ekranda da durur, büyütülen uygulama dock'un hemen üstünde biter
+- **Dock:** simgeleri sürükleyerek sırala, sabitle, kaldır; üstüne dosya bırak, o uygulamayla açılsın. İki ekranda da durur
 - **Dinamik ada:** çalan müzik, şarkı sözleri, sayaç, dosya rafı ve bildirimler
 - **Ses paneli:** ana ses, mikrofon ve her uygulama için ayrı ses; mikrofonu uygulama başına kapatma
 - **Sistem paneli:** hangi program ne kadar işlemci ve RAM kullanıyor, tek tıkla kapatma
 - **Hızlı arama:** uygulama, dosya ve hesap makinesi
-- **Başlat menüsü, takvim, hava durumu, temalar, yapılacaklar ve hatırlatma**
+- **Yapılacaklar ve hatırlatma:** "her pazartesi 09:00 rapor" ya da "10 dk sonra çayı kapat" yaz, saati gelince ada söyler
+- **Başlat menüsü, takvim, hava durumu ve temalar**
+- **Klavye:** paneller Tab ve ok tuşlarıyla da gezilir
 - **Saatli bar:** her ekranda bir tane; uygulama büyüyünce sağ alta, dock'un hizasına iner, paneller oradan açılır
 - **İki ekran:** ana ekranda oyun ya da büyük bir uygulama açılınca ada diğer ekrana geçer
 - **Oyun modu, ekrandan yazı kopyalama, Alt ile pencere taşıma**

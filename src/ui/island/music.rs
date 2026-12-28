@@ -23,6 +23,8 @@ pub struct Music {
     /// Soylenen satir ve bir sonrakine gecis
     line: Option<usize>,
     turn: Spring,
+    /// Fareyle tutulan yer, 0..1; birakinca oraya atlanir.
+    seek: Option<f32>,
 }
 
 fn key(m: &Option<Media>) -> String {
@@ -42,6 +44,11 @@ fn track(r: Rect) -> Rect {
     Rect::new(r.x + LEFT, r.y + 60.0, r.w - LEFT - 14.0, 22.0)
 }
 
+fn place(r: Rect, p: (f32, f32)) -> f32 {
+    let t = track(r);
+    ((p.0 - t.x) / t.w).clamp(0.0, 1.0)
+}
+
 fn words_at(r: Rect) -> (f32, f32) {
     (r.x + r.w - 20.0, r.y + 24.0)
 }
@@ -52,7 +59,7 @@ fn button(r: Rect, n: usize) -> (f32, f32) {
 
 impl Music {
     pub fn new() -> Self {
-        Self { key: "\0".into(), bars: [0.5; BARS], line: None, turn: Spring::new(1.0, 0.36, 0.0) }
+        Self { key: "\0".into(), bars: [0.5; BARS], line: None, turn: Spring::new(1.0, 0.36, 0.0), seek: None }
     }
 }
 
@@ -108,14 +115,32 @@ impl Page for Music {
         (m.can_seek && m.dur > 0.5 && track(r).has(p)).then_some(SEEK)
     }
 
-    fn click(&mut self, _: &Ctx, r: Rect, p: (f32, f32), spot: usize) -> Option<Action> {
-        let t = track(r);
+    fn press(&mut self, ctx: &Ctx, r: Rect, p: (f32, f32)) {
+        self.seek = (self.spot(ctx, r, p) == Some(SEEK)).then(|| place(r, p));
+    }
+
+    fn drag(&mut self, _: &Ctx, r: Rect, p: (f32, f32)) -> Option<Action> {
+        if self.seek.is_some() {
+            self.seek = Some(place(r, p));
+        }
+        None
+    }
+
+    fn grabbed(&self) -> bool {
+        self.seek.is_some()
+    }
+
+    fn release(&mut self) -> Option<Action> {
+        self.seek.take().map(Action::MediaSeek)
+    }
+
+    fn click(&mut self, _: &Ctx, _: Rect, _: (f32, f32), spot: usize) -> Option<Action> {
         Some(match spot {
             PREV => Action::MediaPrev,
             TOGGLE => Action::MediaToggle,
             NEXT => Action::MediaNext,
             LYRICS => Action::ToggleLyrics,
-            _ => Action::MediaSeek(((p.0 - t.x) / t.w).clamp(0.0, 1.0)),
+            _ => return None,
         })
     }
 
@@ -147,7 +172,7 @@ impl Page for Music {
         c.label_fit(by, x, r.y + 44.0, 13.0, Weight::Medium, WHITE.a(0.66), room);
 
         let t = track(r);
-        let f = m.fraction(ctx.now);
+        let f = self.seek.unwrap_or(m.fraction(ctx.now));
         let step = t.w / BARS as f32;
         for (n, h) in self.bars.iter().enumerate() {
             let bh = 4.0 + 14.0 * h;
@@ -161,8 +186,8 @@ impl Page for Music {
         let ink = WHITE.a(0.62);
         let size = 11.5 * c.s;
         let y = r.y + 102.0;
-        let a = c.text.line_tabular(&time(m.position(ctx.now)), size, Weight::SemiBold);
-        c.draw(&a, x, y, ink);
+        let a = c.text.line_tabular(&time(self.seek.map_or(m.position(ctx.now), |f| f as f64 * m.dur)), size, Weight::SemiBold);
+        c.draw(&a, x, y, if self.seek.is_some() { WHITE } else { ink });
         if m.dur > 0.5 {
             let b = c.text.line_tabular(&time(m.dur), size, Weight::SemiBold);
             c.draw(&b, x + w - b.width / c.s, y, ink);

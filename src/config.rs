@@ -12,6 +12,13 @@ pub struct Pin {
     pub key: String,
 }
 
+/// Sabiti verilen anahtarin onune koyar (None = sona); zaten varsa oradan alir.
+pub fn put_pin(pins: &mut Vec<Pin>, pin: Pin, next: Option<&str>) {
+    pins.retain(|p| p.key != pin.key);
+    let at = next.and_then(|k| pins.iter().position(|p| p.key == k)).unwrap_or(pins.len());
+    pins.insert(at, pin);
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Config {
     pub tint: Rgba,
@@ -145,8 +152,10 @@ impl Config {
             if k == "uygulama" {
                 let mut p = v.splitn(3, '|').map(|s| s.trim().to_string());
                 if let (Some(name), Some(target), Some(key)) = (p.next(), p.next(), p.next()) {
-                    if !target.is_empty() && !key.is_empty() {
-                        c.pins.get_or_insert_default().push(Pin { name, target, key: key.to_lowercase() });
+                    let (key, pins) = (key.to_lowercase(), c.pins.get_or_insert_default());
+                    // Elle iki kez yazilan uygulama dock'ta bir kez durur.
+                    if !target.is_empty() && !key.is_empty() && !pins.iter().any(|p| p.key == key) {
+                        pins.push(Pin { name, target, key });
                     }
                 }
                 continue;
@@ -253,6 +262,19 @@ impl Config {
             pins: None,
             ..self.clone()
         }
+    }
+
+    /// Dosyaya yazilacak hali; kullanicinin kendi ekledigi aciklama satirlari sonda durur.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn render_over(&self, old: &str) -> String {
+        let mut s = self.render();
+        let mine = "# Senin eklediğin satırlar:";
+        let known = Self::default().render() + &s;
+        let own: Vec<&str> = old.lines().map(str::trim).filter(|l| l.starts_with(['#', ';']) && *l != mine && !known.lines().any(|k| k.trim() == *l)).collect();
+        if !own.is_empty() {
+            s = format!("{}\n\n{mine}\n{}\n", s.trim_end(), own.join("\n"));
+        }
+        s
     }
 
     pub fn render(&self) -> String {
@@ -364,6 +386,33 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kullanicinin_aciklamalari_durur() {
+        let mut c = Config::default();
+        let old = c.render().replace("[parcalar]", "# benim notum\n[parcalar]") + "\r\n#uygulama = X | x.exe | x.exe\r\n";
+        c.icon = 60.0;
+        let new = c.render_over(&old);
+        assert!(new.contains("# benim notum\n#uygulama = X | x.exe | x.exe"));
+        assert_eq!(Config::parse(&new), Config::parse(&c.render()));
+        assert_eq!(c.render_over(&new), new, "her kayitta cogalmaz");
+        assert_eq!(c.render_over(&c.render()), c.render());
+    }
+
+    #[test]
+    fn sabit_istenen_yere_konur() {
+        let p = |k: &str| Pin { name: k.into(), target: k.into(), key: k.into() };
+        let mut v = vec![p("a"), p("b"), p("c")];
+        let keys = |v: &[Pin]| v.iter().map(|p| p.key.clone()).collect::<String>();
+        put_pin(&mut v, p("c"), Some("a"));
+        assert_eq!(keys(&v), "cab");
+        put_pin(&mut v, p("c"), None);
+        assert_eq!(keys(&v), "abc");
+        put_pin(&mut v, p("x"), Some("yok"));
+        assert_eq!(keys(&v), "abcx");
+        put_pin(&mut v, p("b"), Some("b"));
+        assert_eq!(v.len(), 4);
+    }
 
     #[test]
     fn yazilan_ayar_ayni_okunur() {
