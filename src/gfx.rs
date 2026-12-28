@@ -182,6 +182,8 @@ thread_local! {
 #[derive(Clone, Copy, Debug)]
 pub struct Glass {
     pub tint: Rgba,
+    /// Temanin vurgu rengi: camin arkasindaki duvar kagidi bu tona boyanir.
+    pub dye: Rgba,
     pub shadow: f32,
     /// 0 = buzlu cam, 1 = tamamen saydam: arkadaki pencere bu oranda gorunur.
     pub clear: f32,
@@ -296,7 +298,7 @@ impl<'a> Canvas<'a> {
             vec![
                 self.px.width(), self.px.height(), f(r.x), f(r.y), f(r.w), f(r.h), f(radius), f(self.s),
                 f(self.origin.0), f(self.origin.1), f(g.shadow), f(t.3), f(g.clear),
-                u32::from_be_bytes([0, t.0, t.1, t.2]), back.id as u32,
+                u32::from_be_bytes([0, t.0, t.1, t.2]), u32::from_be_bytes([0, g.dye.0, g.dye.1, g.dye.2]), back.id as u32,
             ]
         });
         if let Some(k) = &key {
@@ -323,7 +325,7 @@ impl<'a> Canvas<'a> {
         let (tint, clear) = readable(g, back.light(&q, self.origin));
         // Desenin kendi saydamlik ayari kullanilmaz: tiny-skia onu yumusatilan kenar piksellerinde
         // unutur, yuvarlak uclarda koyu noktalar kalir. Saydamlik resme onceden islenir.
-        let Some((map, at)) = back.faded(&q, self.origin, self.alpha * (1.0 - clear)) else { return };
+        let Some((map, at)) = back.faded(&q, self.origin, self.alpha * (1.0 - clear), g) else { return };
         let t = Transform::from_translate(at.0, at.1)
             .post_scale(back.cell, back.cell)
             .post_translate(-self.origin.0, -self.origin.1);
@@ -685,13 +687,39 @@ fn arc(b: &mut PathBuilder, p0: (f32, f32), r: (f32, f32), rot: f32, large: bool
     }
 }
 
+impl Glass {
+    /// Duvar kagidinin kendi rengi ne kadar kaybolur? Tamami degil: az bir renk oyunu camda derinlik birakir.
+    const DYE: f32 = 0.88;
+
+    /// Duvar kagidinin bir pikseli (0..255), temanin tonuna boyanmis. Acik koyu farki kalir;
+    /// en koyu yer camin kendi rengi, en acik yer vurgu rengidir.
+    fn dyed(&self, r: f32, g: f32, b: f32) -> (f32, f32, f32) {
+        let t = 0.14 + 0.86 * luma(r, g, b) / 255.0;
+        let f = |own: f32, dark: u8, bright: u8| own + (dark as f32 + (bright as f32 - dark as f32) * t - own) * Self::DYE;
+        (f(r, self.tint.0, self.dye.0), f(g, self.tint.1, self.dye.1), f(b, self.tint.2, self.dye.2))
+    }
+
+    /// `light` parlakligindaki duvar kagidi boyaninca ne kadar parlak olur? 0..1
+    fn dyed_light(&self, light: f32) -> f32 {
+        let v = light * 255.0;
+        let (r, g, b) = self.dyed(v, v, v);
+        luma(r, g, b) / 255.0
+    }
+}
+
+fn luma(r: f32, g: f32, b: f32) -> f32 {
+    r * 0.3 + g * 0.59 + b * 0.11
+}
+
 /// Beyaz yazi her duvar kagidinda okunsun: arka plan parlaksa cam gerektigi kadar koyulasir.
 /// (renk miktari, saydamlik) dondurur.
 fn readable(g: &Glass, light: f32) -> (f32, f32) {
     const MAX: f32 = 0.36;
     let ink = (g.tint.0 as f32 * 0.3 + g.tint.1 as f32 * 0.59 + g.tint.2 as f32 * 0.11) / 255.0;
     let (mut tint, mut clear) = (g.tint.3, g.clear);
-    let result = |tint: f32, clear: f32| light * clear + (1.0 - clear) * (light * (1.0 - tint) + ink * tint);
+    // Saydam kisimda arkadaki gercek renk, camda boyanmis hali gorunur.
+    let dyed = g.dyed_light(light);
+    let result = |tint: f32, clear: f32| light * clear + (1.0 - clear) * (dyed * (1.0 - tint) + ink * tint);
     while result(tint, clear) > MAX && (tint < 0.85 || clear > 0.05) {
         if tint < 0.85 {
             tint += 0.03;
@@ -702,8 +730,9 @@ fn readable(g: &Glass, light: f32) -> (f32, f32) {
 }
 
 impl Backdrop {
-    /// Verilen alanin altindaki parca, `k` kadar saydamlastirilmis; ve haritadaki yeri.
-    fn faded(&self, r: &Rect, origin: (f32, f32), k: f32) -> Option<(Pixmap, (f32, f32))> {
+    /// Verilen alanin altindaki parca, temanin tonuna boyanmis ve `k` kadar saydamlastirilmis;
+    /// ve haritadaki yeri.
+    fn faded(&self, r: &Rect, origin: (f32, f32), k: f32, g: &Glass) -> Option<(Pixmap, (f32, f32))> {
         let (w, h) = (self.map.width() as i32, self.map.height() as i32);
         // Komsu hucreler de karistigi icin her yandan ikiser hucre fazla alinir.
         let at = |v: f32, more: i32, max: i32| ((v / self.cell).floor() as i32 + more).clamp(0, max - 1);
@@ -713,8 +742,12 @@ impl Backdrop {
         let row = m.width() as usize * 4;
         for (y, out) in (y0..=y1).zip(m.data_mut().chunks_exact_mut(row)) {
             let i = (y * w + x0) as usize * 4;
-            for (o, c) in out.iter_mut().zip(&self.map.data()[i..i + row]) {
-                *o = (*c as f32 * k + 0.5) as u8;
+            for (o, c) in out.chunks_exact_mut(4).zip(self.map.data()[i..i + row].chunks_exact(4)) {
+                // Harita BGRA
+                let (r, g, b) = g.dyed(c[2] as f32, c[1] as f32, c[0] as f32);
+                for (o, v) in o.iter_mut().zip([b, g, r, c[3] as f32]) {
+                    *o = (v * k + 0.5) as u8;
+                }
             }
         }
         Some((m, (x0 as f32, y0 as f32)))
@@ -757,10 +790,37 @@ mod tests {
         let b = Backdrop { map: m, hue: None, cell: 8.0, id: 0 };
         assert!(b.light(&Rect::new(0.0, 0.0, 799.0, 79.0), (0.0, 0.0)) > 0.9);
         assert!(b.light(&Rect::new(300.0, 0.0, 400.0, 79.0), (0.0, 0.0)) < 0.15);
-        let g = Glass { tint: Rgba(18, 17, 26, 0.45), shadow: 1.0, clear: 0.45 };
+        let g = Glass { tint: Rgba(18, 17, 26, 0.45), dye: Rgba(196, 160, 255, 1.0), shadow: 1.0, clear: 0.45 };
         let (tint, clear) = readable(&g, 0.95);
         assert!(tint > 0.75 && clear < 0.25);
         assert_eq!(readable(&g, 0.1), (0.45, 0.45), "koyu duvar kagidinda cam aynen kalir");
+    }
+
+    /// Mor-kirmizi duvar kagidinda bile cam temanin rengini tasir.
+    #[test]
+    fn cam_temanin_rengini_alir() {
+        let of = |n: &str| crate::theme::ALL.iter().find(|t| t.name == n).unwrap().look;
+        let paint = |n: &str, wall: Rgba| {
+            let l = of(n);
+            let g = Glass { tint: l.tint, dye: crate::theme::vivid(l.accent), shadow: 0.0, clear: 0.0 };
+            let (w, h) = (80u32, 80u32);
+            let mut buf = vec![0u8; (w * h * 4) as usize];
+            let (mut text, mut cache) = (Text::new(&[], |_| None), GlassCache::default());
+            let mut c = Canvas::new(&mut buf, w, h, 1.0, (0.0, 0.0), &mut text, &mut cache).unwrap();
+            c.glass(Rect::new(0.0, 0.0, 80.0, 80.0), 8.0, &Backdrop::plain(1920, 1080, wall), &g);
+            let i = ((60 * w + 40) * 4) as usize;
+            (buf[i + 2] as i32, buf[i + 1] as i32, buf[i] as i32)
+        };
+        for wall in [Rgba(90, 30, 70, 1.0), Rgba(20, 60, 90, 1.0), Rgba(200, 190, 60, 1.0)] {
+            let (r, g, b) = paint("Orman", wall);
+            assert!(g > r + 8 && g > b + 4, "Orman yesil degil: {r} {g} {b}");
+            let (r, g, b) = paint("Buz", wall);
+            assert!(b > r + 8 && b > g, "Buz mavi degil: {r} {g} {b}");
+            let (r, g, b) = paint("Gün Batımı", wall);
+            assert!(r > g + 8 && g > b, "Gun Batimi turuncu degil: {r} {g} {b}");
+            let (r, g, b) = paint("Mono", wall);
+            assert!(r.max(g).max(b) - r.min(g).min(b) < 14, "Mono renkli: {r} {g} {b}");
+        }
     }
 
     #[test]
@@ -790,7 +850,7 @@ mod tests {
                 p.fill(255);
             }
         }
-        let g = Glass { tint: Rgba(9, 20, 32, 0.48), shadow: 1.0, clear: 0.9 };
+        let g = Glass { tint: Rgba(9, 20, 32, 0.48), dye: Rgba(118, 196, 255, 1.0), shadow: 1.0, clear: 0.9 };
         for (s, r) in [(1.0, Rect::new(23.0, 8.0, 160.0, 36.0)), (1.25, Rect::new(23.0, 8.0, 120.0, 36.0)), (1.0, Rect::new(23.4, 8.3, 120.0, 40.0)), (1.0, Rect::new(23.37, 8.0, 319.0, 36.0)), (1.0, Rect::new(23.8, 8.0, 319.0, 36.0))] {
             let (w, h) = (360u32, 90u32);
             let mut buf = vec![0u8; (w * h * 4) as usize];
@@ -821,10 +881,10 @@ mod tests {
 
     #[test]
     fn beyaz_duvar_kagidinda_yazi_okunur() {
-        let g = Glass { tint: Rgba(18, 17, 26, 0.45), shadow: 1.0, clear: 0.45 };
+        let g = Glass { tint: Rgba(18, 17, 26, 0.45), dye: Rgba(196, 160, 255, 1.0), shadow: 1.0, clear: 0.45 };
         let on = |light: f32| {
             let (t, c) = readable(&g, light);
-            light * c + (1.0 - c) * (light * (1.0 - t) + 0.07 * t)
+            light * c + (1.0 - c) * (g.dyed_light(light) * (1.0 - t) + 0.07 * t)
         };
         assert!(on(1.0) <= 0.43, "{}", on(1.0));
         assert!(on(0.6) <= 0.43);

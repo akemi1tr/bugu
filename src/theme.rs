@@ -73,6 +73,13 @@ pub fn mix(a: Rgba, b: Rgba, t: f32) -> Rgba {
     Rgba(f(a.0, b.0), f(a.1, b.1), f(a.2, b.2), lerp(a.3, b.3, t))
 }
 
+/// Vurgu rengi soluk bir tondur (simge ve yazi icin); cami boyarken daha canlisi gerekir.
+pub fn vivid(c: Rgba) -> Rgba {
+    let l = c.0 as f32 * 0.3 + c.1 as f32 * 0.59 + c.2 as f32 * 0.11;
+    let f = |v: u8| (l + (v as f32 - l) * 1.7).round().clamp(0.0, 255.0) as u8;
+    Rgba(f(c.0), f(c.1), f(c.2), c.3)
+}
+
 /// `h` 0..1
 fn hsl(h: f32, s: f32, l: f32) -> Rgba {
     let a = s * l.min(1.0 - l);

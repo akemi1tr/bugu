@@ -501,7 +501,7 @@ impl Ctx {
     }
 
     pub fn glass(&self) -> Glass {
-        Glass { tint: self.cfg.tint, shadow: self.cfg.shadow, clear: self.cfg.clear }
+        Glass { tint: self.cfg.tint, dye: crate::theme::vivid(self.cfg.accent), shadow: self.cfg.shadow, clear: self.cfg.clear }
     }
 }
 
