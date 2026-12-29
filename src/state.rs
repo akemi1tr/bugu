@@ -895,6 +895,8 @@ pub enum Action {
     Reveal(String),
     /// Ayarlar'dan gelindiyse oraya doner, degilse kapatir
     Back,
+    /// Kapanip inen yeni surumu acar
+    Renew,
     /// Programi kapat. Once kibarca ister; `Proc::asked` ise zorla.
     EndApp(String),
     /// Aramadan uygulama ac.

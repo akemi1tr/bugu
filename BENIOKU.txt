@@ -18,6 +18,12 @@ KAPATMA
   ya da bugu.exe'yi ikinci kez aç, "Kapatılsın mı?" diye sorar.
   Görev çubuğu bir sebeple gelmezse: gorev-cubugunu-geri-getir.bat
 
+GÜNCELLEME
+  Buğu birkaç saatte bir GitHub'a yeni sürüm var mı diye bakar, varsa indirir ve ada
+  haber verir. Habere tıkla: hemen yenilenir. Tıklamazsan bir sonraki açılışta geçer.
+  İnen dosyanın özeti doğrulanır, sana ait bilgi gönderilmez. Oyunda bakmaz.
+  İstemezsen: Ayarlar > Windows > Kendini güncelle.
+
 KISAYOLLAR
   Ctrl + Boşluk           Hızlı arama
   Ctrl + Shift + Boşluk   Görev yöneticisi
@@ -286,7 +292,7 @@ TAKVİM VE HAVA DURUMU
   Hava durumu için alttaki satıra bas, şehrini yaz, Enter'a bas, listeden seç.
   Şehir seçersen yarım saatte bir Open-Meteo.com'dan bakar; oraya yalnızca
   şehrin adı ve konumu gider. Şehir seçmez, şarkı sözlerini, galeriyi ve yapay
-  zekayı da kullanmazsan program internete hiç bağlanmaz.
+  zekayı da kullanmaz, güncellemeyi kapatırsan program internete hiç bağlanmaz.
 
 TEMALAR
   Hızlı ayarlar > Temalar, ya da dock'ta boş yere sağ tık > Temalar.

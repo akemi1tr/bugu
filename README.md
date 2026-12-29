@@ -91,7 +91,8 @@ Windows 11 (64 bit) gerekir. Başka bir şey kurmana gerek yok.
 
 Bilgisayarla birlikte açılsın istersen: dock'ta boş bir yere sağ tık > **Windows ile başlat**.
 
-**Güncelleme:** Buğu'yu kapat, yeni zip'i aynı klasöre çıkar. Ayarların silinmez.
+**Güncelleme:** Buğu yeni sürümü kendisi indirir, ada haber verir. Tıklarsan hemen, tıklamazsan sonraki açılışta geçer;
+ayarların silinmez. İstemezsen: Ayarlar > Windows > **Kendini güncelle**. (v0.1.0 bunu bilmez, onu bir kez elle yenile.)
 
 **Kaldırma:** **Windows ile başlat** işaretini kaldır, Buğu'yu kapat, klasörünü sil. Ayarların ve notların
 da gitsin istersen `%APPDATA%\Bugu` klasörünü de sil.
@@ -118,7 +119,8 @@ da gitsin istersen `%APPDATA%\Bugu` klasörünü de sil.
 
 ## İnternet ve gizlilik
 
-Şehir seçmez; şarkı sözlerini, galeriyi ve yapay zekayı kullanmazsan Buğu internete hiç bağlanmaz.
+Kendiliğinden yaptığı tek bağlantı güncelleme içindir: birkaç saatte bir GitHub'a "yeni sürüm var mı" diye sorar,
+sana ait bir bilgi göndermez. Onu da kapatır, aşağıdakileri kullanmazsan internete hiç bağlanmaz.
 
 | Ne kullanırsan | Nereye ne gider |
 | --- | --- |

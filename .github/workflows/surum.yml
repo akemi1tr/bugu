@@ -13,6 +13,10 @@ jobs:
         shell: pwsh
     steps:
       - uses: actions/checkout@v4
+      - name: Etiket ile sürüm aynı mı?
+        run: |
+          $v = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          if ("v$v" -ne $env:GITHUB_REF_NAME) { throw "Cargo.toml $v, etiket $env:GITHUB_REF_NAME" }
       - name: Derle
         run: |
           rustup update stable --no-self-update
@@ -34,5 +38,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create $env:GITHUB_REF_NAME "Bugu-$env:GITHUB_REF_NAME.zip" SHA256.txt --title "Buğu $env:GITHUB_REF_NAME" --notes-file SURUM.md
+          # bugu.exe ayrıca konur: kurulu olanlar onu indirip kendini yeniler.
+          gh release create $env:GITHUB_REF_NAME target/release/bugu.exe "Bugu-$env:GITHUB_REF_NAME.zip" SHA256.txt --title "Buğu $env:GITHUB_REF_NAME" --notes-file SURUM.md
           if ($LASTEXITCODE) { exit 1 }

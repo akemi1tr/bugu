@@ -633,7 +633,7 @@ impl Surface for Island {
     }
 
     fn plays(&self, ctx: &Ctx) -> Option<u32> {
-        (ctx.cfg.flurry && !ctx.strip && self.band.lively()).then_some(50)
+        (ctx.cfg.flurry && self.band.lively()).then_some(50)
     }
     fn play(&mut self, ctx: &Ctx, dt: f32) {
         let r = self.panel(ctx);
@@ -782,8 +782,7 @@ impl Surface for Island {
             c.glass(r, lerp(PILL / 2.0, 26.0, t), &ctx.back, &g);
             edge(c, Rect::new(r.x, 0.0, r.w, TOP));
         }
-        // Buyuk pencerenin sekmelerine sus sarkmasin.
-        if let Some(k) = ctx.decor().filter(|_| !ctx.strip) {
+        if let Some(k) = ctx.decor() {
             c.on_dark(|c| self.fall.paint(c, k));
             let round = if ctx.cfg.mac_island { lerp(15.0, 30.0, t) } else { lerp(PILL / 2.0, 26.0, t) };
             c.on_dark(|c| {
@@ -817,5 +816,27 @@ mod tests {
         assert!(i.stage(&c) == Stage::Drop);
         (c.at, c.cfg.islands) = (0, false);
         assert!(i.stage(&c) == Stage::Drop, "tek ada her zaman ilgilenir");
+    }
+
+    #[test]
+    fn sus_buyuk_pencerenin_ustunde_de_gorunur() {
+        let mut c = Ctx::empty((1920.0, 1080.0));
+        c.cfg.decor = super::super::decor::Style::Only(super::super::decor::Kind::Snow);
+        // Adanin altindan sarkan beyaz piksel sayisi
+        let mut white = |strip: bool| {
+            c.strip = strip;
+            let (mut i, mut text) = (Island::new(&c), crate::text::Text::new(&[], |_| None));
+            let b = i.bounds(&c);
+            let (w, h) = (b.w as u32, b.h as u32);
+            let mut px = vec![0u8; (w * h * 4) as usize];
+            for _ in 0..2 {
+                px.fill(0);
+                i.paint(&c, &mut Canvas::new(&mut px, w, h, 1.0, (b.x, 0.0), &mut text, &mut Default::default()).unwrap());
+            }
+            let r = i.panel(&c);
+            px[((r.y + r.h) as u32 * w * 4) as usize..].chunks_exact(4).filter(|p| p[0] > 200 && p[3] > 200).count()
+        };
+        let free = white(false);
+        assert!(free > 50 && white(true) == free, "{free}");
     }
 }

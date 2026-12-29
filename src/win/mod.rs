@@ -29,6 +29,7 @@ mod status;
 mod taskbar;
 mod thumb;
 mod toast;
+mod update;
 mod util;
 mod vitals;
 mod walls;
@@ -123,6 +124,7 @@ const M_BACK: u32 = WM_APP + 33;
 const M_CLIP: u32 = WM_APP + 35;
 /// Kullanim gecmisi hazir
 const M_HIST: u32 = WM_APP + 36;
+const M_UPDATE: u32 = WM_APP + 37;
 
 const T_CLOCK: usize = 1;
 const T_MEDIA: usize = 2;
@@ -130,6 +132,11 @@ const T_SCAN: usize = 3;
 const T_REBUILD: usize = 4;
 const T_PEEK: usize = 5;
 const T_CARD: usize = 6;
+/// Yeni surum var mi?
+const T_UPDATE: usize = 28;
+const UPDATE_FIRST: u32 = 90_000;
+const UPDATE_EVERY: u32 = 6 * 3_600_000;
+const UPDATE_LATER: u32 = 30 * 60_000;
 const T_RELOAD: usize = 7;
 const T_ALARM: usize = 8;
 const T_TOAST: usize = 9;
@@ -382,6 +389,9 @@ struct App {
     arrow: Option<(String, Rgba, u32)>,
     /// Hazir duzenden onceki widget'lar
     old_board: Vec<Widget>,
+    update: (Sender<update::Out>, Receiver<update::Out>),
+    /// Haberi verilmis yeni surum
+    told: String,
     quit: bool,
 }
 
@@ -410,9 +420,31 @@ pub fn main() {
     }
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        let _m = CreateMutexW(None, false, w!("BuguTekKopya"));
-        if GetLastError() == ERROR_ALREADY_EXISTS {
-            return already_running();
+        // Yenilenirken onceki kopyanin kapanmasi beklenir.
+        let fresh = args.get(1).is_some_and(|a| a == "--yeni");
+        let mut tries = 0;
+        let _m = loop {
+            let m = CreateMutexW(None, false, w!("BuguTekKopya"));
+            if GetLastError() != ERROR_ALREADY_EXISTS {
+                break m;
+            }
+            if let Ok(m) = m {
+                let _ = CloseHandle(m);
+            }
+            tries += 1;
+            if !fresh {
+                return already_running();
+            }
+            if tries > 150 {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        };
+        if fresh {
+            // Onceki kopyanin bekcisi de isini bitirsin; gorev cubugunu bizden sonra geri getirmesin.
+            std::thread::sleep(Duration::from_millis(700));
+        } else if update::renew() {
+            return;
         }
         // Surukle birak icin OLE gerekir; ayni zamanda COM'u da kurar.
         let _ = OleInitialize(None);
@@ -440,8 +472,16 @@ pub fn main() {
     if !matches!(ok, Ok(Ok(()))) {
         let m = format!("Buğu beklenmedik şekilde kapandı. Görev çubuğun geri getirildi.\n\nAyrıntı: {}", data_dir().join("hata.txt").display());
         unsafe { MessageBoxW(None, &HSTRING::from(m), w!("Buğu"), MB_ICONERROR) };
+    } else if RENEW.load(std::sync::atomic::Ordering::Relaxed) && !update::renew() {
+        // Yerine konamadi; en azindan bu surum geri gelsin.
+        if let Ok(exe) = std::env::current_exe() {
+            let _ = std::process::Command::new(exe).arg("--yeni").spawn();
+        }
     }
 }
+
+/// Kapaninca yeni surum acilsin mi?
+static RENEW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn already_running() {
     unsafe {
@@ -687,6 +727,8 @@ fn run() -> windows::core::Result<()> {
         paste_to: HWND::default(),
         arrow: None,
         old_board: Vec::new(),
+        update: std::sync::mpsc::channel(),
+        told: String::new(),
         quit: false,
     };
     unsafe {
@@ -725,6 +767,10 @@ fn run() -> windows::core::Result<()> {
     app.later(T_WARM, 6000);
     app.later(T_HELLO, 1800);
     app.later(T_VIDEO, 2500);
+    app.later(T_UPDATE, UPDATE_FIRST);
+    if update::tidy() {
+        app.say(Toast::new("Buğu", format!("Güncellendim: {}", update::NOW), "Neler değişti, görmek için tıkla", Icon::Sparkle).on_click(Action::Open(update::PAGE.into())));
+    }
     if app.config_lost {
         app.say(Toast::new("Buğu", "Ayar dosyan okunamadı", "Varsayılanlarla açıldım, dosyana dokunmadım", Icon::Bell));
     }
@@ -1205,6 +1251,9 @@ impl App {
         }
         if self.ctx.cfg.clips != old.clips {
             self.listen_clips();
+        }
+        if self.ctx.cfg.update != old.update {
+            self.later(T_UPDATE, 2000);
         }
         if self.ctx.cfg.live != old.live {
             self.lens_fails = 0;
@@ -2078,6 +2127,32 @@ impl App {
         self.note_link = None;
         if self.ctx.cfg.toasts && (self.ctx.cfg.island || self.ctx.cfg.dock) {
             self.note_link = Some(toast::start(self.notes.0.clone(), Target::new(self.core), M_TOAST));
+        }
+    }
+
+    /// Yeni surume bakar; oyunda ve tam ekranda internete dokunmaz.
+    fn update_tick(&mut self) {
+        if !self.ctx.cfg.update {
+            return self.stop_timer(T_UPDATE);
+        }
+        if self.quiet() || self.busy {
+            return self.later(T_UPDATE, UPDATE_LATER);
+        }
+        self.later(T_UPDATE, UPDATE_EVERY);
+        update::start(Target::new(self.core), M_UPDATE, self.update.0.clone());
+    }
+
+    fn update_came(&mut self) {
+        while let Ok(o) = self.update.1.try_recv() {
+            let (v, t) = match o {
+                update::Out::Ready(v) => (v.clone(), Toast::new("Buğu", format!("Yeni sürüm hazır: {v}"), "Tıkla, yenileneyim. Yoksa sonraki açılışta", Icon::Down).on_click(Action::Renew)),
+                update::Out::Manual(v) => (v.clone(), Toast::new("Buğu", format!("Yeni sürüm var: {v}"), "Klasöre yazamadım, indirmek için tıkla", Icon::Down).on_click(Action::Open(update::PAGE.into()))),
+                update::Out::None => continue,
+            };
+            if v != self.told {
+                self.told = v;
+                self.queue(t);
+            }
         }
     }
 
@@ -3248,6 +3323,7 @@ impl App {
                 T_LINE => self.line_tick(),
                 T_PLAY => self.play_tick(),
                 T_SONG => self.song_ask(),
+                T_UPDATE => self.update_tick(),
                 T_CALM => {
                     self.stop_timer(T_CALM);
                     self.scan_in(0);
@@ -3398,6 +3474,7 @@ impl App {
                 self.later(T_GEAR, GEAR_WAIT);
             }
             M_PRIVACY => self.privacy_changed(),
+            M_UPDATE => self.update_came(),
             M_WORDS => self.song_came(),
             M_READ => self.read_came(),
             M_FAIL => {
@@ -4015,6 +4092,10 @@ impl App {
                 status::set_autostart(!status::autostart());
                 self.ctx.state.boot = status::autostart();
                 self.changed();
+            }
+            Action::Renew => {
+                RENEW.store(true, std::sync::atomic::Ordering::Relaxed);
+                self.quit = true;
             }
             Action::EmptyBin => {
                 self.close_panel();

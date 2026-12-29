@@ -97,6 +97,7 @@ const TAB: [(&str, &[Item]); 5] = [
     ]),
     ("Windows", &[
         Item::Boot,
+        Item::Flag("Kendini güncelle", concat!("Yeni sürüm kendiliğinden iner. Şu an ", env!("CARGO_PKG_VERSION")), |c| c.update, |c, v| c.update = v),
         Item::Flag("Görev çubuğunu gizle", "Buğu kapanınca geri gelir", |c| c.hide_taskbar, |c, v| c.hide_taskbar = v),
         Item::Pick("Dock gizlensin", "Fareyi ekranın altına götür, gelsin", &crate::config::HIDES, |c| c.dock_hide, |c, v| c.dock_hide = v),
         Item::Flag("Windows tuşları Buğu'da", "Win, Win+A, Win+S, Win+V ve ses", |c| c.win_keys, |c, v| c.win_keys = v),

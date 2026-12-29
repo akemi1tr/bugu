@@ -148,6 +148,8 @@ pub struct Config {
     pub verse: usize,
     /// Bir uygulama mikrofonu ya da kamerayi acinca haber ver.
     pub privacy: bool,
+    /// Yeni surum kendiliginden insin
+    pub update: bool,
     /// Alt basiliyken pencere neresinden tutulursa oradan tasinir.
     pub alt_move: bool,
     /// Son kopyalananlar hatirlansin (yalnizca bellekte)
@@ -228,6 +230,7 @@ impl Default for Config {
             lyrics: false,
             verse: 0,
             privacy: true,
+            update: true,
             alt_move: true,
             clips: true,
             past: true,
@@ -382,6 +385,7 @@ impl Config {
                 "yazi_oku_tusu" => c.read_key = shortcut(v),
                 "sarki_sozleri" => c.lyrics = yes(false),
                 "soz_efekti" => c.verse = VERSES.iter().position(|h| h.0 == v.to_lowercase()).unwrap_or(0),
+                "oto_guncelleme" => c.update = yes(true),
                 "mikrofon_uyarisi" => c.privacy = yes(true),
                 "pano_gecmisi" => c.clips = yes(true),
                 "kullanim_gecmisi" => c.past = yes(true),
@@ -463,6 +467,7 @@ impl Config {
             lyrics: false,
             verse: 0,
             privacy: true,
+            update: true,
             alt_move: true,
             clips: true,
             past: true,
@@ -592,6 +597,8 @@ impl Config {
              # oyun_otomatik: tam ekran oyun açılınca oyun modu kendiliğinden açılsın\n\
              oyun_otomatik = {}\n\n\
              [windows]\n\
+             # oto_guncelleme: yeni sürüm GitHub'dan kendiliğinden insin, sonraki açılışta geçilsin\n\
+             oto_guncelleme = {}\n\
              gorev_cubugunu_gizle = {}\n\
              # windows_tuslari: Win, Win+A, Win+S, Win+V ve ses tuşları Windows'unkini değil Buğu'nunkini açsın\n\
              windows_tuslari = {}\n\
@@ -676,6 +683,7 @@ impl Config {
             self.ai_model,
             self.ai_url,
             yn(self.auto_game),
+            yn(self.update),
             yn(self.hide_taskbar),
             yn(self.win_keys),
             yn(self.tuck),
