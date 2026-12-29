@@ -19,6 +19,8 @@ pub struct Screen {
     pub full: bool,
     /// Buyutulmus uygulama ekranin ustunu kapliyor
     pub tuck: bool,
+    /// Buyutulmus uygulama var ama bar yerinde kaliyor: ustu siyah serit olur
+    pub strip: bool,
     /// Tam ekran duran pencere; odak baska ekrana gecse de unutulmaz
     pub big: Option<isize>,
 }
@@ -50,7 +52,7 @@ impl Screens {
             .map(|(rect, mon)| {
                 let k = scale(mon);
                 let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
-                Screen { rect, mon, scale: k, size: (w as f32 / k, h as f32 / k), back: plain(w as u32, h as u32), full: false, tuck: false, big: None }
+                Screen { rect, mon, scale: k, size: (w as f32 / k, h as f32 / k), back: plain(w as u32, h as u32), full: false, tuck: false, strip: false, big: None }
             })
             .collect();
         (!list.is_empty()).then_some(Self { list, at: 0 })
@@ -69,6 +71,7 @@ impl Screens {
         (ctx.screen, ctx.scale, ctx.fit, ctx.at) = (s.size, s.scale, 1.0, self.at);
         // Dock yoksa altta ayrilmis yer de yoktur; bar uygulamanin ustune binerdi.
         ctx.low = s.tuck && ctx.cfg.dock;
+        ctx.strip = s.strip;
     }
 
     /// Bundan sonraki olcu ve cizimler `n` numarali ekrana gore yapilir.
@@ -154,6 +157,7 @@ mod tests {
             back: Backdrop::plain(80, 80, Rgba(x as u8, 0, 0, 1.0)),
             full: false,
             tuck: false,
+            strip: false,
             big: None,
         };
         let mut all = Screens { list: vec![s(0, 1920, 1.0), s(1920, 2560, 1.25)], at: 0 };

@@ -140,7 +140,62 @@ fn fill(f: &IWICImagingFactory, src: &IWICBitmapSource, w: u32, h: u32, cell: f3
     pixmap(out, w, h)
 }
 
-/// Ana ekranin duvar kagidi, 1/8 boyutunda ve bulanik.
+/// Ekranin o an gorunen bir parcasi, yari boyda. Panel acilmadan hemen once alinir, yalnizca
+/// bellekte durur ve panel kapaninca silinir.
+pub fn screen(r: RECT, at: (f32, f32), hue: Option<f32>) -> Option<Backdrop> {
+    let (sw, sh) = (r.right - r.left, r.bottom - r.top);
+    let c = Backdrop::cell_for(sw, sh) as i32;
+    let (w, h) = (sw / c, sh / c);
+    if w < 2 || h < 2 {
+        return None;
+    }
+    unsafe {
+        let from = GetDC(None);
+        let dc = CreateCompatibleDC(Some(from));
+        let bmp = CreateCompatibleBitmap(from, w, h);
+        let old = SelectObject(dc, bmp.into());
+        SetStretchBltMode(dc, HALFTONE);
+        let ok = StretchBlt(dc, 0, 0, w, h, Some(from), r.left, r.top, w * c, h * c, SRCCOPY).as_bool();
+        SelectObject(dc, old);
+        let px = if ok { bits(bmp) } else { None };
+        let _ = DeleteObject(bmp.into());
+        let _ = DeleteDC(dc);
+        ReleaseDC(None, from);
+        let (mut px, w, h) = px?;
+        px.chunks_exact_mut(4).for_each(|p| p[3] = 255);
+        Some(Backdrop::part(pixmap(px, w, h)?, c as u32, at, hue))
+    }
+}
+
+/// Uygulama simgesinin cevresindeki bos payi atar: dock'ta hepsi ayni boyda gorunur.
+pub fn trimmed(p: Pixmap) -> Pixmap {
+    let (w, h) = (p.width() as i32, p.height() as i32);
+    let (mut x0, mut y0, mut x1, mut y1) = (w, h, -1, -1);
+    for (n, c) in p.data().chunks_exact(4).enumerate() {
+        // Golge gibi neredeyse saydam kenarlar boydan sayilmaz.
+        if c[3] > 40 {
+            let (x, y) = (n as i32 % w, n as i32 / w);
+            (x0, x1, y0, y1) = (x0.min(x), x1.max(x), y0.min(y), y1.max(y));
+        }
+    }
+    let side = (x1 - x0 + 1).max(y1 - y0 + 1);
+    // Kucuk bir isaret (bos zeminde nokta) dev gibi buyutulmez.
+    if x1 < 0 || side >= w.max(h) || side * 2 < w.max(h) {
+        return p;
+    }
+    let (ox, oy) = ((x0 + x1 + 1 - side) / 2, (y0 + y1 + 1 - side) / 2);
+    let Some(mut out) = Pixmap::new(side as u32, side as u32) else { return p };
+    for (n, o) in out.data_mut().chunks_exact_mut(4).enumerate() {
+        let (x, y) = (n as i32 % side + ox, n as i32 / side + oy);
+        if (0..w).contains(&x) && (0..h).contains(&y) {
+            let i = (y * w + x) as usize * 4;
+            o.copy_from_slice(&p.data()[i..i + 4]);
+        }
+    }
+    out
+}
+
+/// Ekranin duvar kagidi, `Backdrop::CELL` kat kucuk.
 pub fn wallpaper(screen: RECT) -> Backdrop {
     let (w, h) = ((screen.right - screen.left) as u32, (screen.bottom - screen.top) as u32);
     let mut bg = unsafe { GetSysColor(COLOR_BACKGROUND) };
@@ -218,7 +273,7 @@ fn bits(hbm: HBITMAP) -> Option<(Vec<u8>, u32, u32)> {
             return None;
         }
         let (w, h) = (bm.bmWidth, bm.bmHeight.abs());
-        if w <= 0 || h <= 0 || w > 1024 || h > 1024 {
+        if w <= 0 || h <= 0 || w > 8192 || h > 8192 {
             return None;
         }
         let mut bi = BITMAPINFO {
@@ -443,6 +498,22 @@ pub fn display_name(target: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn simgenin_bos_payi_atilir() {
+        let mut p = Pixmap::new(48, 48).unwrap();
+        for (n, c) in p.data_mut().chunks_exact_mut(4).enumerate() {
+            if (6..42).contains(&(n % 48)) && (10..38).contains(&(n / 48)) {
+                c.copy_from_slice(&[9, 9, 9, 255]);
+            }
+        }
+        let t = trimmed(p);
+        assert_eq!((t.width(), t.height()), (36, 36));
+        let solid = |y: usize| t.data()[(y * 36 + 18) * 4 + 3] == 255;
+        assert!(!solid(1) && solid(18) && !solid(34), "yatik simge ortada kalir");
+        let full = Pixmap::from_vec(vec![255; 32 * 32 * 4], IntSize::from_wh(32, 32).unwrap()).unwrap();
+        assert_eq!(trimmed(full).width(), 32);
+    }
 
     #[test]
     fn cerceveli_simge_taninir() {

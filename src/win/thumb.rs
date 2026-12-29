@@ -10,6 +10,8 @@ pub struct Thumb {
     /// Goruntusu alinan pencere
     pub id: isize,
     pub ratio: f32,
+    /// Goruntunun asil boyu
+    pub size: (i32, i32),
     /// Goruntunun durdugu, fareyi alttaki karta geciren kucuk pencere
     host: HWND,
     link: isize,
@@ -21,7 +23,7 @@ impl Thumb {
     pub fn new(id: isize, at: (i32, i32)) -> Option<Self> {
         unsafe {
             let ex = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE;
-            let mut t = Self { id, ratio: 1.5, host: create(ex, at).ok()?, link: 0, last: None };
+            let mut t = Self { id, ratio: 1.5, size: (0, 0), host: create(ex, at).ok()?, link: 0, last: None };
             // Windows 11'de koseler yuvarlak olsun; Windows 10 bunu yok sayar.
             let (round, none) = (DWMWCP_ROUND, DWMWA_COLOR_NONE);
             let _ = DwmSetWindowAttribute(t.host, DWMWA_WINDOW_CORNER_PREFERENCE, &round as *const _ as *const _, 4);
@@ -32,6 +34,7 @@ impl Thumb {
             if s.cx < 100 || s.cy < 60 {
                 return None;
             }
+            t.size = (s.cx, s.cy);
             t.ratio = s.cx as f32 / s.cy as f32;
             Some(t)
         }

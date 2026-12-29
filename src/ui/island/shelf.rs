@@ -169,7 +169,7 @@ impl Page for Shelf {
                     let k = close(q);
                     let red = hot == Some(n + CLOSE);
                     c.fill(Rect::new(k.0 - 8.5, k.1 - 8.5, 17.0, 17.0), 8.5, if red { crate::gfx::Rgba(230, 70, 85, 1.0) } else { crate::gfx::Rgba(60, 58, 70, 0.95) });
-                    c.icon(Icon::Close, k, 8.5, WHITE);
+                    c.on_dark(|c| c.icon(Icon::Close, k, 8.5, WHITE));
                 }
             });
         }

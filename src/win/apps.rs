@@ -131,8 +131,8 @@ pub fn store_target(id: &str) -> String {
 }
 
 /// Baska programlarin arayuzunu de gosterebilen tarayicilar.
-fn browser(exe: &str) -> bool {
-    matches!(exe, "msedge.exe" | "chrome.exe" | "brave.exe" | "vivaldi.exe" | "opera.exe" | "chromium.exe")
+pub fn browser(exe: &str) -> bool {
+    matches!(exe, "firefox.exe" | "msedge.exe" | "chrome.exe" | "brave.exe" | "vivaldi.exe" | "opera.exe" | "chromium.exe")
 }
 
 /// Tarayici sekmesiz, tek sayfalik bir uygulama penceresi olarak mi acilmis?
@@ -571,6 +571,28 @@ pub fn show(h: isize) {
     }
 }
 
+/// `h` one geldi ama baska bir programin hep ustte tuttugu tam boy pencere onu orter: o pencere
+/// siradan hale getirilir. Tam boy pencere ustte kalirsa arkasinda hicbir sey acilamaz. Buğu ile
+/// bilerek ustte tutulanlara, oyunlara ve kucuk pencerelere dokunulmaz.
+pub fn uncover(h: HWND) {
+    if h.is_invalid() || on_top(h.0 as isize) || !is_app_window(h) {
+        return;
+    }
+    let ours = TOPS.lock().map(|t| t.clone()).unwrap_or_default();
+    unsafe {
+        let m = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
+        for w in windows() {
+            let id = w.0 as isize;
+            if w != h && on_top(id) && IsZoomed(w).as_bool() && !ours.contains(&id) && MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST) == m {
+                let f = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
+                let _ = SetWindowPos(w, Some(HWND_NOTOPMOST), 0, 0, 0, 0, f);
+                // Ustten inen pencere digerlerinin en onune gecer; isteneni onun da onune al.
+                let _ = SetWindowPos(w, Some(h), 0, 0, 0, 0, f);
+            }
+        }
+    }
+}
+
 // ---- hep ustte ----
 
 /// Bizim ustte tuttugumuz pencereler; program kapanirken eski hallerine doner.
@@ -627,6 +649,30 @@ pub fn title(h: isize) -> String {
 }
 
 /// Kibarca kapatir. Hicbirine ulasilamadiysa false.
+/// Dosyalari cop kutusuna atar. Oraya sigmayan ya da ag surucusundeki dosyada Windows once sorar:
+/// hicbir sey sessizce kalici silinmez.
+pub fn recycle(files: &[String]) {
+    use windows::Win32::UI::Shell::*;
+    let mut from: Vec<u16> = files.iter().flat_map(|f| f.encode_utf16().chain([0])).collect();
+    from.push(0);
+    let mut op = SHFILEOPSTRUCTW {
+        wFunc: FO_DELETE,
+        pFrom: windows::core::PCWSTR(from.as_ptr()),
+        fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_WANTNUKEWARNING).0 as u16,
+        ..Default::default()
+    };
+    unsafe { SHFileOperationW(&mut op) };
+}
+
+pub fn minimize(windows: &[isize]) -> bool {
+    windows.iter().filter(|h| change(HWND(**h as *mut _), SW_MINIMIZE)).count() > 0
+}
+
+/// Pencerelerden biri yanit vermiyor mu?
+pub fn hung(windows: &[isize]) -> bool {
+    windows.iter().any(|h| unsafe { IsHungAppWindow(HWND(*h as *mut _)) }.as_bool())
+}
+
 pub fn close(windows: &[isize]) -> bool {
     let send = |w: isize| unsafe {
         let h = Some(HWND(w as *mut _));

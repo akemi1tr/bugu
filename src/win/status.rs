@@ -39,6 +39,29 @@ pub fn net() -> Net {
     }
 }
 
+/// Takili Wi-Fi karti ve Bluetooth alicisi var mi? Sanal kartlar sayilmaz.
+pub fn radios() -> Radios {
+    use windows::Win32::Devices::Bluetooth::*;
+    let mut r = Radios::default();
+    unsafe {
+        let mut t: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
+        if GetIfTable2(&mut t).0 == 0 && !t.is_null() {
+            let rows = std::slice::from_raw_parts((*t).Table.as_ptr(), (*t).NumEntries as usize);
+            // Ilk bit: gercek donanim
+            r.wifi = rows.iter().any(|i| i.Type == IF_TYPE_IEEE80211 && i.InterfaceAndOperStatusFlags._bitfield & 1 != 0);
+            FreeMibTable(t as *const _);
+        }
+        let p = BLUETOOTH_FIND_RADIO_PARAMS { dwSize: size_of::<BLUETOOTH_FIND_RADIO_PARAMS>() as u32 };
+        let mut radio = HANDLE::default();
+        if let Ok(f) = BluetoothFindFirstRadio(&p, &mut radio) {
+            r.bluetooth = true;
+            let _ = CloseHandle(radio);
+            let _ = BluetoothFindRadioClose(f);
+        }
+    }
+    r
+}
+
 pub fn watch_net(ui: Target, msg: u32) {
     static UI: std::sync::OnceLock<(Target, u32)> = std::sync::OnceLock::new();
     let _ = UI.set((ui, msg));

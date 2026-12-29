@@ -23,6 +23,11 @@ pub fn put_pin(pins: &mut Vec<Pin>, pin: Pin, next: Option<&str>) {
 /// Arka plan ne zaman degissin: (ayardaki adi, gorunen adi)
 pub const TURNS: [(&str, &str); 4] = [("kapali", "Kapalı"), ("saatlik", "Saatte bir"), ("gunluk", "Her gün"), ("gunduz_gece", "Gündüz ve gece")];
 
+/// Dock kullanilmayinca saklansin mi: (ayardaki adi, gorunen adi)
+/// Sozlerin gelisi: ayar dosyasindaki ad, gorunen ad
+pub const VERSES: [(&str, &str); 4] = [("kendiliginden", "Şarkıya göre"), ("sakin", "Sakin"), ("pop", "Pop"), ("sert", "Sert")];
+pub const HIDES: [(&str, &str); 3] = [("windows", "Windows gibi"), ("evet", "Hep gizlen"), ("hayir", "Hep dursun")];
+
 /// Dock'un govdesi nasil gorunsun?
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shape {
@@ -55,8 +60,24 @@ impl Shape {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Config {
     pub tint: Rgba,
-    /// Camin saydamligi: arkadakinin ne kadari oldugu gibi gorunsun, 0..0.9.
+    /// Camin saydamligi: 0 = temanin rengine boyali, 0.9 = saf cam.
     pub clear: f32,
+    /// Kenarin isigi ne kadar kirdigi, 0..1
+    pub lens: f32,
+    /// Kirilan kenarin kalinligi
+    pub bezel: f32,
+    /// Arkadakinin bulanikligi, 0..1
+    pub blur: f32,
+    /// Kenarda renklerin ayrismasi, 0..1
+    pub split: f32,
+    /// Kenardaki isik yansimasi, 0..1
+    pub shine: f32,
+    /// Temanin rengi cama ne kadar islesin, 0..1; 0 = macOS gibi renksiz cam
+    pub color: f32,
+    /// Yazi ve simgeler arkanin parlakligina gore beyaz ya da koyu olsun
+    pub adapt: bool,
+    /// Cam arkasinda oynayani canli gostersin
+    pub live: bool,
     pub accent: Rgba,
     /// Renkler duvar kagidindan alinsin; duvar kagidi degisince kendiliginden uyar.
     pub wallpaper_colors: bool,
@@ -67,7 +88,21 @@ pub struct Config {
     pub speed: f32,
     pub max_fps: u32,
     pub dock: bool,
+    /// `HIDES` sirasi
+    pub dock_hide: usize,
+    /// Simgeler macOS'taki gibi ayni yuvarlak karenin icinde dursun.
+    pub plates: bool,
+    /// Kuculen pencere dock'taki simgesine aksin.
+    pub genie: bool,
+    /// Dock'un sonunda cop kutusu dursun.
+    pub bin: bool,
     pub island: bool,
+    /// Fare ustune gelince ada tiklamadan acilsin.
+    pub island_hover: bool,
+    /// Sag alt kose masaustunu gostersin.
+    pub desk_corner: bool,
+    /// Win, Win+A, Win+S ve ses tuslari Buğu'nun parcalarini acsin.
+    pub win_keys: bool,
     /// true: mac tarzi siyah ada, false: cam ada.
     pub mac_island: bool,
     pub dock_shape: Shape,
@@ -105,6 +140,8 @@ pub struct Config {
     pub rest: u32,
     /// Calan sarkinin sozleri; acikken sarkinin adi internete sorulur.
     pub lyrics: bool,
+    /// `VERSES` sirasi
+    pub verse: usize,
     /// Bir uygulama mikrofonu ya da kamerayi acinca haber ver.
     pub privacy: bool,
     /// Alt basiliyken pencere neresinden tutulursa oradan tasinir.
@@ -132,18 +169,33 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            tint: Rgba(18, 17, 26, 0.45),
-            clear: 0.45,
-            accent: Rgba(196, 160, 255, 1.0),
+            tint: Rgba(28, 28, 30, 0.45),
+            clear: 0.85,
+            lens: 0.8,
+            bezel: 16.0,
+            blur: 0.06,
+            split: 0.1,
+            shine: 0.85,
+            live: true,
+            adapt: true,
+            color: 0.0,
+            accent: Rgba(64, 156, 255, 1.0),
             wallpaper_colors: false,
             shadow: 1.0,
-            icon: 34.0,
+            icon: 40.0,
             zoom: 1.22,
-            radius: 19.0,
+            radius: 28.0,
             speed: 1.0,
             max_fps: 0,
             dock: true,
+            dock_hide: 0,
+            genie: true,
+            plates: false,
+            bin: true,
             island: true,
+            island_hover: true,
+            desk_corner: true,
+            win_keys: true,
             mac_island: true,
             dock_shape: Shape::Glass,
             arrow: "yok".into(),
@@ -166,6 +218,7 @@ impl Default for Config {
             focus: 25,
             rest: 5,
             lyrics: false,
+            verse: 0,
             privacy: true,
             alt_move: true,
             clips: true,
@@ -201,6 +254,9 @@ fn shortcut(s: &str) -> String {
 /// Alt ile suruklemeyi kendi isi icin kullanan programlar.
 const ALT_SKIP: &str = "photoshop.exe, illustrator.exe, afterfx.exe, blender.exe, maya.exe, 3dsmax.exe, figma.exe, krita.exe";
 
+/// Eski surumlerin dosyaya yazdigi aciklamalar; kullanicininki sanilmasin.
+const OLD: [&str; 2] = ["# saydamlik: 0 temanın rengine boyalı cam, 90 saf cam", "# saydamlik: 0 buzlu cam, 90 neredeyse tamamen saydam"];
+
 impl Config {
     /// Hatali ya da eksik deger varsayilana duser; bozuk dosya programi durdurmaz.
     /// Dosya eski bir surumden mi kaldi? Yeni ayarlardan biri icinde yoksa evet.
@@ -216,6 +272,7 @@ impl Config {
 
     pub fn parse(src: &str) -> Self {
         let mut c = Config::default();
+        let mut liquid = false;
         for line in src.trim_start_matches('\u{feff}').lines() {
             let line = line.trim();
             if line.is_empty() || line.starts_with(['#', ';', '[']) {
@@ -266,16 +323,31 @@ impl Config {
                     }
                 }
                 "cam_koyulugu" => c.tint.3 = num(0.0, 100.0, 45.0) / 100.0,
-                "saydamlik" => c.clear = num(0.0, 90.0, 45.0) / 100.0,
+                "saydamlik" => c.clear = num(0.0, 90.0, 85.0) / 100.0,
+                "kirilma" => (c.lens, liquid) = (num(0.0, 100.0, 80.0) / 100.0, true),
+                "cam_kenari" => c.bezel = num(4.0, 40.0, 16.0),
+                "bulaniklik" => c.blur = num(0.0, 100.0, 6.0) / 100.0,
+                "renk_ayrismasi" => c.split = num(0.0, 100.0, 10.0) / 100.0,
+                "isik" => c.shine = num(0.0, 100.0, 85.0) / 100.0,
+                "cam_boyasi" => c.color = num(0.0, 100.0, 0.0) / 100.0,
+                "kare_simgeler" => c.plates = yes(false),
+                "cin_efekti" => c.genie = yes(true),
+                "cop_kutusu" => c.bin = yes(true),
+                "uyumlu_yazi" => c.adapt = yes(true),
+                "canli_cam" => c.live = yes(true),
+                "dock_gizlen" => c.dock_hide = HIDES.iter().position(|h| h.0 == v.to_lowercase()).unwrap_or(0),
+                "ada_ustune_gelince" => c.island_hover = yes(true),
+                "masaustu_kosesi" => c.desk_corner = yes(true),
+                "windows_tuslari" => c.win_keys = yes(true),
                 "vurgu_rengi" => {
                     if let Some((r, g, b)) = color(v) {
                         c.accent = Rgba(r, g, b, 1.0);
                     }
                 }
                 "golge" => c.shadow = num(0.0, 200.0, 100.0) / 100.0,
-                "simge_boyutu" => c.icon = num(20.0, 64.0, 34.0),
-                "simge_buyutme" => c.zoom = num(100.0, 150.0, 122.0) / 100.0,
-                "kose_yuvarlakligi" => c.radius = num(0.0, 32.0, 19.0),
+                "simge_boyutu" => c.icon = num(20.0, 64.0, 40.0),
+                "simge_buyutme" => c.zoom = num(100.0, 220.0, 122.0) / 100.0,
+                "kose_yuvarlakligi" => c.radius = num(0.0, 40.0, 28.0),
                 "animasyon_hizi" => c.speed = num(25.0, 400.0, 100.0) / 100.0,
                 "en_fazla_fps" => c.max_fps = num(0.0, 500.0, 0.0) as u32,
                 "dock" => c.dock = yes(true),
@@ -298,6 +370,7 @@ impl Config {
                 "ustte_tut_tusu" => c.top_key = shortcut(v),
                 "yazi_oku_tusu" => c.read_key = shortcut(v),
                 "sarki_sozleri" => c.lyrics = yes(false),
+                "soz_efekti" => c.verse = VERSES.iter().position(|h| h.0 == v.to_lowercase()).unwrap_or(0),
                 "mikrofon_uyarisi" => c.privacy = yes(true),
                 "pano_gecmisi" => c.clips = yes(true),
                 "pano_tusu" => c.clip_key = shortcut(v),
@@ -325,6 +398,10 @@ impl Config {
                 _ => {}
             }
         }
+        // Eski dosyada saydamlik baska bir seydi; dokunulmamis degeri yeni camin degerine gecer.
+        if !liquid && (c.clear - 0.45).abs() < 0.001 {
+            c.clear = Config::default().clear;
+        }
         c
     }
 
@@ -335,6 +412,18 @@ impl Config {
         Config {
             tint: d.tint,
             clear: d.clear,
+            lens: d.lens,
+            bezel: d.bezel,
+            blur: d.blur,
+            split: d.split,
+            shine: d.shine,
+            live: true,
+            adapt: true,
+            color: 0.0,
+            genie: true,
+            plates: false,
+            island_hover: true,
+            win_keys: true,
             accent: d.accent,
             wallpaper_colors: false,
             shadow: d.shadow,
@@ -359,6 +448,7 @@ impl Config {
             focus: 0,
             rest: 0,
             lyrics: false,
+            verse: 0,
             privacy: true,
             alt_move: true,
             clips: true,
@@ -380,7 +470,7 @@ impl Config {
         let mut s = self.render();
         let mine = "# Senin eklediğin satırlar:";
         let known = Self::default().render() + &s;
-        let own: Vec<&str> = old.lines().map(str::trim).filter(|l| l.starts_with(['#', ';']) && *l != mine && !known.lines().any(|k| k.trim() == *l)).collect();
+        let own: Vec<&str> = old.lines().map(str::trim).filter(|l| l.starts_with(['#', ';']) && *l != mine && !OLD.contains(l) && !known.lines().any(|k| k.trim() == *l)).collect();
         if !own.is_empty() {
             s = format!("{}\n\n{mine}\n{}\n", s.trim_end(), own.join("\n"));
         }
@@ -402,8 +492,21 @@ impl Config {
              [gorunum]\n\
              cam_rengi = {}\n\
              cam_koyulugu = {}\n\
-             # saydamlik: 0 buzlu cam, 90 neredeyse tamamen saydam\n\
+             # saydamlik: 0 dolgun buzlu cam, 90 saf cam\n\
              saydamlik = {}\n\
+             # sıvı cam: kenarın ışığı kırması, kırılan kenarın kalınlığı (4 - 40), bulanıklık,\n\
+             # kenarda renklerin ayrışması ve ışık yansıması; hepsi 0 - 100\n\
+             kirilma = {}\n\
+             cam_kenari = {}\n\
+             bulaniklik = {}\n\
+             renk_ayrismasi = {}\n\
+             isik = {}\n\
+             # canli_cam: arkada oynayan video camın içinde de oynar; hayir dersen görüntü durur\n\
+             canli_cam = {}\n\
+             # uyumlu_yazi: camın arkası parlaksa yazı ve simgeler koyulaşır; hayir dersen hep beyaz kalır\n\
+             uyumlu_yazi = {}\n\
+             # cam_boyasi: temanın rengi cama ne kadar işlesin; 0 renksiz cam (macOS gibi), 100 tamamen boyalı\n\
+             cam_boyasi = {}\n\
              vurgu_rengi = {}\n\
              # renk_duvardan: evet dersen iki rengi de duvar kâğıdından alır\n\
              renk_duvardan = {}\n\
@@ -418,10 +521,21 @@ impl Config {
              dock = {}\n\
              # dock_stili: {}\n\
              dock_stili = {}\n\
+             # dock_gizlen: windows (Windows çubuğun kendiliğinden gizleniyorsa dock da gizlenir), evet, hayir\n\
+             dock_gizlen = {}\n\
+             cop_kutusu = {}\n\
+             # cin_efekti: küçülen pencere macOS'taki gibi dock'taki simgesine akar\n\
+             cin_efekti = {}\n\
+             # kare_simgeler: evet dersen her simge macOS'taki gibi aynı yuvarlak karenin içinde durur\n\
+             kare_simgeler = {}\n\
+             # masaustu_kosesi: farenin sağ alt köşeye tıklaması masaüstünü gösterir\n\
+             masaustu_kosesi = {}\n\
              # fare_oku: {}. boyu yüzde, 100 - 250\n\
              fare_oku = {}\n\
              fare_oku_boyu = {}\n\
              ada = {}\n# ada_stili: mac (siyah, üste yapışık) ya da cam\nada_stili = {}\n\
+             # ada_ustune_gelince: fare üstüne gelince tıklamadan açılsın\n\
+             ada_ustune_gelince = {}\n\
              # video: hareketli arka plan, dosyanın yolu. Boşsa kapalıdır.\n\
              video = {}\n\
              arka_plan = {}\n\
@@ -444,6 +558,8 @@ impl Config {
              mola_dakika = {}\n\
              # sarki_sozleri: evet dersen çalan şarkının adı ve sanatçısı lrclib.net'e sorulur\n\
              sarki_sozleri = {}\n\
+             # soz_efekti: kendiliginden (şarkıya göre), sakin, pop, sert\n\
+             soz_efekti = {}\n\
              # mikrofon_uyarisi: bir uygulama mikrofonu ya da kamerayı açınca haber ver\n\
              mikrofon_uyarisi = {}\n\
              # pano_gecmisi: son kopyaladıkların hatırlansın; yalnızca bellekte durur, diske yazılmaz\n\
@@ -459,6 +575,8 @@ impl Config {
              oyun_otomatik = {}\n\n\
              [windows]\n\
              gorev_cubugunu_gizle = {}\n\
+             # windows_tuslari: Win, Win+A, Win+S ve ses tuşları Windows'unkini değil Buğu'nunkini açsın\n\
+             windows_tuslari = {}\n\
              # uygulamada_gizlen: bir uygulama büyütülünce üst taraf ona kalır: ada kalkar, saatli bar\n\
              # dock'un hizasına, sağ alta iner. Uygulama küçülünce yerlerine dönerler.\n\
              uygulamada_gizlen = {}\n\
@@ -483,6 +601,14 @@ impl Config {
             hex(self.tint),
             pct(self.tint.3),
             pct(self.clear),
+            pct(self.lens),
+            self.bezel,
+            pct(self.blur),
+            pct(self.split),
+            pct(self.shine),
+            yn(self.live),
+            yn(self.adapt),
+            pct(self.color),
             hex(self.accent),
             yn(self.wallpaper_colors),
             pct(self.shadow),
@@ -494,11 +620,17 @@ impl Config {
             yn(self.dock),
             Shape::ALL.map(|s| s.1).join(", "),
             self.dock_shape.key(),
+            HIDES[self.dock_hide.min(2)].0,
+            yn(self.bin),
+            yn(self.genie),
+            yn(self.plates),
+            yn(self.desk_corner),
             crate::pointer::ALL.map(|s| s.0).join(", "),
             self.arrow,
             self.arrow_size,
             yn(self.island),
             if self.mac_island { "mac" } else { "cam" },
+            yn(self.island_hover),
             self.video,
             self.scene,
             TURNS.map(|t| t.0).join(", "),
@@ -515,6 +647,7 @@ impl Config {
             self.focus,
             self.rest,
             yn(self.lyrics),
+            VERSES[self.verse.min(3)].0,
             yn(self.privacy),
             yn(self.clips),
             crate::ask::ALL.map(|p| p.key).into_iter().filter(|k| *k != "kendi").collect::<Vec<_>>().join(", "),
@@ -523,6 +656,7 @@ impl Config {
             self.ai_url,
             yn(self.auto_game),
             yn(self.hide_taskbar),
+            yn(self.win_keys),
             yn(self.tuck),
             yn(self.reserve),
             yn(self.alt_move),
@@ -557,6 +691,7 @@ mod tests {
         assert_eq!(Config::parse(&new), Config::parse(&c.render()));
         assert_eq!(c.render_over(&new), new, "her kayitta cogalmaz");
         assert_eq!(c.render_over(&c.render()), c.render());
+        assert_eq!(c.render_over(OLD[0]), c.render(), "eski surumun aciklamasi tasinmaz");
     }
 
     #[test]
@@ -593,6 +728,7 @@ mod tests {
         c.focus = 50;
         c.rest = 10;
         c.lyrics = true;
+        c.verse = 3;
         c.privacy = false;
         c.alt_move = false;
         c.tuck = false;
@@ -607,7 +743,7 @@ mod tests {
     #[test]
     fn bozuk_dosya_varsayilana_duser() {
         let c = Config::parse("\u{feff}simge_boyutu = abc\ncam_rengi = zzz\n====\ndock\nuygulama = eksik\nsimge_buyutme=NaN\nen_fazla_fps = 9999");
-        assert_eq!(c.icon, 34.0);
+        assert_eq!(c.icon, 40.0);
         assert_eq!(c.tint, Config::default().tint);
         assert_eq!(c.zoom, 1.22);
         assert_eq!(c.max_fps, 500);
@@ -622,6 +758,17 @@ mod tests {
         assert_eq!(c("sehir = Van | 38,49 | 43.38"), Some(City { name: "Van".into(), at: Some((38.49, 43.38)) }));
         assert_eq!(c("sehir = Van | 999 | x"), Some(City { name: "Van".into(), at: None }));
         assert_eq!(c("sehir = Van | NaN | 1"), Some(City { name: "Van".into(), at: None }));
+    }
+
+    #[test]
+    fn eski_saydamlik_yeni_cama_gecer() {
+        let d = Config::default();
+        assert_eq!(Config::parse("saydamlik = 45").clear, d.clear);
+        assert_eq!(Config::parse("saydamlik = 60").clear, 0.6, "elle secilen deger durur");
+        assert_eq!(Config::parse("saydamlik = 45\nkirilma = 60").clear, 0.45);
+        let mut c = d;
+        (c.dock_hide, c.bezel, c.lens, c.win_keys) = (2, 30.0, 0.2, false);
+        assert_eq!(Config::parse(&c.render()), c);
     }
 
     #[test]

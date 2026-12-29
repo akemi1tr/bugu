@@ -1,9 +1,9 @@
 //! Ust bar: solda etkin uygulama, sagda durum simgeleri ve saat. Buyuk bir uygulama ekranin
 //! ustunu kaplayinca durum cubugu dock'un hizasina, sag alta iner.
 
-use super::{dock, edge, mark, Button, Surface, PAD, PILL, TOP};
+use super::{dock, edge, mark, Button, Hide, Surface, PAD, PILL, TOP};
 use crate::anim::Spring;
-use crate::gfx::{Canvas, Rect, Rgba, WHITE};
+use crate::gfx::{Canvas, Rect, Rgba, BLACK, WHITE};
 use crate::icons::Icon;
 use crate::date;
 use crate::state::{Action, Battery, Ctx, Net, Panel};
@@ -17,6 +17,15 @@ const SIDE: f32 = 12.0;
 pub const MIC: Rgba = Rgba(255, 170, 60, 1.0);
 pub const CAM: Rgba = Rgba(80, 220, 120, 1.0);
 pub const MIC_OFF: Rgba = Rgba(255, 105, 115, 1.0);
+
+/// Yazilarin zemini: cam, siyah seridin ustunde ise seridin kendisi.
+fn plate(ctx: &Ctx, c: &mut Canvas, r: Rect) {
+    if ctx.strip {
+        c.solid(r, PILL / 2.0, BLACK);
+    } else {
+        c.glass(r, PILL / 2.0, &ctx.back, &ctx.glass());
+    }
+}
 
 /// Sol ustteki yazi: ondeki uygulamanin simgesi ve adi.
 pub struct Active {
@@ -104,11 +113,11 @@ impl Surface for Active {
         }
         let r = Rect::new(SIDE, TOP, self.width.x, PILL);
         c.with_alpha(self.show.x, |c| {
-            c.glass(r, PILL / 2.0, &ctx.back, &ctx.glass());
+            plate(ctx, c, r);
             c.with_alpha(self.fade.x, |c| {
                 let q = Rect::new(r.x + 12.0, r.cy() - 9.0, 18.0, 18.0);
                 match &self.icon {
-                    Some(i) => c.image(i.as_ref().as_ref(), q, 0.0),
+                    Some(i) => c.picture(i, q),
                     None => c.icon(Icon::App, (q.cx(), q.cy()), 17.0, WHITE.a(0.9)),
                 }
                 c.draw(&l, r.x + 38.0, r.cy(), WHITE.a(0.95));
@@ -191,6 +200,8 @@ pub struct Status {
     glow: Spring,
     glow_x: Spring,
     glow_w: Spring,
+    hide: Hide,
+    inside: bool,
 }
 
 impl Status {
@@ -202,15 +213,17 @@ impl Status {
             glow: Spring::new(0.0, 0.18, 0.0),
             glow_x: Spring::new(0.0, 0.2, 0.0),
             glow_w: Spring::new(0.0, 0.2, 0.0),
+            hide: Hide::new(),
+            inside: false,
         }
     }
     /// Cubugun pencere icindeki ust kenari.
-    fn y(ctx: &Ctx) -> f32 {
-        if ctx.low { PAD } else { TOP }
+    fn y(&self, ctx: &Ctx) -> f32 {
+        if ctx.low { PAD + self.hide.at() * (PILL + dock::MARGIN + 20.0) } else { TOP }
     }
     /// Ekranin kenarina vurulan fare de sayilir.
     fn at(&self, ctx: &Ctx, p: (f32, f32)) -> Option<Part> {
-        let y = if ctx.low { p.1 >= PAD } else { p.1 < TOP + PILL };
+        let y = if ctx.low { p.1 >= self.y(ctx) } else { p.1 < TOP + PILL };
         // Sag kosenin kendisi en sagdaki dugmedir.
         let x = p.0.min(self.parts.first().map_or(p.0, |f| f.1.x + f.1.w - 1.0));
         let p = self.parts.iter().find(|(_, r)| y && x >= r.x && x < r.x + r.w)?.0;
@@ -229,6 +242,9 @@ impl Status {
 }
 
 impl Surface for Status {
+    fn risen(&self, ctx: &Ctx) -> Option<bool> {
+        (ctx.low && ctx.hides()).then(|| self.hide.risen())
+    }
     fn bounds(&self, ctx: &Ctx) -> Rect {
         if ctx.low {
             // Dock ile ayni orta cizgide.
@@ -249,10 +265,13 @@ impl Surface for Status {
         other
     }
     fn tick(&mut self, ctx: &Ctx, dt: f32) -> bool {
+        let keep = self.inside || ctx.state.menu == Some(ctx.at) || ctx.state.panel.is_some_and(|p| p.1 == ctx.at && p.0 != Panel::Start);
+        let m = self.hide.step(ctx, ctx.low && ctx.hides(), keep, dt);
         let dt = dt * ctx.cfg.speed;
-        self.glow.step(dt) | self.glow_x.step(dt) | self.glow_w.step(dt)
+        m | self.glow.step(dt) | self.glow_x.step(dt) | self.glow_w.step(dt)
     }
     fn hover(&mut self, ctx: &Ctx, p: Option<(f32, f32)>) -> bool {
+        self.inside = p.is_some();
         let hot = p.and_then(|p| self.at(ctx, p));
         if hot == self.hot {
             return false;
@@ -328,7 +347,7 @@ impl Surface for Status {
             }
             want.retain(|x| x.0 != p);
         }
-        let top = Self::y(ctx);
+        let top = self.y(ctx);
         let right = self.bounds(ctx).w - SIDE;
         let mut x = right - 5.0;
         self.parts.clear();
@@ -339,8 +358,8 @@ impl Surface for Status {
         let r = Rect::new(x - 5.0, top, right - x + 5.0, PILL);
         // Kose ve kenar da tiklanir.
         let b = self.bounds(ctx);
-        let y = if ctx.low { top + PILL } else { 0.0 };
-        c.glass(r, PILL / 2.0, &ctx.back, &ctx.glass());
+        let y = if ctx.low { (top + PILL).min(b.h - 2.0) } else { 0.0 };
+        plate(ctx, c, r);
         edge(c, Rect::new(r.x, y, b.w - r.x, if ctx.low { b.h - y } else { TOP }));
         if self.glow.x > 0.01 {
             c.fill(

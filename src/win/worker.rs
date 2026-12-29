@@ -17,9 +17,10 @@ use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 pub enum Job {
     /// Dock simgesi: (anahtar, hedef, boyut)
-    Icon(String, String, u32),
+    /// `true`: yuvarlak karenin icinde
+    Icon(String, String, u32, bool),
     /// Pencerenin kendi simgesi: (anahtar, HICON)
-    WindowIcon(String, isize),
+    WindowIcon(String, isize, bool),
     /// Arama sonucu simgesi
     EntryIcon(String, u32),
     Wallpaper(RECT),
@@ -55,8 +56,8 @@ pub fn start(ui: Target, msg: u32) -> (Sender<Job>, Receiver<Done>) {
         }
         while let Ok(j) = jobs.recv() {
             let r = match j {
-                Job::Icon(k, t, s) => image::icon(&t, s).map(|p| Done::Icon(k, Arc::new(p))),
-                Job::WindowIcon(k, i) => image::window_icon(i).map(|p| Done::Icon(k, Arc::new(p))),
+                Job::Icon(k, t, s, plate) => image::icon(&t, s).map(|p| Done::Icon(k, Arc::new(shaped(p, plate)))),
+                Job::WindowIcon(k, i, plate) => image::window_icon(i).map(|p| Done::Icon(k, Arc::new(shaped(p, plate)))),
                 Job::EntryIcon(t, s) => {
                     let i = image::icon(&t, s).map(Arc::new);
                     Some(Done::EntryIcon(t, i))
@@ -80,6 +81,12 @@ pub fn start(ui: Target, msg: u32) -> (Sender<Job>, Receiver<Done>) {
         }
     });
     (tx, rx)
+}
+
+/// Dock simgesinin son hali
+fn shaped(p: Pixmap, plate: bool) -> Pixmap {
+    let p = image::trimmed(p);
+    if plate { crate::plate::plated(&p).unwrap_or(p) } else { p }
 }
 
 /// Baslat menusundeki butun uygulamalar.

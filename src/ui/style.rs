@@ -102,6 +102,7 @@ fn mini(c: &mut Canvas, q: Rect, s: Shape, accent: Rgba) {
     for (n, x) in dots.iter().enumerate() {
         let d = if s == Shape::Bubbles { 7.0 } else { 10.0 };
         let col = if n == 2 { accent } else { WHITE.a(0.72) };
+        let col = if matches!(s, Shape::Black | Shape::Neon) { col } else { c.ink(col) };
         c.fill(Rect::new(x + 5.5 - d / 2.0, r.cy() + 0.4 - d / 2.0, d, d), 3.2, col);
     }
 }

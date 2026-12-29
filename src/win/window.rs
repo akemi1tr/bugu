@@ -1,6 +1,6 @@
 //! Saydam pencere: icerik bizim bellegimizde cizilir, Windows onu ekran kartinda birlestirir.
 
-use crate::gfx::{Canvas, GlassCache};
+use crate::gfx::{Backdrop, Canvas, GlassCache};
 use crate::state::{Ctx, Panel};
 use crate::text::Text;
 use crate::ui::{widgets, Appear, Surface};
@@ -49,6 +49,15 @@ pub fn events() -> Vec<Event> {
     QUEUE.with_borrow_mut(std::mem::take)
 }
 
+/// Fare dock'un ayracinda: yukari asagi ok gosterilir.
+pub static SIZE_CURSOR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn size_cursor(on: bool) {
+    if SIZE_CURSOR.swap(on, std::sync::atomic::Ordering::Relaxed) != on {
+        unsafe { SetCursor(LoadCursorW(None, if on { IDC_SIZENS } else { IDC_ARROW }).ok()) };
+    }
+}
+
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let ev = Event { hwnd, msg, w: wp.0, l: lp.0 };
     match msg {
@@ -64,6 +73,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 super::pointer::restore();
             }
             LRESULT(0)
+        }
+        WM_SETCURSOR if SIZE_CURSOR.load(std::sync::atomic::Ordering::Relaxed) => {
+            SetCursor(LoadCursorW(None, IDC_SIZENS).ok());
+            LRESULT(1)
         }
         WM_CLOSE => {
             push(ev);
@@ -118,17 +131,17 @@ pub fn create(ex: WINDOW_EX_STYLE, at: (i32, i32)) -> windows::core::Result<HWND
 }
 
 /// Windows'un dogrudan okuyabildigi piksel tamponu.
-struct Dib {
-    dc: HDC,
+pub struct Dib {
+    pub dc: HDC,
     bmp: HBITMAP,
     old: HGDIOBJ,
-    bits: *mut u8,
-    w: u32,
-    h: u32,
+    pub bits: *mut u8,
+    pub w: u32,
+    pub h: u32,
 }
 
 impl Dib {
-    fn new(w: u32, h: u32) -> Option<Self> {
+    pub fn new(w: u32, h: u32) -> Option<Self> {
         unsafe {
             let bi = BITMAPINFO {
                 bmiHeader: BITMAPINFOHEADER {
@@ -178,10 +191,14 @@ pub struct Win {
     /// Ekranin altinda duran parca (dock)
     pub low: bool,
     pub dirty: bool,
+    /// Yalnizca camin arkasi degisti
+    pub relit: bool,
     /// Not kutusu gibi serbest pencere.
     pub floating: bool,
     /// Dock'un ustundeki pencere onizleme karti.
     pub card: bool,
+    /// Sag tik menusu
+    pub menu: bool,
     /// Masaustu widget'i; butun pencerelerin altinda durur.
     pub widget: Option<widgets::Kind>,
     /// "Masaustunu goster" sirasinda gecici olarak one alindi
@@ -202,6 +219,8 @@ pub struct Win {
     pub high: u32,
     /// Ekrandaki sol ust kose, fiziksel piksel.
     pub pos: (i32, i32),
+    /// Panel acilmadan once arkasinda duran ekran; cam onu kirar
+    pub behind: Option<Backdrop>,
     dib: Option<Dib>,
     cache: GlassCache,
     shown: bool,
@@ -217,7 +236,8 @@ impl Win {
         if floating != Some(false) && widget.is_none() {
             ex |= WS_EX_TOPMOST;
         }
-        if panel.is_none() && floating.is_none() {
+        let menu = surf.menu();
+        if panel.is_none() && floating.is_none() && !menu {
             // Dock'a basmak calistigin pencerenin odagini calmasin.
             ex |= WS_EX_NOACTIVATE;
         }
@@ -226,6 +246,7 @@ impl Win {
         }
         let b = surf.bounds(ctx);
         let life = Appear::new(match panel {
+            None if menu => 6.0,
             // Baslat menusu dock'tan yukari cikar.
             Some(Panel::Start) => 20.0,
             Some(_) if ctx.low => 14.0,
@@ -248,9 +269,11 @@ impl Win {
             base: 0,
             low: widget.is_none() && b.y > ctx.screen.1 / 2.0,
             dirty: true,
+            relit: false,
             on_top: floating != Some(false),
             floating: floating.is_some(),
             card: false,
+            menu,
             widget,
             raised: false,
             tracking: false,
@@ -261,6 +284,7 @@ impl Win {
             wheel: 0,
             high: 0,
             pos: (0, 0),
+            behind: None,
             dib: None,
             cache: GlassCache::default(),
             shown: false,
@@ -278,6 +302,23 @@ impl Win {
     /// Acilis/kapanis hareketinin su anki hali: gorunurluk ve dikey kayma (piksel).
     pub fn pose(&self, ctx: &Ctx) -> (f32, i32) {
         (self.life.alpha(), (self.life.slide() * ctx.scale).round() as i32)
+    }
+
+    /// Camin ekranda kapladigi yer: canli goruntusu okunacak alan. Gorunmuyorsa, cam yoksa ya da
+    /// baska pencerelerin altinda duruyorsa yoktur.
+    pub fn glass(&self) -> Option<RECT> {
+        if self.away || !self.shown || self.widget.is_some() || !self.on_top || self.life.closing() {
+            return None;
+        }
+        let a = self.cache.area?;
+        let (w, h) = self.dib.as_ref().map(|d| (d.w as f32, d.h as f32))?;
+        let r = RECT {
+            left: self.pos.0 + a[0].clamp(0.0, w) as i32,
+            top: self.pos.1 + a[1].clamp(0.0, h) as i32,
+            right: self.pos.0 + a[2].clamp(0.0, w).ceil() as i32,
+            bottom: self.pos.1 + a[3].clamp(0.0, h).ceil() as i32,
+        };
+        (r.right - r.left > 8 && r.bottom - r.top > 8).then_some(r)
     }
 
     /// Animasyonu ilerletir, gerekiyorsa cizer. Hareket suruyorsa true.
@@ -301,17 +342,41 @@ impl Win {
                 }
             }
         }
+        if std::mem::take(&mut self.relit) && !self.dirty {
+            if self.relight(ctx, text) {
+                place = true;
+                if self.cache.restless {
+                    (self.relit, moving) = (true, true);
+                }
+            } else {
+                self.dirty = true;
+            }
+        }
         if self.dirty {
             self.dirty = false;
             self.paint(ctx, screen, text);
             place = true;
             // Cizim sirasinda baslayan hareket de (ornegin kutunun boyu) devam etsin.
             moving |= self.surf.tick(ctx, 0.0);
+            if self.cache.restless {
+                (self.dirty, moving) = (true, true);
+            }
         }
         if place {
             self.present(alpha, (dy * ctx.scale).round() as i32);
         }
         moving
+    }
+
+    /// Pencere yerinde ve ayni boydaysa yalnizca cami yeniler.
+    fn relight(&mut self, ctx: &Ctx, text: &mut Text) -> bool {
+        let b = self.surf.bounds(ctx);
+        let (w, h) = ((b.w * ctx.scale).ceil().max(1.0) as u32, (b.h * ctx.scale).ceil().max(1.0) as u32);
+        let local = ((b.x * ctx.scale).round(), (b.y * ctx.scale).round());
+        // Klavyeyle secili yerin cercevesi de hazir katmandadir.
+        let Some(d) = self.dib.as_mut().filter(|d| (d.w, d.h) == (w, h)) else { return false };
+        let px = unsafe { std::slice::from_raw_parts_mut(d.bits, (w * h * 4) as usize) };
+        Canvas::new(px, w, h, ctx.scale, local, text, &mut self.cache).is_some_and(|c| c.relight(&ctx.back))
     }
 
     fn paint(&mut self, ctx: &Ctx, screen: (i32, i32), text: &mut Text) {
@@ -322,6 +387,7 @@ impl Win {
         if self.dib.as_ref().is_none_or(|d| (d.w, d.h) != (w, h)) {
             self.dib = Dib::new(w, h);
         }
+        self.cache.area = None;
         let Some(d) = &mut self.dib else { return };
         let px = unsafe { std::slice::from_raw_parts_mut(d.bits, (w * h * 4) as usize) };
         if let Some(mut c) = Canvas::new(px, w, h, ctx.scale, local, text, &mut self.cache) {
@@ -360,7 +426,7 @@ impl Win {
                     let _ = SetWindowPos(self.hwnd, Some(HWND_BOTTOM), 0, 0, 0, 0, flags | SWP_SHOWWINDOW);
                     let _ = SetWindowPos(self.hwnd, Some(HWND_BOTTOM), 0, 0, 0, 0, flags);
                 } else {
-                    let _ = ShowWindow(self.hwnd, if self.panel.is_some() { SW_SHOW } else { SW_SHOWNOACTIVATE });
+                    let _ = ShowWindow(self.hwnd, if self.panel.is_some() || self.menu { SW_SHOW } else { SW_SHOWNOACTIVATE });
                 }
             }
         }

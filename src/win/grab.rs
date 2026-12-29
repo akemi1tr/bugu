@@ -1,19 +1,17 @@
 //! Alt basiliyken pencereyi neresinden tutarsan tut, suruklenir.
-//! Fare yalnizca sol Alt basiliyken dinlenir; Alt basili degilken bu is parcacigi uyur.
+//! Fare yalnizca sol Alt basiliyken dinlenir; Alt basili degilken bu is parcacigi uyur. Alt'i `keys` haber verir.
 
-use super::apps;
+use super::{apps, keys};
 use super::util::*;
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use windows::core::w;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
-use windows::Win32::UI::Input::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// Kendi gonderdigimiz fare tiklamalarinin isareti.
@@ -276,54 +274,25 @@ fn rest() {
     });
 }
 
-/// Sol Alt mi? Sag Alt (AltGr) E0 isaretiyle gelir, ona dokunulmaz.
-fn left_alt(l: LPARAM) -> Option<bool> {
-    unsafe {
-        let mut r = RAWINPUT::default();
-        let mut n = size_of::<RAWINPUT>() as u32;
-        let got = GetRawInputData(HRAWINPUT(l.0 as *mut _), RID_INPUT, Some(&mut r as *mut _ as *mut _), &mut n, size_of::<RAWINPUTHEADER>() as u32);
-        if got == u32::MAX || r.header.dwType != RIM_TYPEKEYBOARD.0 {
-            return None;
-        }
-        let k = r.data.keyboard;
-        (k.VKey == VK_MENU.0 && k.Flags as u32 & RI_KEY_E0 == 0).then_some(k.Flags as u32 & RI_KEY_BREAK == 0)
-    }
-}
-
-fn listen(on: Option<HWND>) -> bool {
-    let d = RAWINPUTDEVICE {
-        usUsagePage: 1,
-        usUsage: 6,
-        dwFlags: if on.is_some() { RIDEV_INPUTSINK } else { RIDEV_REMOVE },
-        hwndTarget: on.unwrap_or_default(),
-    };
-    unsafe { RegisterRawInputDevices(&[d], size_of::<RAWINPUTDEVICE>() as u32).is_ok() }
-}
-
 pub fn start(skip: Vec<String>) -> Option<Grab> {
     let (tx, rx) = std::sync::mpsc::channel();
     let run = move || unsafe {
-        let inst = GetModuleHandleW(None).ok().map(Into::into);
-        let h = CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!(""), WINDOW_STYLE(0), 0, 0, 0, 0, Some(HWND_MESSAGE), None, inst, None);
         let mut m = MSG::default();
         // Ileti kuyrugu kurulsun ki kapatma istegi kaybolmasin.
         let _ = PeekMessageW(&mut m, None, WM_USER, WM_USER, PM_NOREMOVE);
-        let Some(h) = h.ok().filter(|h| listen(Some(*h))) else { return };
         LOCAL.with_borrow_mut(|l| l.skip = skip);
+        keys::ALT_TO.store(GetCurrentThreadId(), Relaxed);
         let _ = tx.send(GetCurrentThreadId());
         while GetMessageW(&mut m, None, 0, 0).0 > 0 {
             match m.message {
-                WM_INPUT => {
-                    if let Some(on) = left_alt(m.lParam) {
-                        alt(on);
-                    }
-                }
+                keys::ALT => alt(m.wParam.0 != 0),
                 WM_APP if m.hwnd.is_invalid() && !down(VK_LMENU) => alt(false),
                 _ => {}
             }
             DispatchMessageW(&m);
         }
-        listen(None);
+        // Bu arada yenisi kurulduysa onun haberi kesilmesin.
+        let _ = keys::ALT_TO.compare_exchange(GetCurrentThreadId(), 0, Relaxed, Relaxed);
         LOCAL.with_borrow_mut(|l| {
             if let Hold::Moving(v) = std::mem::replace(&mut l.hold, Hold::None) {
                 v.done.store(true, Relaxed);
@@ -331,7 +300,6 @@ pub fn start(skip: Vec<String>) -> Option<Grab> {
             l.held = false;
         });
         rest();
-        let _ = DestroyWindow(h);
     };
     std::thread::Builder::new().name("tasima".into()).stack_size(512 << 10).spawn(run).ok()?;
     rx.recv().ok().map(|thread| Grab { thread })

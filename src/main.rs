@@ -6,12 +6,16 @@ mod calc;
 mod config;
 mod date;
 mod gallery;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod genie;
 mod gfx;
 mod icons;
 mod json;
 mod lyrics;
 #[cfg(not(windows))]
 mod preview;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod plate;
 mod pointer;
 mod remind;
 mod scene;

@@ -33,7 +33,7 @@ FARE
   Dock simgesi     sol tık aç / küçült, orta tık yeni pencere, sağ tık menü
                    üstünde biraz bekle: açık pencerelerin önizlemesi çıkar.
                    Önizlemeye tıkla, o pencere gelsin; çarpıya bas, kapansın.
-  Ada              tıkla, büyüsün. Sağındaki düğmeler: özet, müzik, sayaç,
+  Ada              üstüne gel, büyüsün; çekilince kapanır. Sağındaki düğmeler: özet, müzik, sayaç,
                    dosya rafı, kontrol (ses, mikrofon ve sık kullanılanlar)
   Üst bar, sağdan  zil bildirimler, saat takvim ve hava durumu,
                    ekran simgesi hızlı ayarlar, hoparlör ses ve mikrofon,
@@ -42,7 +42,36 @@ FARE
                    gizler / geri getirir, ok asıl görev çubuğunu gösterir.
                    Hoparlörün üstünde tekerlek: ses, orta tık: sustur.
                    Ses değişince yüzdesi adada görünür
+  Sağ alt köşe     tıkla: bütün pencereler iner, masaüstü görünür; bir daha
+                   tıkla: geri gelirler.
   Bir düğmeye basıp vazgeçersen: farenin tuşunu başka yerde bırak.
+
+DOCK'UN ÇİZGİSİ VE ÇÖP KUTUSU
+  Simgelerin arasındaki ince çizgiyi yukarı çek: dock büyür; aşağı it: küçülür.
+  Çizgiye çift tıkla: dock gizlenir / hep durur. Sağ tık: gizlenme, büyütme, stil, ayarlar.
+  Çöp kutusu en sağda durur: tıkla açılsın, sağ tık boşalt, dosyayı üstüne bırak atılsın.
+  Sığmayan dosyada Windows önce sorar. İstemezsen: Ayarlar > Parçalar > Çöp kutusu.
+  Simge büyümesi: fare gelince simge büyür, komşuları yana açılır (Ayarlar > Görünüm).
+
+BİLDİRİM SAYISI VE İLERLEME
+  Okunmamış mesajlar simgenin sağ üstünde kırmızı görünür: uygulama sayıyı yazıyorsa sayı,
+  yazmıyorsa nokta. İndirme gibi işler simgenin altında çubuk olarak dolar.
+  Sayı, Windows'un bildirim merkezinde bekleyenlerden çıkar (son bir gün); uygulamayı öne
+  getirince sıfırlanır. Bildirimin içeriği okunmaz. Bildirimler kapalıysa sayı da çıkmaz.
+  Uygulama kendi işaretini koyuyorsa (Discord'un sayısı gibi) o görünür.
+  Bütün simgeler aynı yuvarlak karede dursun istersen: Ayarlar > Görünüm >
+  Simgeler yuvarlak karede.
+
+CİN LAMBASI EFEKTİ
+  Küçülttüğün pencere dock'taki simgesine akar; simgeye basınca oradan çıkıp yerine oturur.
+  Bunun için Windows'un kendi küçültme animasyonu, Buğu açıkken kapatılır; kapanınca geri
+  gelir. Oyunda çalışmaz, programların içine hiçbir şey yüklemez.
+  İstemezsen: Ayarlar > Görünüm > Cin lambası efekti.
+
+DOCK'UN GİZLENMESİ
+  Windows'un görev çubuğunu "otomatik gizle" kullanıyorsan dock da öyle davranır:
+  fareyi ekranın altına götür gelsin, çek gitsin. Gizliyken yer kaplamaz.
+  Ayarlar > Windows > Dock gizlensin: Windows gibi, hep gizlen, hep dursun.
 
 DOCK'U DÜZENLEME
   Simgeyi tut, istediğin yere sürükle; sırası kaydedilir.
@@ -51,7 +80,8 @@ DOCK'U DÜZENLEME
   Masaüstünden bir exe'yi ya da kısayolu simgelerin arasına bırak: sabitlenir.
   Bir dosyayı simgenin üstüne bırak: o uygulamayla açılır. Üstünde biraz
   beklersen uygulamanın penceresi öne gelir, dosyayı içine bırakabilirsin.
-  Sağ tık: yönetici olarak aç, dosya konumunu aç, hep üstte tut, kapat.
+  Sağ tık: açık pencereler (tıkla, gelsin), yönetici olarak aç, dosya konumunu aç,
+  küçült, hep üstte tut, kapat. Shift basılıyken ya da uygulama donmuşsa: Zorla kapat.
 
 KLAVYEYLE GEZME
   Açık panelde Tab ve ok tuşlarıyla dolaş, Enter ya da Boşluk'la bas.
@@ -64,7 +94,11 @@ BAŞLAT MENÜSÜ
   Uygulamaya sağ tık: dock'a sabitle, yönetici olarak aç, dosya konumunu aç,
   kaldır. Aramada çıkanlarda da aynı.
   Yazmaya başlayınca arar. Altta kilitle, uyut, yeniden başlat ve kapat var.
-  Windows'un kendi menüsü: alttaki Windows düğmesi ya da klavyede Win tuşu.
+  Win tuşu da bunu açar. Win + A hızlı ayarları, Win + S aramayı açar; ses
+  tuşlarında seviye adada görünür. Windows'unkiler kalsın istersen:
+  Ayarlar > Windows > Windows tuşları Buğu'da. Tam ekran oyunda ve yönetici
+  olarak açılmış pencerelerde bu tuşlar hep Windows'undur.
+  Windows'un kendi menüsü: alttaki Windows düğmesi.
 
 UYGULAMADA TAM EKRAN
   Bir uygulamayı büyütünce ada o ekrandan kalkar, üst taraf uygulamaya kalır.
@@ -95,8 +129,9 @@ HESAP MAKİNESİ
 
 ŞARKI SÖZLERİ
   Adayı aç, müzik sayfasında sağ üstteki tırnak düğmesine bas.
-  Sözler şarkıyla birlikte adada akar, açık adada önceki ve sonraki satır da
-  görünür; bir daha basınca kapanır.
+  Sözler açık adanın müzik sayfasında, söylendikçe kelime kelime gelir. Geliş biçimi
+  şarkıya göre seçilir (sakin, pop, sert); Ayarlar > Araçlar > Söz efekti ile sen de
+  seçebilirsin. Geri vokal altta küçük yazılır.
   Açıkken çalan şarkının adı, sanatçısı ve süresi lrclib.net'e sorulur.
   Kapalıyken hiçbir şey gitmez. Az bilinen şarkılarda söz çıkmayabilir.
 
@@ -131,6 +166,21 @@ AYARLAR
   Hızlı ayarlar > Ayarlar, ya da dock'ta boş yere sağ tık > Ayarlar.
   Dosya açmadan her şey buradan değişir: boyutlar, saydamlık, hangi parçalar
   dursun, bildirimler, odak süresi, Windows ile başlatma.
+
+SIVI CAM
+  Ayarlar > Cam. Kaydırıcıyı çekerken ekranda görürsün:
+  Saydamlık       solda dolgun buzlu cam, sağda saf cam
+  Tema rengi      temanın rengi cama ne kadar işlesin; 0 renksizdir (macOS gibi)
+  Kırılma         arkadakini ne kadar büktüğü: kenar kıvırıp aynalar, gövde büyütür
+  Kenar kalınlığı kırılan şeridin eni
+  Bulanıklık, Renk ayrışması, Işık yansıması, Koyuluk, Köşe, Gölge
+  Arkası parlaksa cam açık kalır, yazı ve simgeler koyulaşır; koyuysa beyaz olurlar.
+  Hep beyaz kalsın istersen: Ayarlar > Görünüm > Yazı arkaya uysun. Tema rengi
+  yüksekken (boyalı camda) yazı zaten hep beyazdır.
+  Canlı arka plan: arkada oynayan video camın içinde de oynar. Görüntü yalnızca
+  bellekte durur, hiçbir yere yazılmaz. Biraz işlemci ister; ayrı bir işlemde çalışır,
+  cam görünmüyorken kapanır. Kapatırsan cam açıldığı andaki görüntüyle kalır.
+  Masaüstü widget'ları her zaman duvar kâğıdını gösterir.
 
 ARKA PLANLAR
   Hızlı ayarlar > Arka plan.
@@ -260,7 +310,18 @@ YAPILACAKLAR
 
 AYAR DOSYASI
   Dock'ta boş yere sağ tık > Ayar dosyasını aç. Kaydettiğin an uygulanır.
-  saydamlik = 45      0 buzlu cam, 90 neredeyse tamamen saydam
+  saydamlik = 85      0 dolgun buzlu cam, 90 saf cam
+  cam_boyasi          temanın rengi cama ne kadar işlesin, 0 - 100
+  kare_simgeler       evet yaparsan simgeler aynı yuvarlak karenin içinde durur
+  cin_efekti          hayir yaparsan pencereler Windows'un kendi animasyonuyla küçülür
+  cop_kutusu          hayir yaparsan dock'ta çöp kutusu durmaz
+  uyumlu_yazi         hayir yaparsan yazı ve simgeler hep beyaz kalır
+  canli_cam           hayir yaparsan camın arkası canlı oynamaz
+  kirilma, cam_kenari, bulaniklik, renk_ayrismasi, isik   sıvı camın ayarları
+  dock_gizlen         windows, evet ya da hayir
+  ada_ustune_gelince  hayir yaparsan ada tıklayınca açılır
+  masaustu_kosesi     hayir yaparsan sağ alt köşe kapanır
+  windows_tuslari     hayir yaparsan Win, Win+A, Win+S ve ses tuşları Windows'un kalır
   vurgu_rengi         tiklerin ve çizgilerin rengi
   animasyon_hizi      100 normal, 200 iki kat hızlı
   ada_stili           mac ya da cam
@@ -270,7 +331,8 @@ AYAR DOSYASI
   odak_dakika = 25    mola_dakika = 5
   uygulamada_gizlen   hayir yaparsan üst bar hep üstte durur, sağ alta inmez
   oyun_otomatik       evet yaparsan oyun modu kendiliğinden açılır
-  sarki_sozleri       evet yaparsan sözler adada akar
+  sarki_sozleri       evet yaparsan sözler açık adada akar
+  soz_efekti          kendiliginden, sakin, pop, sert
   mikrofon_uyarisi    hayir yaparsan mikrofon ve kamera takip edilmez
   alt_tasima          hayir yaparsan Alt ile taşıma kapanır
   ustte_tut_tusu      yazi_oku_tusu   kısayolları değiştirir, yok: kapalı

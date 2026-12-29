@@ -4,6 +4,7 @@
 
 use super::island::music::{art, time};
 use super::{center, corner, mark, panel_glass, quick, squeeze, Button, Key, Spot, Surface, PAD};
+use crate::anim::Spring;
 use crate::date;
 use crate::gfx::{Canvas, Glass, Rect, Rgba, WHITE};
 use crate::icons::Icon;
@@ -164,12 +165,15 @@ pub struct Card {
     grab: Option<((f32, f32), (f32, f32), bool)>,
     /// Gosterilen verinin parmak izi; ayni kaldikca yeniden cizilmez.
     seen: u64,
+    /// Soylenen satir ve yerine gelisi
+    line: Option<usize>,
+    turn: Spring,
 }
 
 impl Card {
     pub fn new(w: &Widget) -> Self {
         let k = w.zoom();
-        Self { kind: w.kind, pos: (w.pos.0 / k, w.pos.1 / k), zoom: k, mouse: None, grab: None, seen: 0 }
+        Self { kind: w.kind, pos: (w.pos.0 / k, w.pos.1 / k), zoom: k, mouse: None, grab: None, seen: 0, line: None, turn: Spring::new(1.0, 0.42, 0.0) }
     }
 
     /// Ekran kuculmusse widget disarida kalmasin. `ctx` ekranin asil olculeridir.
@@ -535,12 +539,9 @@ impl Card {
                 }
                 match (s.verse(ctx.now), &s.media) {
                     (Some((n, v)), _) => {
-                        let text = |n: usize| v.get(n).map_or("", |l| if l.text.is_empty() { "♪" } else { l.text.as_str() });
-                        if n > 0 {
-                            put(c, text(n - 1), r.y + 20.0, 15.0, Weight::SemiBold, 0.5);
-                        }
-                        put(c, text(n), r.y + 58.0, 27.0, Weight::Bold, 1.0);
-                        put(c, text(n + 1), r.y + 96.0, 15.0, Weight::SemiBold, 0.5);
+                        let pos = s.media.as_ref().map_or(0.0, |m| m.elapsed(ctx.now));
+                        let look = super::verse::Look { size: 38.0, glow: ctx.cfg.accent, shade: true, mood: super::verse::mood(ctx, v), clip: None };
+                        super::verse::stage(c, r, v, n, pos, self.turn.x.clamp(0.0, 1.0), &look);
                     }
                     (None, Some(m)) => {
                         put(c, &m.title, r.y + 48.0, 25.0, Weight::Bold, 0.95);
@@ -570,11 +571,19 @@ impl Surface for Card {
         Rect::new(self.pos.0 - PAD, self.pos.1 - PAD, s.0 + 2.0 * PAD, s.1 + 2.0 * PAD)
     }
     fn changed(&mut self, ctx: &Ctx) -> bool {
+        let line = ctx.state.verse(ctx.now).map(|v| v.0).filter(|_| self.kind == Kind::Lyrics);
+        if std::mem::replace(&mut self.line, line) != line {
+            self.turn.jump(0.0);
+            self.turn.to(1.0);
+        }
         let new = self.sign(ctx);
         std::mem::replace(&mut self.seen, new) != new
     }
-    fn tick(&mut self, _: &Ctx, _: f32) -> bool {
-        false
+    fn tick(&mut self, ctx: &Ctx, dt: f32) -> bool {
+        self.turn.step(dt * ctx.cfg.speed)
+    }
+    fn sings(&self) -> bool {
+        self.kind == Kind::Lyrics && self.line.is_some()
     }
     fn each_second(&self) -> bool {
         matches!(self.kind, Kind::Music | Kind::Focus)

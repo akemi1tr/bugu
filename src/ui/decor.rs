@@ -548,7 +548,8 @@ impl Band {
             self.map = Pixmap::new(w, tall);
             if let Some(m) = &mut self.map {
                 let mut cache = GlassCache::default();
-                if let Some(mut k) = Canvas::new(m.data_mut(), w, tall, c.s, (0.0, 0.0), &mut *c.text, &mut cache) {
+                let k = Canvas::new(m.data_mut(), w, tall, c.s, (0.0, 0.0), &mut *c.text, &mut cache);
+                if let Some(mut k) = k {
                     let radius = radius.min(r.w / 2.0).min(r.h / 2.0);
                     let e = Edge { w: key.1 as f32, radius, dir: if under { 1.0 } else { -1.0 }, base: if under { IN } else { OUT } };
                     draw(&mut k, &e, kind);

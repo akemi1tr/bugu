@@ -49,6 +49,12 @@ fn state() -> u32 {
     unsafe { SHAppBarMessage(ABM_GETSTATE, &mut d) as u32 }
 }
 
+/// Kullanicinin kendi cubugu kendiliginden gizleniyor mu? Biz gizlediysek saklanan ayarina bakilir.
+pub fn auto() -> bool {
+    let was = std::fs::read_to_string(marker()).ok().and_then(|s| s.trim().parse().ok());
+    was.unwrap_or_else(state) & ABS_AUTOHIDE != 0
+}
+
 fn set_state(h: HWND, s: u32) {
     let mut d =
         APPBARDATA { cbSize: size_of::<APPBARDATA>() as u32, hWnd: h, lParam: LPARAM(s as isize), ..Default::default() };
@@ -133,6 +139,8 @@ pub fn guard(pid: u32) {
     }
     super::game::restore();
     super::pointer::restore();
+    super::genie::restore();
+    super::band::restore();
 }
 
 pub fn spawn_guard() {

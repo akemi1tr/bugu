@@ -14,8 +14,10 @@ const HEAD: f32 = 42.0;
 const TABS: f32 = 40.0;
 const ROW: f32 = 46.0;
 /// En kalabalik sekmenin satir sayisi; panel sekme degisince boy degistirmesin.
-const ROWS: f32 = 10.0;
+const ROWS: f32 = 11.0;
 const H: f32 = HEAD + TABS + ROWS * ROW + 12.0;
+/// Cam sekmesinin sirasi
+const GLASS: usize = 1;
 const DARK: Rgba = Rgba(20, 16, 30, 1.0);
 
 /// Bir dugmenin actigi yer
@@ -39,22 +41,36 @@ enum Item {
     Boot,
 }
 
-const TAB: [(&str, &[Item]); 4] = [
+const TAB: [(&str, &[Item]); 5] = [
     ("Görünüm", &[
         Item::Slide("Simge boyutu", 20.0, 64.0, "", |c| c.icon, |c, v| c.icon = v),
-        Item::Slide("Simge büyümesi", 100.0, 150.0, "%", |c| c.zoom * 100.0, |c, v| c.zoom = v / 100.0),
-        Item::Slide("Saydamlık", 0.0, 90.0, "%", |c| c.clear * 100.0, |c, v| c.clear = v / 100.0),
-        Item::Slide("Cam koyuluğu", 0.0, 100.0, "%", |c| c.tint.3 * 100.0, |c, v| c.tint.3 = v / 100.0),
-        Item::Slide("Köşe yuvarlaklığı", 0.0, 32.0, "", |c| c.radius, |c, v| c.radius = v),
-        Item::Slide("Gölge", 0.0, 200.0, "%", |c| c.shadow * 100.0, |c, v| c.shadow = v / 100.0),
+        Item::Slide("Simge büyümesi", 100.0, 220.0, "%", |c| c.zoom * 100.0, |c, v| c.zoom = v / 100.0),
+        Item::Flag("Yazı arkaya uysun", "Arkası parlaksa yazı ve simgeler koyulaşır", |c| c.adapt, |c, v| c.adapt = v),
+        Item::Flag("Simgeler yuvarlak karede", "macOS'taki gibi hepsi aynı biçimde", |c| c.plates, |c, v| c.plates = v),
+        Item::Flag("Cin lambası efekti", "Küçülen pencere dock'taki simgesine akar", |c| c.genie, |c, v| c.genie = v),
         Item::Slide("Animasyon hızı", 50.0, 250.0, "%", |c| c.speed * 100.0, |c, v| c.speed = v / 100.0),
         Item::Go(Icon::Click, "Dock stili ve fare oku", "Neon, adalar, baloncuk; ok rengi ve boyu", To::Panel(Panel::Style)),
         Item::Go(Icon::Palette, "Temalar ve süsler", "Renkler, ada biçimi, mevsim süsü", To::Panel(Panel::Themes)),
         Item::Go(Icon::Image, "Arka planlar", "Sahneler, galeri, video", To::Panel(Panel::Walls)),
     ]),
+    ("Cam", &[
+        Item::Flag("Canlı arka plan", "Arkada oynayan, camın içinde de oynar", |c| c.live, |c, v| c.live = v),
+        Item::Slide("Saydamlık", 0.0, 90.0, "%", |c| c.clear * 100.0, |c, v| c.clear = v / 100.0),
+        Item::Slide("Kırılma", 0.0, 100.0, "%", |c| c.lens * 100.0, |c, v| c.lens = v / 100.0),
+        Item::Slide("Kenar kalınlığı", 4.0, 40.0, "", |c| c.bezel, |c, v| c.bezel = v),
+        Item::Slide("Bulanıklık", 0.0, 100.0, "%", |c| c.blur * 100.0, |c, v| c.blur = v / 100.0),
+        Item::Slide("Renk ayrışması", 0.0, 100.0, "%", |c| c.split * 100.0, |c, v| c.split = v / 100.0),
+        Item::Slide("Işık yansıması", 0.0, 100.0, "%", |c| c.shine * 100.0, |c, v| c.shine = v / 100.0),
+        Item::Slide("Tema rengi", 0.0, 100.0, "%", |c| c.color * 100.0, |c, v| c.color = v / 100.0),
+        Item::Slide("Koyuluk", 0.0, 100.0, "%", |c| c.tint.3 * 100.0, |c, v| c.tint.3 = v / 100.0),
+        Item::Slide("Köşe yuvarlaklığı", 0.0, 40.0, "", |c| c.radius, |c, v| c.radius = v),
+        Item::Slide("Gölge", 0.0, 200.0, "%", |c| c.shadow * 100.0, |c, v| c.shadow = v / 100.0),
+    ]),
     ("Parçalar", &[
         Item::Flag("Dock", "Alttaki uygulama çubuğu", |c| c.dock, |c, v| c.dock = v),
+        Item::Flag("Çöp kutusu", "Dock'un sonunda; dosyayı üstüne bırak", |c| c.bin, |c, v| c.bin = v),
         Item::Flag("Ada", "Üstteki dinamik ada", |c| c.island, |c, v| c.island = v),
+        Item::Flag("Sağ alt köşe masaüstü", "Tıkla: pencereler iner, bir daha: gelir", |c| c.desk_corner, |c, v| c.desk_corner = v),
         Item::Flag("Üst bar", "Saat, ses, hava ve düğmeler", |c| c.bar, |c, v| c.bar = v),
         Item::Flag("Canlı ada", "Göz kırpar, selam verir", |c| c.face, |c, v| c.face = v),
         Item::Flag("Süsler kıpırdasın", "Fare gelince kar, yaprak düşer", |c| c.flurry, |c, v| c.flurry = v),
@@ -63,9 +79,11 @@ const TAB: [(&str, &[Item]); 4] = [
         Item::Flag("24 saat", "Kapalıysa ÖÖ / ÖS yazar", |c| c.clock24, |c, v| c.clock24 = v),
         Item::Go(Icon::Widgets, "Masaüstü widget'ları", "Saat, hava, müzik, su, gün yazısı...", To::Panel(Panel::Widgets)),
     ]),
-    ("Ada ve araçlar", &[
+    ("Araçlar", &[
+        Item::Flag("Ada üstüne gelince açılsın", "Kapalıysa tıklayınca açılır", |c| c.island_hover, |c, v| c.island_hover = v),
         Item::Flag("Windows bildirimleri", "Gelen bildirim adada görünür", |c| c.toasts, |c, v| c.toasts = v),
         Item::Flag("Şarkı sözleri", "Şarkının adı lrclib.net'e sorulur", |c| c.lyrics, |c, v| c.lyrics = v),
+        Item::Pick("Söz efekti", "Kelimeler nasıl gelsin?", &crate::config::VERSES, |c| c.verse, |c, v| c.verse = v),
         Item::Flag("Mikrofon ve kamera uyarısı", "Kim dinliyor, kim izliyor", |c| c.privacy, |c, v| c.privacy = v),
         Item::Flag("Pano geçmişi", "Yalnızca bellekte, diske yazılmaz", |c| c.clips, |c, v| c.clips = v),
         Item::Flag("Oyun modu kendiliğinden", "Tam ekran oyun açılınca", |c| c.auto_game, |c, v| c.auto_game = v),
@@ -77,6 +95,8 @@ const TAB: [(&str, &[Item]); 4] = [
     ("Windows", &[
         Item::Boot,
         Item::Flag("Görev çubuğunu gizle", "Buğu kapanınca geri gelir", |c| c.hide_taskbar, |c, v| c.hide_taskbar = v),
+        Item::Pick("Dock gizlensin", "Fareyi ekranın altına götür, gelsin", &crate::config::HIDES, |c| c.dock_hide, |c, v| c.dock_hide = v),
+        Item::Flag("Windows tuşları Buğu'da", "Win, Win+A, Win+S ve ses tuşları", |c| c.win_keys, |c, v| c.win_keys = v),
         Item::Flag("Büyük uygulamada çekil", "Ada kalkar, saatli bar sağ alta iner", |c| c.tuck, |c, v| c.tuck = v),
         Item::Flag("Dock'a yer ayır", "Büyütülen pencere altına girmez", |c| c.reserve, |c, v| c.reserve = v),
         Item::Flag("Alt ile taşı", "Pencereyi neresinden tutarsan", |c| c.alt_move, |c, v| c.alt_move = v),
@@ -186,7 +206,10 @@ impl Surface for Settings {
     fn drag(&mut self, _: &Ctx, p: (f32, f32)) -> Option<Action> {
         if let Some((n, _)) = self.grab {
             if let Item::Slide(_, lo, hi, ..) = &self.items()[n] {
-                self.grab = Some((n, Self::value(n, p.0, *lo, *hi)));
+                let v = Self::value(n, p.0, *lo, *hi);
+                self.grab = Some((n, v));
+                // Camin ayari cekerken gorulur; dosyaya birakinca yazilir.
+                return (self.tab == GLASS).then_some(Action::TrySetting(self.tab, n, v as i32));
             }
         }
         None
@@ -334,6 +357,18 @@ mod tests {
     }
 
     #[test]
+    fn cam_ayari_cekerken_gorunur() {
+        let c = Ctx::empty((1920.0, 1080.0));
+        assert_eq!(TAB[GLASS].0, "Cam");
+        let mut s = Settings::new(&c);
+        s.tab = GLASS;
+        let t = Settings::track(2);
+        s.press(&c, (t.x, t.cy()));
+        assert_eq!(s.drag(&c, (t.x + t.w, 0.0)), Some(Action::TrySetting(GLASS, 2, 100)));
+        assert_eq!(s.click(&c, (0.0, 0.0), Button::Left), Some(Action::Setting(GLASS, 2, 100)));
+    }
+
+    #[test]
     fn kaydirici_birakinca_uygulanir() {
         let c = Ctx::empty((1920.0, 1080.0));
         let mut s = Settings::new(&c);
@@ -341,9 +376,9 @@ mod tests {
         s.press(&c, (t.x + 5.0, t.cy()));
         assert_eq!(s.drag(&c, (t.x + t.w + 40.0, 0.0)), None, "surukledikce dosyaya yazilmaz");
         assert_eq!(s.click(&c, (0.0, 0.0), Button::Left), Some(Action::Setting(0, 0, 64)));
-        let q = Settings::tab(1);
+        let q = Settings::tab(2);
         s.click(&c, (q.cx(), q.cy()), Button::Left);
         let q = Settings::row(0);
-        assert_eq!(s.click(&c, (q.cx(), q.cy()), Button::Left), Some(Action::Setting(1, 0, 0)));
+        assert_eq!(s.click(&c, (q.cx(), q.cy()), Button::Left), Some(Action::Setting(2, 0, 0)));
     }
 }

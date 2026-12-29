@@ -3,7 +3,7 @@
 
 use super::bar::MIC_OFF;
 use super::quick::value;
-use super::{corner, mark, panel_glass, reserved_bottom, Button, Key, Spot, Surface, PAD, PILL, TOP};
+use super::{corner, mark, panel_glass, foot, Button, Key, Spot, Surface, PAD, PILL, TOP};
 use crate::gfx::{Canvas, Rect, Rgba, WHITE};
 use crate::icons::Icon;
 use crate::state::{Action, Ctx, Voice};
@@ -77,7 +77,7 @@ impl Mixer {
     /// Panelin alabilecegi en buyuk boy; kucuk ekranda listenin sonu kesilir.
     fn room(ctx: &Ctx) -> f32 {
         let most = HEAD + 2.0 * STEP + 2.0 * LABEL + (MAX + MAX_MIC) as f32 * STEP + MORE + IN;
-        most.min(ctx.screen.1 - if ctx.low { reserved_bottom(ctx) } else { Self::top() } - 50.0)
+        most.min(ctx.screen.1 - if ctx.low { foot(ctx) } else { Self::top() } - 50.0)
     }
     fn lay(&self, ctx: &Ctx) -> Lay {
         let s = &ctx.state;
@@ -303,7 +303,7 @@ fn bar(c: &mut Canvas, row: Rect, face: Face, name: &str, level: f32, off: bool,
         Face::App(v) => {
             let k = Rect::new(q.x + 9.0, q.cy() - 11.0, 22.0, 22.0);
             c.with_alpha(if off { 0.4 } else { 1.0 }, |c| match &v.icon {
-                Some(i) => c.image(i.as_ref().as_ref(), k, 0.0),
+                Some(i) => c.picture(i, k),
                 None => c.icon(Icon::Speaker, (k.cx(), k.cy()), 18.0, WHITE.a(0.9)),
             });
         }

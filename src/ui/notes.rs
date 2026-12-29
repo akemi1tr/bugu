@@ -516,7 +516,7 @@ impl Surface for NoteBox {
 
         c.glass(r, 20.0, &ctx.back, &{
             let mut g = panel_glass(ctx);
-            g.clear = ctx.cfg.clear * 0.6;
+            g.clear = ctx.cfg.clear * 0.8;
             g
         });
         c.icon(Icon::Notes, (r.x + 24.0, r.y + 23.0), 17.0, accent);
@@ -567,7 +567,7 @@ impl Surface for NoteBox {
                 let editing = editing == Some(n);
                 if lift.is_some_and(|l| l.0 == n) {
                     let t = ctx.cfg.tint;
-                    c.fill(q, 11.0, Rgba(t.0, t.1, t.2, 0.9));
+                    c.fill(q, 11.0, crate::theme::mix(Rgba(t.0, t.1, t.2, 0.9), WHITE.a(0.9), c.tone()));
                     c.fill(q, 11.0, WHITE.a(0.16));
                 } else if over || editing {
                     c.fill(q, 11.0, WHITE.a(if editing { 0.13 } else { 0.07 }));
@@ -576,7 +576,7 @@ impl Surface for NoteBox {
                 let first = q.y + 7.0 + LINE / 2.0;
                 let k = Rect::new(q.x + 9.0, first - 9.0, 18.0, 18.0);
                 c.fill(k, 6.0, WHITE.a(if hot == Some(Hit::Tick(n)) { 0.34 } else { 0.22 }));
-                c.fill(k.inset(1.5), 4.8, Rgba(26, 22, 38, 0.75));
+                c.fill(k.inset(1.5), 4.8, crate::theme::mix(Rgba(26, 22, 38, 0.75), WHITE.a(0.8), c.tone()));
                 if t > 0.02 {
                     // Tik kutunun ortasindan buyuyerek gelir.
                     let s = 18.0 * t.clamp(0.0, 1.15);
@@ -589,7 +589,7 @@ impl Surface for NoteBox {
                     c.draw(l, q.x + 36.0, y, ink);
                     let w = l.width / c.s * t.clamp(0.0, 1.0);
                     if w > 1.0 {
-                        c.fill(Rect::new(q.x + 36.0, y, w, 1.3), 0.6, WHITE.a(0.55));
+                        c.fill(Rect::new(q.x + 36.0, y, w, 1.3), 0.6, c.ink(WHITE.a(0.55)));
                     }
                 }
                 if let (true, Some((_, f))) = (editing, edit) {

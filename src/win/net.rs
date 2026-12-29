@@ -6,7 +6,8 @@ use windows::Win32::Networking::WinHttp::*;
 
 /// Yalnizca deneme derlemelerinde dolu olur (yerel deneme sunucusu).
 const TEST: Option<&str> = option_env!("BUGU_HAVA");
-const LIMIT: usize = 1 << 20;
+/// Kelime zamanli soz aramasi yuzlerce KB tutar.
+const LIMIT: usize = 4 << 20;
 
 #[derive(Debug, PartialEq)]
 pub enum Fail {

@@ -3,9 +3,9 @@
 
 use super::launcher::{fold, Launcher, HEAD, ROW};
 use super::quick::{POWERS, RED};
-use super::{center, dock, mark, panel_glass, reserved_bottom, Button, Confirm, Key, Surface, PAD};
+use super::{center, dock, mark, panel_glass, foot, Button, Confirm, Key, Surface, PAD};
 use crate::anim::Spring;
-use crate::gfx::{Canvas, Glass, Rect, Rgba, WHITE};
+use crate::gfx::{Canvas, Rect, Rgba, WHITE};
 use crate::icons::Icon;
 use crate::state::{Action, Ctx, Entry, Power};
 use crate::text::Weight;
@@ -95,7 +95,7 @@ impl Start {
 
     /// Menunun toplam satir sayisi; kucuk ekranda azalir.
     fn lines(ctx: &Ctx) -> usize {
-        let room = ctx.screen.1 - reserved_bottom(ctx) - 2.0 * GAP - Self::fixed();
+        let room = ctx.screen.1 - foot(ctx) - 2.0 * GAP - Self::fixed();
         ((room / CELL.1) as usize).clamp(3, 6)
     }
     fn fixed() -> f32 {
@@ -384,7 +384,7 @@ impl Surface for Start {
 
     fn paint(&mut self, ctx: &Ctx, c: &mut Canvas) {
         let r = Self::panel(ctx);
-        c.glass(r, 24.0, &ctx.back, &glass(ctx));
+        c.glass(r, 24.0, &ctx.back, &panel_glass(ctx));
         self.find.paint_head(ctx, c, r);
         c.fill(Rect::new(r.x + 16.0, r.y + HEAD - 3.0, r.w - 32.0, 1.0), 0.0, WHITE.a(0.10));
         if self.find.typing() {
@@ -394,16 +394,6 @@ impl Surface for Start {
         }
         self.paint_foot(ctx, c, r);
     }
-}
-
-/// Saydamlik ayarinin ne kadari baslat menusune gecer? Az: arkasi hafifce secilsin ama
-/// yazi dolu bir panel, arkadaki sayfanin yazilari karismasin.
-const CLEAR: f32 = 0.15;
-
-fn glass(ctx: &Ctx) -> Glass {
-    // Not kutusunun ustune gelince saydam olmaz, notlar icinden okunurdu.
-    let clear = if ctx.state.notes.open { 0.0 } else { ctx.cfg.clear * CLEAR };
-    Glass { clear, ..panel_glass(ctx) }
 }
 
 #[cfg(test)]
@@ -427,20 +417,10 @@ mod tests {
             scale: 1.0,
             fit: 1.0,
             low: false,
+            strip: false,
             at: 0,
             now: std::time::Instant::now(),
         }
-    }
-
-    #[test]
-    fn menu_hafif_saydam() {
-        let mut x = ctx(3, 0);
-        x.cfg.clear = 0.0;
-        assert_eq!(glass(&x).clear, 0.0, "ayar kapaliysa buzlu cam kalir");
-        x.cfg.clear = 0.9;
-        assert!((0.08..0.16).contains(&glass(&x).clear), "{}", glass(&x).clear);
-        x.state.notes.open = true;
-        assert_eq!(glass(&x).clear, 0.0, "notlar menunun icinden okunmasin");
     }
 
     fn launched(a: Option<Action>) -> String {

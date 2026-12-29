@@ -219,7 +219,7 @@ impl Surface for System {
                 }
                 let i = Rect::new(q.x + 8.0, q.cy() - 10.0, 20.0, 20.0);
                 match &p.icon {
-                    Some(m) => c.image(m.as_ref().as_ref(), i, 0.0),
+                    Some(m) => c.picture(m, i),
                     None => c.icon(Icon::App, (i.cx(), i.cy()), 16.0, WHITE.a(0.55)),
                 }
                 let gone = p.count == 0;

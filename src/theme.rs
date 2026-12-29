@@ -24,14 +24,16 @@ const fn t(name: &'static str, tint: (u8, u8, u8), dark: f32, clear: f32, accent
     }
 }
 
-pub const ALL: [Theme; 7] = [
-    t("Gece Moru", (18, 17, 26), 0.45, 0.45, (196, 160, 255)),
-    t("Okyanus", (9, 20, 32), 0.48, 0.42, (118, 196, 255)),
-    t("Orman", (11, 23, 17), 0.48, 0.42, (140, 222, 164)),
-    t("Gün Batımı", (31, 16, 14), 0.46, 0.44, (255, 168, 118)),
-    t("Sakura", (30, 16, 25), 0.42, 0.48, (255, 172, 206)),
-    t("Buz", (24, 34, 44), 0.28, 0.62, (190, 234, 255)),
-    t("Mono", (12, 12, 14), 0.62, 0.30, (240, 240, 243)),
+pub const ALL: [Theme; 8] = [
+    // Renksiz cam, sistem mavisi
+    t("macOS", (28, 28, 30), 0.45, 0.85, (64, 156, 255)),
+    t("Gece Moru", (18, 17, 26), 0.45, 0.85, (196, 160, 255)),
+    t("Okyanus", (9, 20, 32), 0.48, 0.83, (118, 196, 255)),
+    t("Orman", (11, 23, 17), 0.48, 0.83, (140, 222, 164)),
+    t("Gün Batımı", (31, 16, 14), 0.46, 0.84, (255, 168, 118)),
+    t("Sakura", (30, 16, 25), 0.42, 0.86, (255, 172, 206)),
+    t("Buz", (24, 34, 44), 0.28, 0.90, (190, 234, 255)),
+    t("Mono", (12, 12, 14), 0.62, 0.70, (240, 240, 243)),
 ];
 
 pub const WALLPAPER: &str = "Duvar kâğıdı";
@@ -154,9 +156,9 @@ mod tests {
     #[test]
     fn secili_tema_taninir() {
         let mut c = Config::default();
-        assert_eq!(current(&c), "Gece Moru", "varsayilan ayarlar ilk temayla ayni olmali");
+        assert_eq!(current(&c), "macOS", "varsayilan ayarlar ilk temayla ayni olmali");
         assert_eq!(Look::of(&c), ALL[0].look);
-        ALL[1].look.put(&mut c);
+        ALL[2].look.put(&mut c);
         c.clear = 0.7;
         assert_eq!(current(&Config::parse(&c.render())), "Okyanus");
         c.accent = Rgba(1, 2, 3, 1.0);

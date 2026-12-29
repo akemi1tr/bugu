@@ -320,7 +320,7 @@ impl Walls {
                     if liked || near {
                         let k = Self::heart(n);
                         c.fill(k, 13.0, Rgba(0, 0, 0, if hot == Some(Hit::Like(n)) { 0.75 } else { 0.5 }));
-                        c.icon(if liked { Icon::Heart } else { Icon::HeartOff }, (k.cx(), k.cy() + 0.5), 14.0, if liked { super::quick::RED } else { WHITE });
+                        c.on_dark(|c| c.icon(if liked { Icon::Heart } else { Icon::HeartOff }, (k.cx(), k.cy() + 0.5), 14.0, if liked { super::quick::RED } else { WHITE }));
                     }
                     if near {
                         c.outline(q.inset(1.0), 11.0, 2.0, accent);
@@ -328,7 +328,7 @@ impl Walls {
                         let l = c.text.line(&t, 11.0 * c.s, Weight::Bold);
                         let b = Rect::new(q.x + 7.0, q.y + q.h - 25.0, l.width / c.s + 14.0, 18.0);
                         c.fill(b, 6.0, Rgba(0, 0, 0, 0.62));
-                        c.draw(&l, b.x + 7.0, b.cy(), WHITE);
+                        c.on_dark(|c| c.draw(&l, b.x + 7.0, b.cy(), WHITE));
                     }
                 }
                 None if o.busy => c.fill(q, 12.0, WHITE.a(0.07)),

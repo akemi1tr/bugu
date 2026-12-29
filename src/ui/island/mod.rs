@@ -33,20 +33,22 @@ const LEVEL: (f32, f32) = (236.0, 40.0);
 const SHOW_LEVEL: f32 = 1.4;
 /// Mac tarzinda ada ekranin ustune yapisik; icerik bu kadar asagidan baslar.
 const NOTCH_TOP: f32 = 6.0;
-const NOTCH_H: f32 = 37.0;
+pub const NOTCH_H: f32 = 37.0;
 const EAR: f32 = 9.0;
 /// Fare ayrildiktan sonra kapanmadan onceki bekleme (saniye).
-const LINGER: f32 = 0.35;
+const LINGER: f32 = 0.3;
+/// Fare bu kadar durunca ada kendiliginden acilir; ustunden gecip gidene acilmaz.
+const DWELL: f32 = 0.08;
 /// Dosya birakildiktan sonra raf bu kadar acik kalir.
 const SHOW_DROP: f32 = 1.6;
 
-const MUSIC: usize = 0;
+pub const MUSIC: usize = 0;
 const COUNT: usize = 1;
 const SHELF: usize = 2;
 const LIVE: usize = 3;
 const GLANCE: usize = 4;
 /// Sarki sozleri acikken muzik sayfasi bu kadar uzar.
-const WORDS: f32 = 76.0;
+const WORDS: f32 = 118.0;
 
 /// Acik adanin bir sayfasi. `r`: sayfanin alani. `spot`: farenin altindaki dugmenin numarasi.
 trait Page {
@@ -130,14 +132,10 @@ pub struct Island {
     measured: bool,
     /// Kapali adada sayac, raf ve mikrofon nerede (sola gore)
     parts: [Option<(f32, f32)>; 3],
-    /// Kapali adada akan soz, bir onceki soz ve aralarindaki gecis
-    verse: String,
-    verse_old: String,
-    turn: Spring,
-    /// Sarki boyunca gorulen en uzun soz; ada her satirda daralip genislemesin.
-    verse_w: f32,
     inside: bool,
     linger: f32,
+    /// Farenin kapali adadaki yeri ve bekledigi sure; None = bu giriste acilmayacak
+    dwell: Option<((f32, f32), f32)>,
     hot: Option<Hot>,
     /// Kapanirken de cizilebilsin diye saklanir.
     toast: Option<Toast>,
@@ -203,7 +201,7 @@ impl Face {
             let open = open * if sleepy { 0.42 } else { 1.0 } * (1.0 - glad * 1.6);
             let h = (12.0 * open).max(2.2);
             let y = cy + if sleepy { 2.0 } else { 0.0 };
-            c.fill(Rect::new(cx - 3.6, y - h / 2.0, 7.2, h), 3.6, WHITE.a(0.95));
+            c.fill(Rect::new(cx - 3.6, y - h / 2.0, 7.2, h), 3.6, c.ink(WHITE.a(0.95)));
         }
     }
 }
@@ -216,20 +214,17 @@ impl Island {
             open: false,
             from: Stage::Small,
             to: Stage::Small,
-            mix: Spring::new(1.0, 0.3, 0.0),
-            w: Spring::new(0.0, 0.36, 0.18),
-            h: Spring::new(PILL, 0.36, 0.22),
-            grow: Spring::new(0.0, 0.36, 0.0),
+            mix: Spring::new(1.0, 0.22, 0.0),
+            w: Spring::new(0.0, 0.32, 0.2),
+            h: Spring::new(PILL, 0.32, 0.22),
+            grow: Spring::new(0.0, 0.3, 0.0),
             fade: Spring::new(1.0, 0.25, 0.0),
             small: 0.0,
             measured: false,
             parts: [None; 3],
-            verse: String::new(),
-            verse_old: String::new(),
-            turn: Spring::new(1.0, 0.36, 0.0),
-            verse_w: 0.0,
             inside: false,
             linger: 0.0,
+            dwell: None,
             hot: None,
             toast: None,
             files: ctx.state.shelf.len(),
@@ -381,19 +376,13 @@ impl Island {
             Some(m) => {
                 music::art(c, m, Rect::new(r.x + 6.0, cy - 12.0, 24.0, 24.0), if mac { 7.0 } else { 12.0 });
                 x = 40.0;
-                if self.verse.is_empty() {
-                    let max = if tight { 160.0 } else { 230.0 };
-                    let from = x;
-                    let k = self.turn.x.clamp(0.0, 1.0);
-                    let w = c.label_fit(&m.title, r.x + x, cy - 0.5, 13.5, Weight::SemiBold, WHITE.a(k), max);
-                    x += w;
-                    if !m.artist.is_empty() && w < max - 30.0 {
-                        let s = format!(" · {}", m.artist);
-                        x += c.label_fit(&s, r.x + x, cy - 0.5, 13.5, Weight::Medium, WHITE.a(0.68 * k), max - w);
-                    }
-                    self.verse_w = self.verse_w.max(x - from);
-                } else {
-                    x += self.paint_verse(c, r.x + x, cy - 0.5, if tight { 230.0 } else { 340.0 });
+                // Sozler yalnizca ada acikken gorunur; kapaliyken sarkinin adi durur.
+                let max = if tight { 160.0 } else { 230.0 };
+                let w = c.label_fit(&m.title, r.x + x, cy - 0.5, 13.5, Weight::SemiBold, WHITE, max);
+                x += w;
+                if !m.artist.is_empty() && w < max - 30.0 {
+                    let s = format!(" · {}", m.artist);
+                    x += c.label_fit(&s, r.x + x, cy - 0.5, 13.5, Weight::Medium, WHITE.a(0.68), max - w);
                 }
                 if mac && s.timer.is_none() {
                     let p = (r.x + x + 22.0, cy);
@@ -452,50 +441,12 @@ impl Island {
         if !mac {
             if let Some(m) = s.media.as_ref().filter(|m| m.dur > 0.5) {
                 // Alt kenarda ince ilerleme cizgisi.
-                let t = Rect::new(r.x + 40.0, r.y + PILL - 5.0, (r.w - 58.0).max(0.0), 2.0);
+                let t = Rect::new(r.x + 40.0, r.y + PILL - 4.0, (r.w - 58.0).max(0.0), 2.0);
                 c.fill(t, 1.0, WHITE.a(0.16));
                 c.fill(Rect::new(t.x, t.y, (t.w * m.fraction(ctx.now)).max(2.0), 2.0), 1.0, accent);
             }
         }
         x + if s.media.is_some() && mac && !tight { 12.0 } else { 18.0 }
-    }
-
-    /// Soylenen satir ortada durur; eskisi yukari kayip soner, yenisi alttan gelir.
-    fn paint_verse(&mut self, c: &mut Canvas, x: f32, cy: f32, max: f32) -> f32 {
-        let fit = |c: &mut Canvas, s: &str| {
-            let l = c.text.line(s, 13.5 * c.s, Weight::SemiBold);
-            // Uzun satir once kuculur, yine sigmazsa kesilir.
-            if l.width <= max * c.s { l } else { c.text.line_fit(s, 12.0 * c.s, Weight::SemiBold, max * c.s) }
-        };
-        let new = fit(c, &self.verse);
-        self.verse_w = self.verse_w.max(new.width / c.s).min(max);
-        let (w, t) = (self.verse_w, self.turn.x.clamp(0.0, 1.0));
-        let at = |l: &crate::text::Line, c: &Canvas| x + (w - l.width / c.s) / 2.0;
-        if t < 0.98 && !self.verse_old.is_empty() {
-            let old = fit(c, &self.verse_old);
-            let p = at(&old, c);
-            c.with_alpha(1.0 - t * 1.6, |c| c.draw(&old, p, cy - 9.0 * t, WHITE));
-        }
-        let p = at(&new, c);
-        c.with_alpha(t, |c| c.draw(&new, p, cy + 9.0 * (1.0 - t), WHITE));
-        w
-    }
-
-    /// Calan sarkinin o anki satirina gecer.
-    fn follow(&mut self, ctx: &Ctx, new_song: bool) {
-        if new_song {
-            self.verse_w = 0.0;
-        }
-        let on = ctx.cfg.lyrics && ctx.state.media.as_ref().is_some_and(|m| m.playing);
-        let now = ctx.state.verse(ctx.now).filter(|_| on).map_or("", |(n, l)| lyrics::text(l, n));
-        if now != self.verse {
-            self.verse_old = std::mem::replace(&mut self.verse, now.into());
-            if self.verse.is_empty() != self.verse_old.is_empty() {
-                self.verse_w = 0.0;
-            }
-            self.turn.jump(0.0);
-            self.turn.to(1.0);
-        }
     }
 
     fn paint_toast(&self, ctx: &Ctx, c: &mut Canvas, r: Rect) {
@@ -607,13 +558,10 @@ impl Surface for Island {
 
     fn changed(&mut self, ctx: &Ctx) -> bool {
         let mut fresh = false;
-        let mut song = false;
         for (n, p) in self.pages.iter_mut().enumerate() {
             let new = p.changed(ctx);
-            song |= new && n == MUSIC;
             fresh |= new && matches!(self.to, Stage::Small | Stage::Page(MUSIC)) && n == MUSIC;
         }
-        self.follow(ctx, song);
         if let Some(t) = &ctx.state.toast {
             fresh |= self.to == Stage::Toast && self.toast.as_ref().is_some_and(|o| o.id != t.id);
             self.toast = Some(t.clone());
@@ -646,6 +594,19 @@ impl Surface for Island {
             }
             m = true;
         }
+        if let Some((p, t)) = &mut self.dwell {
+            *t += dt;
+            if *t >= DWELL {
+                let p = *p;
+                self.dwell = None;
+                if ctx.cfg.island_hover && !self.open && matches!(self.to, Stage::Small | Stage::Level) {
+                    self.level = 0.0;
+                    (self.page, self.open, self.linger) = (self.first(ctx, p), true, 0.0);
+                    self.settle(ctx);
+                }
+            }
+            m = true;
+        }
         if self.open && !self.inside && !self.grabbed() {
             self.linger += dt;
             if self.linger > LINGER {
@@ -660,7 +621,12 @@ impl Surface for Island {
         for p in &mut self.pages {
             m |= p.tick(dt);
         }
-        m | self.turn.step(dt) | self.w.step(dt) | self.h.step(dt) | self.grow.step(dt) | self.mix.step(dt) | self.fade.step(dt)
+        m |= self.sings() && ctx.state.verse(ctx.now).is_some_and(|(_, l)| ctx.state.media.as_ref().is_some_and(|m| m.playing && lyrics::lively(l, m.elapsed(ctx.now))));
+        m | self.w.step(dt) | self.h.step(dt) | self.grow.step(dt) | self.mix.step(dt) | self.fade.step(dt)
+    }
+
+    fn sings(&self) -> bool {
+        self.to == Stage::Page(MUSIC)
     }
 
     fn hover(&mut self, ctx: &Ctx, p: Option<(f32, f32)>) -> bool {
@@ -669,6 +635,11 @@ impl Surface for Island {
         if self.inside && was {
             self.linger = 0.0;
         }
+        self.dwell = match (p.filter(|_| self.inside && !self.open), self.dwell) {
+            (Some(p), None) if !was => Some((p, 0.0)),
+            (Some(p), Some((_, t))) => Some((p, t)),
+            _ => None,
+        };
         if self.inside != was {
             self.face.glad.to((ctx.state.hello.is_some() || self.inside) as u8 as f32);
             if self.inside && ctx.cfg.flurry && ctx.decor().is_some() {
@@ -696,6 +667,7 @@ impl Surface for Island {
         if let (Stage::Page(n), true) = (self.to, self.grabbed()) {
             return self.pages[n].release();
         }
+        self.dwell = None;
         let hot = self.hit(ctx, p);
         let act = match (self.to, hot) {
             (Stage::Toast, Some(Hot::Close)) => Some(Action::ToastClose),
@@ -795,10 +767,11 @@ impl Surface for Island {
             c.glass(r, lerp(PILL / 2.0, 26.0, t), &ctx.back, &g);
             edge(c, Rect::new(r.x, 0.0, r.w, TOP));
         }
-        if let Some(k) = ctx.decor() {
-            self.fall.paint(c, k);
+        // Buyuk pencerenin sekmelerine sus sarkmasin.
+        if let Some(k) = ctx.decor().filter(|_| !ctx.strip) {
+            c.on_dark(|c| self.fall.paint(c, k));
             let round = if ctx.cfg.mac_island { lerp(15.0, 30.0, t) } else { lerp(PILL / 2.0, 26.0, t) };
-            self.band.paint(c, k, r, round, true);
+            c.on_dark(|c| self.band.paint(c, k, r, round, true));
         }
         let (from, to, m, f) = (self.from, self.to, self.mix.x, self.fade.x);
         if m < 0.45 {

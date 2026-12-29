@@ -8,16 +8,20 @@ pub mod bar;
 pub mod calendar;
 pub mod clips;
 pub mod decor;
+pub mod desk;
 pub mod dock;
 pub mod field;
 pub mod island;
 pub mod launcher;
+pub mod menu;
 pub mod mixer;
 pub mod notes;
 pub mod peek;
 pub mod quick;
 pub mod settings;
 pub mod start;
+pub mod strip;
+pub mod verse;
 pub mod style;
 pub mod system;
 pub mod themes;
@@ -246,6 +250,18 @@ pub trait Surface {
     fn key(&mut self, _ctx: &Ctx, _k: Key) -> Option<Action> {
         None
     }
+    /// Bu uygulamanin dock'taki simgesinin ekrandaki yeri; kuculen pencere oraya akar.
+    fn slot(&self, _ctx: &Ctx, _key: &str) -> Option<Rect> {
+        None
+    }
+    /// Fare boyutlandirma yerinde mi? Oyleyse ok yukari asagi okuna doner.
+    fn resizes(&self, _ctx: &Ctx) -> bool {
+        false
+    }
+    /// Sag tik menusu mu? Oyleyse odagi alir, disina tiklaninca kapanir.
+    fn menu(&self) -> bool {
+        false
+    }
     /// Masaustu widget'i mi? Oyleyse butun pencerelerin altinda durur.
     fn widget(&self) -> Option<widgets::Kind> {
         None
@@ -257,6 +273,10 @@ pub trait Surface {
     }
     /// Sarki calarken ya da sayac sayarken saniyede bir yeniden cizilsin mi?
     fn each_second(&self) -> bool {
+        false
+    }
+    /// Kelime kelime dolan sarki sozu gosteriyor mu?
+    fn sings(&self) -> bool {
         false
     }
     /// Islemci ve RAM olculeri gosteriliyor mu? Gosterilmiyorsa hic olculmez.
@@ -278,6 +298,18 @@ pub trait Surface {
     /// Her ekranda bir tane mi durur? Digerleri tektir ve ekran degistirir.
     fn each_screen(&self) -> bool {
         false
+    }
+    /// Buyuk pencerenin ustundeki siyah serit mi? (`strip.rs`)
+    fn strip(&self) -> bool {
+        false
+    }
+    /// Ekranin altina saklanan parca su an gorunuyor mu? None: hic saklanmaz.
+    fn risen(&self, _ctx: &Ctx) -> Option<bool> {
+        None
+    }
+    /// Ekranin bu kenarinda yer ayrilir mi?
+    fn reserves(&self) -> bool {
+        true
     }
     /// Haberler bu parcada mi gorunur? Oyleyse haber gelince cekilmis olsa da cikar.
     fn shows_news(&self) -> bool {
@@ -312,8 +344,9 @@ pub fn center(c: &mut Canvas, s: &str, cx: f32, cy: f32, size: f32, w: Weight, c
     c.draw(&l, x, cy, col);
 }
 
-pub const TOP: f32 = 8.0;
-pub const PILL: f32 = 36.0;
+/// Ust barin yeri ve boyu; alt kenari kapali adayla ayni hizada biter.
+pub const TOP: f32 = 4.0;
+pub const PILL: f32 = 32.0;
 /// Golge icin pencere kenarinda birakilan bosluk.
 pub const PAD: f32 = 16.0;
 
@@ -335,11 +368,19 @@ pub fn all(ctx: &Ctx) -> Vec<Box<dyn Surface>> {
 /// Her ekranda duran parcalar: dock ve durum cubugu.
 pub fn every(ctx: &Ctx) -> Vec<Box<dyn Surface>> {
     let mut v: Vec<Box<dyn Surface>> = Vec::new();
+    if ctx.cfg.bar || ctx.cfg.island {
+        // Ilk kurulan en altta kalir.
+        v.push(Box::new(strip::Strip));
+    }
     if ctx.cfg.dock {
         v.push(Box::new(dock::Dock::new(ctx)));
     }
     if ctx.cfg.bar {
         v.push(Box::new(bar::Status::new()));
+    }
+    if ctx.cfg.desk_corner {
+        // Durum cubugu alttayken kosesini ortmesin diye ondan sonra gelir.
+        v.push(Box::new(desk::Corner::new()));
     }
     v
 }
@@ -347,13 +388,13 @@ pub fn every(ctx: &Ctx) -> Vec<Box<dyn Surface>> {
 /// Panel penceresinde icerigin altinda golge icin kalan bosluk.
 const UNDER: f32 = 24.0;
 /// Alttan acilan panelle dock seridi arasi; golge cubuktaki dugmelerin ustune binmesin.
-const LIFT: f32 = 8.0;
+const LIFT: f32 = 12.0;
 
 /// Durum cubugundan acilan panelin yeri: cubuk ustteyse altina, alttaysa ustune.
 /// `h` pencerenin boyudur: 6 ust bosluk, icerik, `UNDER`.
 pub fn corner(ctx: &Ctx, w: f32, h: f32) -> Rect {
     let y = if ctx.low {
-        (ctx.screen.1 - (reserved_bottom(ctx) + LIFT) / ctx.fit - (h - UNDER)).max(0.0)
+        (ctx.screen.1 - (foot(ctx) + LIFT) / ctx.fit - (h - UNDER)).max(0.0)
     } else {
         (TOP + PILL + 2.0) / ctx.fit
     };
@@ -368,7 +409,7 @@ pub fn edge(c: &mut Canvas, r: Rect) {
 
 /// Cubugun paneli icin kalan yere gore kuculme: alcak ekranda alt satirlar ekranin disina tasmasin.
 pub fn squeeze(ctx: &Ctx, h: f32) -> f32 {
-    let room = ctx.screen.1 - if ctx.low { reserved_bottom(ctx) + LIFT } else { TOP + PILL + 2.0 };
+    let room = ctx.screen.1 - if ctx.low { foot(ctx) + LIFT } else { TOP + PILL + 2.0 };
     ((room - 6.0) / h).clamp(0.6, 1.0)
 }
 
@@ -400,13 +441,13 @@ pub struct Appear {
 impl Appear {
     pub fn new(from: f32) -> Self {
         // Uzaktan gelen parca biraz daha agir ve hafif sekerek yerlesir.
-        let (time, bounce) = if from.abs() > 20.0 { (0.5, 0.22) } else { (0.28, 0.16) };
+        let (time, bounce) = if from.abs() > 20.0 { (0.30, 0.16) } else { (0.16, 0.12) };
         let mut t = Spring::new(0.0, time, bounce);
         t.to(1.0);
         Self { t, from }
     }
     pub fn close(&mut self) {
-        self.t = Spring::new(self.t.x.min(1.0), 0.15, 0.0);
+        self.t = Spring::new(self.t.x.min(1.0), 0.12, 0.0);
         self.t.to(0.0);
     }
     pub fn closing(&self) -> bool {
@@ -419,7 +460,8 @@ impl Appear {
         self.t.step(dt * ctx.cfg.speed)
     }
     pub fn alpha(&self) -> f32 {
-        self.t.x.clamp(0.0, 1.0)
+        // Acilirken hemen belirir, kayarak yerlesir; kapanirken duz soner.
+        (self.t.x * if self.closing() { 1.0 } else { 2.5 }).clamp(0.0, 1.0)
     }
     pub fn from(&self) -> f32 {
         self.from
@@ -432,7 +474,7 @@ impl Appear {
 /// Uygulama simgesi. Henuz okunmadiysa soluk bir kutu, hic yoksa genel bir isaret durur.
 pub fn app_icon(c: &mut Canvas, icon: Option<&std::sync::Arc<tiny_skia::Pixmap>>, none: bool, r: Rect) {
     match icon {
-        Some(m) => c.image(m.as_ref().as_ref(), r, 0.0),
+        Some(m) => c.picture(m, r),
         None => {
             c.fill(r, r.w * 0.27, WHITE.a(0.09));
             if none {
@@ -444,20 +486,70 @@ pub fn app_icon(c: &mut Canvas, icon: Option<&std::sync::Arc<tiny_skia::Pixmap>>
 
 pub fn panel_glass(ctx: &Ctx) -> Glass {
     let mut g = ctx.glass();
-    // Paneller baska pencerelerin ustune acilir; yazi okunsun diye daha dolgun.
+    // Paneller uygulamalarin ustune acilir: arkadaki sayfanin yazilari okunmasin diye daha
+    // dolgun ve daha bulaniktir.
     g.tint.3 = (g.tint.3 + 0.2).min(0.94);
-    // Not kutusu acikken panel onun ustune gelir; yazilari icinden gorunmesin.
-    // Alttaki cubuktan acilan panel de hep bir uygulamanin ustune gelir.
-    g.clear *= if ctx.state.notes.open { 0.0 } else if ctx.low { 0.1 } else { 0.2 };
+    g.clear *= 0.97;
+    g.blur = (g.blur + 0.22).min(1.0);
     g
 }
 
-/// Ustte ayrilacak yukseklik (mantiksal).
+/// Ustte ayrilacak yukseklik (mantiksal). Buyutulen pencere adaya bosluksuz dayanir.
 pub fn reserved_top(ctx: &Ctx) -> f32 {
-    if ctx.cfg.bar || ctx.cfg.island { TOP + PILL + 6.0 } else { 0.0 }
+    if ctx.cfg.island && ctx.cfg.mac_island {
+        island::NOTCH_H.max(TOP + PILL)
+    } else if ctx.cfg.bar || ctx.cfg.island {
+        TOP + PILL
+    } else {
+        0.0
+    }
 }
 
+/// Altta ayrilacak yukseklik. Gizlenen dock yer ayirmaz.
 pub fn reserved_bottom(ctx: &Ctx) -> f32 {
+    if ctx.hides() { 0.0 } else { foot(ctx) }
+}
+
+/// Kullanilmayinca ekranin altina saklanan parca: 0 = gorunur, 1 = sakli.
+pub struct Hide {
+    t: Spring,
+    /// Fare ayrilali ne kadar oldu, saniye
+    idle: f32,
+}
+
+/// Fare ayrildiktan sonra saklanmadan onceki bekleme.
+const STAY: f32 = 0.4;
+
+impl Hide {
+    pub fn new() -> Self {
+        Self { t: Spring::new(0.0, 0.19, 0.03), idle: 0.0 }
+    }
+    /// `keep`: su an kullaniliyor. Hareket ya da bekleme suruyorsa true.
+    pub fn step(&mut self, ctx: &Ctx, on: bool, keep: bool, dt: f32) -> bool {
+        let mut wait = false;
+        if !on || keep {
+            self.idle = 0.0;
+            self.t.to(0.0);
+        } else if self.t.target == 0.0 {
+            self.idle += dt;
+            wait = self.idle < STAY;
+            if !wait {
+                self.t.to(1.0);
+            }
+        }
+        self.t.step(dt * ctx.cfg.speed) | wait
+    }
+    pub fn at(&self) -> f32 {
+        self.t.x.max(0.0)
+    }
+    /// Ekranda gorunen bir yeri var mi? Son yuzde uclukte parca hala tamamen asagidadir.
+    pub fn risen(&self) -> bool {
+        self.t.x < 0.97
+    }
+}
+
+/// Dock seridinin yuksekligi; alttan acilan paneller bunun ustunde durur.
+pub fn foot(ctx: &Ctx) -> f32 {
     if ctx.cfg.dock { dock::height(ctx) + dock::MARGIN + 6.0 } else { 0.0 }
 }
 

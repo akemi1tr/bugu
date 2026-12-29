@@ -29,6 +29,16 @@ pub enum Out {
     /// Windows bildirimleri okumamiza izin veriyor mu?
     Access(bool),
     Note(Note),
+    /// Bildirim merkezinde bekleyenlerin tamami; dock simgelerindeki sayi bundan cikar.
+    Waiting(Vec<Pending>),
+}
+
+/// Merkezde bekleyen bir bildirim. Icerigi alinmaz, yalnizca kimin oldugu.
+#[derive(Clone, PartialEq)]
+pub struct Pending {
+    pub id: u32,
+    pub from: String,
+    pub app: String,
 }
 
 pub enum Cmd {
@@ -113,7 +123,10 @@ fn watch(l: &UserNotificationListener, ev: Sender<Cmd>, rx: Receiver<Cmd>, out: 
         let _ = ev.send(Cmd::Event);
         Ok(())
     }));
-    let mut seen: HashSet<u32> = all(l).unwrap_or_default().iter().filter_map(|n| n.Id().ok()).collect();
+    let start = all(l).unwrap_or_default();
+    let _ = out.send(Out::Waiting(pending(&start)));
+    ui.post(msg);
+    let mut seen: HashSet<u32> = start.iter().filter_map(|n| n.Id().ok()).collect();
     let file = journal();
     let mut last = stamp(&file);
     // Olay gercekten geldigini kanitlayana kadar dosyaya da bakilir.
@@ -151,7 +164,7 @@ fn watch(l: &UserNotificationListener, ev: Sender<Cmd>, rx: Receiver<Cmd>, out: 
         again = fresh;
         let Ok(list) = all(l) else { continue };
         let ids: HashSet<u32> = list.iter().filter_map(|n| n.Id().ok()).collect();
-        let mut sent = false;
+        let mut sent = ids != seen && out.send(Out::Waiting(pending(&list))).is_ok();
         for n in list.iter().filter(|n| n.Id().is_ok_and(|i| !seen.contains(&i))) {
             if let Ok(n) = read(n) {
                 sent |= out.send(Out::Note(n)).is_ok();
@@ -169,6 +182,18 @@ fn watch(l: &UserNotificationListener, ev: Sender<Cmd>, rx: Receiver<Cmd>, out: 
 
 fn all(l: &UserNotificationListener) -> Result<Vec<UserNotification>> {
     Ok(l.GetNotificationsAsync(NotificationKinds::Toast)?.join()?.into_iter().collect())
+}
+
+/// Son bir gunun bildirimleri; daha eskisi sayi olarak gosterilmeye degmez.
+fn pending(list: &[UserNotification]) -> Vec<Pending> {
+    // Windows zamani 1601'den beri 100 nanosaniye olarak verir.
+    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64) + 11_644_473_600;
+    let new = |n: &UserNotification| n.CreationTime().is_ok_and(|t| now - t.universal_time / 10_000_000 < 24 * 3600);
+    list.iter().filter(|n| new(n)).filter_map(|n| {
+        let i = n.AppInfo().ok()?;
+        let app = i.DisplayInfo().and_then(|d| d.DisplayName()).unwrap_or_default().to_string_lossy();
+        Some(Pending { id: n.Id().ok()?, from: i.AppUserModelId().ok()?.to_string_lossy(), app })
+    }).collect()
 }
 
 fn read(n: &UserNotification) -> Result<Note> {
@@ -192,4 +217,22 @@ fn read(n: &UserNotification) -> Result<Note> {
     let title = text.next().unwrap_or_else(|| "Yeni bildirim".into());
     let body = text.collect::<Vec<_>>().join(" · ");
     Ok(Note { id: n.Id()?, from, app, title, body: body.chars().take(200).collect() })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Gercek Windows'a sorar: kimin kac bildirimi bekliyor? Icerik yazilmaz.
+    #[test]
+    #[ignore]
+    fn bekleyenler() {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        }
+        let list = pending(&all(&open().unwrap()).unwrap());
+        let mut n = std::collections::BTreeMap::new();
+        list.iter().for_each(|p| *n.entry((p.from.clone(), p.app.clone())).or_insert(0) += 1);
+        println!("bekleyen: {n:?}");
+    }
 }

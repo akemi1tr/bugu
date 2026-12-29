@@ -11,10 +11,10 @@ use crate::theme::{self, Look, ALL, WALLPAPER};
 const W: f32 = 340.0;
 const IN: f32 = 14.0;
 const HEAD: f32 = 40.0;
-const CARD: f32 = 92.0;
+const CARD: f32 = 72.0;
 const GAP: f32 = 10.0;
 const COUNT: usize = ALL.len() + 1;
-const ROWS: f32 = 4.0;
+const ROWS: f32 = 5.0;
 const H: f32 = HEAD + ROWS * (CARD + GAP) + 3.0 * 40.0 + 2.0 * GAP + IN;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -183,8 +183,8 @@ impl Surface for Themes {
             } else {
                 c.fill(q, 16.0, WHITE.a(0.06));
             }
-            mini(c, Rect::new(q.x + 5.0, q.y + 5.0, q.w - 10.0, 60.0), &l, ctx.cfg.mac_island);
-            let y = q.y + 78.5;
+            c.on_dark(|c| mini(c, Rect::new(q.x + 5.0, q.y + 5.0, q.w - 10.0, 42.0), &l, ctx.cfg.mac_island));
+            let y = q.y + 59.5;
             c.label_fit(name, q.x + 11.0, y, 12.5, Weight::SemiBold, WHITE.a(if on { 1.0 } else { 0.86 }), q.w - 38.0);
             if on {
                 c.icon(Icon::Check, (q.x + q.w - 16.0, y), 13.0, ctx.cfg.accent);
@@ -226,7 +226,7 @@ mod tests {
         let r = Themes::panel();
         let at = |q: Rect| (q.cx(), q.cy());
         assert_eq!(t.click(&c, at(Themes::card(r, 1)), Button::Left), Some(Action::SetLook(ALL[1].look)));
-        assert_eq!(t.click(&c, at(Themes::card(r, 7)), Button::Left), Some(Action::WallpaperColors));
+        assert_eq!(t.click(&c, at(Themes::card(r, 8)), Button::Left), Some(Action::WallpaperColors));
         assert_eq!(t.click(&c, at(Themes::line(r, 1)), Button::Left), Some(Action::ToggleIsland));
         let q = Themes::line(r, 2);
         assert_eq!(t.click(&c, (q.x + q.w - 9.0, q.cy()), Button::Left), Some(Action::SetDecor(Style::Only(Kind::Snow))));

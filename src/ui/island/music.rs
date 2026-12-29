@@ -6,7 +6,7 @@ use crate::gfx::{Canvas, Rect, Rgba, WHITE};
 use crate::icons::Icon;
 use crate::state::{Action, Ctx, Media, Words};
 use crate::text::Weight;
-use crate::ui::center;
+use crate::ui::{center, verse};
 
 const BARS: usize = 34;
 const LEFT: f32 = 122.0;
@@ -229,7 +229,7 @@ impl Page for Music {
 }
 
 impl Music {
-    /// Altta bir onceki, soylenen ve sonraki satir.
+    /// Altta soz sahnesi.
     fn paint_words(&self, ctx: &Ctx, c: &mut Canvas, r: Rect) {
         c.fill(Rect::new(r.x, r.y - 3.0, r.w, 1.0), 0.0, WHITE.a(0.10));
         let lines = match &ctx.state.words {
@@ -240,35 +240,17 @@ impl Music {
                     Words::Failed => "Sözlere ulaşılamadı, internete bak",
                     _ => "Sözler aranıyor…",
                 };
-                return center(c, t, r.cx(), r.y + 34.0, 13.0, Weight::Medium, WHITE.a(0.6));
+                return center(c, t, r.cx(), r.cy() - 4.0, 13.0, Weight::Medium, WHITE.a(0.6));
             }
         };
-        let t = self.turn.x.clamp(0.0, 1.0);
-        let shift = (1.0 - t) * 22.0;
-        let mut put = |n: usize, y: f32, size: f32, w: Weight, a: f32| {
-            let Some(l) = lines.get(n) else { return };
-            if l.text.is_empty() {
-                return c.icon(Icon::Music, (r.cx(), y), size, ctx.cfg.accent.a(a));
-            }
-            let mut z = size;
-            let mut k = c.text.line(&l.text, z * c.s, w);
-            if k.width > r.w * c.s {
-                z = 12.0;
-                k = c.text.line_fit(&l.text, z * c.s, w, r.w * c.s);
-            }
-            c.draw(&k, r.cx() - k.width / c.s / 2.0, y, WHITE.a(a));
+        let pos = ctx.state.media.as_ref().map_or(0.0, |m| m.elapsed(ctx.now));
+        let look = verse::Look { size: 30.0, glow: self.tone.unwrap_or(ctx.cfg.accent), shade: false, mood: verse::mood(ctx, lines), clip: Some((Rect::new(r.x - 15.0, r.y - 2.0, r.w + 30.0, r.h), 25.0)) };
+        let Some(n) = self.line else {
+            // Soz baslamadan once
+            return c.icon(Icon::Music, (r.cx(), r.cy()), 22.0, look.glow.a(0.8));
         };
-        let next = match self.line {
-            Some(n) => {
-                if n > 0 {
-                    put(n - 1, r.y + 12.0 + shift, 12.5, Weight::Medium, 0.42);
-                }
-                put(n, r.y + 34.0 + shift, 14.5, Weight::Bold, 0.5 + 0.5 * t);
-                n + 1
-            }
-            None => 0,
-        };
-        put(next, r.y + 56.0 + shift, 12.5, Weight::Medium, 0.5 * t);
+        // Isik ve kivilcim adanin disina tasmaz.
+        verse::stage(c, Rect::new(r.x, r.y + 2.0, r.w, r.h - 10.0), lines, n, pos, self.turn.x.clamp(0.0, 1.0), &look);
     }
 }
 

@@ -140,6 +140,7 @@ pub fn demo(screen: (u32, u32), scale: f32, text: &mut Text) -> (Ctx, Pixmap) {
         scale,
         fit: 1.0,
         low: false,
+        strip: false,
         at: 0,
         now: Instant::now(),
     };

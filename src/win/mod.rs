@@ -2,11 +2,15 @@
 
 mod apps;
 mod ask;
+mod band;
 mod desk;
 mod game;
 mod gear;
+mod genie;
 mod grab;
 mod image;
+mod keys;
+mod lens;
 mod live;
 mod media;
 mod mixer;
@@ -35,7 +39,7 @@ use crate::icons::Icon;
 use crate::{lyrics, remind, weather};
 use crate::state::*;
 use crate::anim::Spring;
-use crate::text::Text;
+use crate::text::{Text, Weight};
 use crate::theme::Look;
 use crate::timer::{Kind, Timer};
 use crate::ui::{self, Button, Edit, Go, Key, Walk};
@@ -48,8 +52,8 @@ use window::{Event, Win};
 use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::DwmFlush;
+use windows::Win32::Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTOPRIMARY};
 use windows::Win32::Storage::FileSystem::*;
-use windows::Win32::System::LibraryLoader::*;
 use windows::Win32::System::Ole::OleInitialize;
 use windows::Win32::System::Power::*;
 use windows::Win32::System::RemoteDesktop::{WTSRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION};
@@ -100,6 +104,21 @@ const M_WALL: u32 = WM_APP + 27;
 /// Yapay zeka cevap verdi
 const M_ANSWER: u32 = WM_APP + 28;
 
+/// Bizim sahiplendigimiz bir tusa basildi (`keys::ALL` sirasi)
+const M_KEYS: u32 = WM_APP + 29;
+/// Camin arkasindan yeni goruntu geldi
+const M_LENS: u32 = WM_APP + 30;
+/// Cop kutusu dolmus ya da bosalmis olabilir
+const M_BIN: u32 = WM_APP + 31;
+/// Bir pencere kuculdu
+const M_MINI: u32 = WM_APP + 32;
+/// Bir uygulama gorev cubuguna isaret ya da ilerleme bildirdi
+const M_MARK: u32 = WM_APP + 34;
+/// Simgesinden cikan pencere yerine oturdu, simdi gercekten acilsin
+const M_BACK: u32 = WM_APP + 33;
+/// Cop kutusu simgesinin anahtari; hicbir exe adina benzemez.
+const BIN: &str = "cop kutusu";
+
 const T_CLOCK: usize = 1;
 const T_MEDIA: usize = 2;
 const T_SCAN: usize = 3;
@@ -123,6 +142,10 @@ const T_VIDEO: usize = 20;
 const T_CLIP: usize = 21;
 const T_PASTE: usize = 22;
 const T_FIT: usize = 23;
+const T_LOUD: usize = 24;
+const T_GENIE: usize = 25;
+/// Ses tusuyla cikan ada bu kadar sonra geri cekilir.
+const LOUD_MS: u32 = 1700;
 
 /// Dock icin ayrilan yere bu araliklarla yeniden bakilir (ms). Oturum yeni acildiysa
 /// Windows'un cubugu yerini saniyeler sonra birakabilir.
@@ -141,12 +164,12 @@ const VITALS_IDLE: u32 = 15_000;
 const LIFT_MS: u32 = 500;
 
 /// Buyutulmus uygulama var mi diye bu aralikla bakilir (ms); Windows bunu haber vermiyor.
-const TUCK_MS: u32 = 150;
+const TUCK_MS: u32 = 50;
 /// Fareye ve klavyeye dokunulmazken pencere de buyutulmez: daha seyrek bakilir.
 const TUCK_IDLE: u32 = 600;
 
 /// Ondeki pencere kimildamasa da bu kadar turda bir hepsine bakilir.
-const TUCK_FULL: u32 = 12;
+const TUCK_FULL: u32 = 36;
 
 /// Hatirlatma ertelenince (dakika)
 const SNOOZE: i64 = 10;
@@ -161,6 +184,8 @@ const TOAST_STAY: u32 = 15_000;
 const SONG_WAIT: u32 = 700;
 /// Bellekte tutulan sarki sozu sayisi
 const SONGS: usize = 30;
+/// Bir sarkinin sozu en cok bu kadar kez sorulur.
+const SONG_TRIES: u32 = 4;
 
 /// Kulaklik baglaninca sarji hemen belli olmaz; bagliyken arada bir yeniden okunur.
 const GEAR_WAIT: u32 = 3500;
@@ -276,6 +301,24 @@ struct App {
     last_min: i64,
     /// Alt ile tasima ve mikrofon takibi; kapaliyken is parcaciklari da yoktur.
     grab: Option<grab::Grab>,
+    keys: Option<keys::Keys>,
+    menu_for: Option<MenuFor>,
+    band: Option<band::Band>,
+    /// Gorev cubugu cagrilarini bize yollamasi soylenen pencereler
+    announced: Vec<isize>,
+    /// Bildirim merkezinde bekleyenler ve bunlardan uygulamasi one gelince gorulmus sayilanlar
+    waiting: Vec<toast::Pending>,
+    seen_notes: HashSet<u32>,
+    menu_windows: Vec<isize>,
+    /// Menu acilmadan once ondeki pencere
+    menu_was: HWND,
+    lens: Option<lens::Lens>,
+    /// Okuyucu kac kez coktu?
+    lens_fails: u8,
+    /// Ses tusuna basildi: ada cekilmis olsa da seviyeyi gostersin
+    level: bool,
+    /// Panelin acildigi an; odak oturana kadar gelen eski haberler onu kapatmasin
+    opened: Option<Instant>,
     privacy: Option<privacy::Watch>,
     /// Ilk tarama haber vermez; sonra her uygulama icin son haber zamani.
     privacy_seen: Option<HashMap<String, Instant>>,
@@ -283,11 +326,16 @@ struct App {
     gear_quiet: bool,
     gear_tries: u8,
     gear_low: bool,
-    words: (Sender<(String, Words)>, Receiver<(String, Words)>),
+    words: (Sender<words::Found>, Receiver<words::Found>),
     /// Calan sarkinin anahtari, sorulmakta olan var mi, daha once bulunanlar
     song: String,
     song_busy: bool,
-    songs: VecDeque<(String, Words)>,
+    songs: VecDeque<words::Found>,
+    /// Sozler hangi sureyle soruldu; NaN = daha sorulmadi
+    song_dur: f64,
+    song_tries: u32,
+    /// En son cizilen satir
+    song_line: Option<usize>,
     read: (Sender<ocr::Out>, Receiver<ocr::Out>),
     shell_msg: u32,
     explorer_msg: u32,
@@ -320,7 +368,15 @@ pub fn main() {
             let pid = args.get(3).and_then(|p| p.parse().ok()).unwrap_or(0);
             std::process::exit(live::main(args.get(2).map_or("", String::as_str), pid));
         }
+        Some("--mercek") => {
+            unsafe {
+                let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            }
+            return lens::main();
+        }
         Some("--geri-al") => {
+            genie::restore();
+            band::restore();
             game::restore();
             pointer::restore();
             return taskbar::restore();
@@ -339,6 +395,7 @@ pub fn main() {
     // Gecen sefer yarim kalan bir oyun modu varsa guc ayarini duzelt.
     game::restore();
     pointer::restore();
+    genie::restore();
     // Hata olursa sebebi dosyaya yaz ve gorev cubugunu her durumda geri getir.
     let log = data_dir().join("hata.txt");
     std::panic::set_hook(Box::new(move |i| {
@@ -348,6 +405,9 @@ pub fn main() {
         pointer::restore();
     }));
     let ok = std::panic::catch_unwind(run);
+    genie::calm(&[]);
+    genie::restore();
+    band::restore();
     apps::drop_tops();
     taskbar::restore();
     game::restore();
@@ -429,6 +489,12 @@ unsafe extern "system" fn cloak_event(_: HWINEVENTHOOK, _: u32, h: HWND, obj: i3
     }
 }
 
+unsafe extern "system" fn mini_event(_: HWINEVENTHOOK, _: u32, h: HWND, obj: i32, _: i32, _: u32, _: u32) {
+    if obj == 0 {
+        window::push(Event { hwnd: h, msg: M_MINI, w: 0, l: 0 });
+    }
+}
+
 /// Baska bir pencere one geldi. Kabuk bildirimi gelmese de dock guncel kalir.
 unsafe extern "system" fn front_event(_: HWINEVENTHOOK, _: u32, h: HWND, _: i32, _: i32, _: u32, _: u32) {
     window::push(Event { hwnd: h, msg: M_FRONT, w: 0, l: 0 });
@@ -436,7 +502,6 @@ unsafe extern "system" fn front_event(_: HWINEVENTHOOK, _: u32, h: HWND, _: i32,
 
 fn run() -> windows::core::Result<()> {
     window::register_class();
-    dark_menus();
     let core = window::create(WS_EX_TOOLWINDOW, (0, 0))?;
     unsafe {
         let _ = SetWindowTextW(core, w!("BuguMerkez"));
@@ -479,6 +544,8 @@ fn run() -> windows::core::Result<()> {
         mic_off: audio.as_ref().is_some_and(|a| a.mic_off()),
         mic: audio.as_ref().and_then(|a| a.mic_level()),
         net: status::net(),
+        radios: status::radios(),
+        auto_bar: taskbar::auto(),
         dark: status::dark(),
         user: status::user(),
         liked: std::fs::read_to_string(liked_file()).map(|s| crate::gallery::parse(&s)).unwrap_or_default(),
@@ -486,7 +553,7 @@ fn run() -> windows::core::Result<()> {
         notes: std::fs::read(notes_file()).map(|b| Notes::parse(&String::from_utf8_lossy(&b))).unwrap_or_default(),
         ..Default::default()
     };
-    let mut ctx = Ctx { cfg, state, back: plain(8, 8), screen: (1.0, 1.0), scale: 1.0, fit: 1.0, low: false, at: 0, now: Instant::now() };
+    let mut ctx = Ctx { cfg, state, back: plain(8, 8), screen: (1.0, 1.0), scale: 1.0, fit: 1.0, low: false, strip: false, at: 0, now: Instant::now() };
     scrs.load(&mut ctx);
     let mut app = App {
         ctx,
@@ -546,6 +613,18 @@ fn run() -> windows::core::Result<()> {
         mix_at: None,
         last_min: 0,
         grab: None,
+        keys: None,
+        menu_for: None,
+        band: None,
+        announced: Vec::new(),
+        waiting: Vec::new(),
+        seen_notes: HashSet::new(),
+        menu_windows: Vec::new(),
+        menu_was: HWND::default(),
+        lens: None,
+        lens_fails: 0,
+        level: false,
+        opened: None,
         privacy: None,
         privacy_seen: None,
         gear_quiet: true,
@@ -555,6 +634,9 @@ fn run() -> windows::core::Result<()> {
         song: String::new(),
         song_busy: false,
         songs: VecDeque::new(),
+        song_dur: f64::NAN,
+        song_tries: 0,
+        song_line: None,
         read: std::sync::mpsc::channel(),
         shell_msg: unsafe { RegisterWindowMessageW(w!("SHELLHOOK")) },
         explorer_msg: unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
@@ -589,11 +671,12 @@ fn run() -> windows::core::Result<()> {
     app.wallpaper();
     taskbar::spawn_guard();
     app.watch_tray();
-    let (front, cloak) = unsafe {
+    let (front, cloak, mini) = unsafe {
         let out = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
         (
             SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(front_event), 0, 0, out),
             SetWinEventHook(EVENT_OBJECT_UNCLOAKED, EVENT_OBJECT_UNCLOAKED, None, Some(cloak_event), 0, 0, out),
+            SetWinEventHook(EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZESTART, None, Some(mini_event), 0, 0, out),
         )
     };
     app.listen_clips();
@@ -618,9 +701,12 @@ fn run() -> windows::core::Result<()> {
         let _ = UnhookWinEvent(app.tray_hook);
         let _ = UnhookWinEvent(front);
         let _ = UnhookWinEvent(cloak);
+        let _ = UnhookWinEvent(mini);
         let _ = DeregisterShellHookWindow(core);
     }
-    (app.grab, app.privacy, app.video) = (None, None, None);
+    (app.grab, app.keys, app.privacy, app.video) = (None, None, None, None);
+    app.lens = None;
+    app.band = None;
     app.bars.clear();
     app.wins.clear();
     r
@@ -701,13 +787,40 @@ impl App {
             }
         }
         let at = self.scrs.at;
+        for n in 0..self.wins.len() {
+            if self.wins[n].panel.is_some() || self.wins[n].card || self.wins[n].menu || self.wins[n].away {
+                continue;
+            }
+            self.scrs.enter(&mut self.ctx, self.wins[n].scr);
+            self.scrs.squeeze(&mut self.ctx, &*self.wins[n].surf);
+            // Saklanan dock uygulamanin ustune cikar: tam cikarken arkasindaki okunur, cam onu kirar.
+            let w = &self.wins[n];
+            let behind = match (w.surf.risen(&self.ctx), &w.behind) {
+                (Some(true), None) => self.behind(w.surf.bounds(&self.ctx)),
+                (Some(false), Some(_)) => None,
+                _ => continue,
+            };
+            (self.wins[n].behind, self.wins[n].dirty) = (behind, true);
+        }
         for w in &mut self.wins {
             self.scrs.enter(&mut self.ctx, w.scr);
             self.scrs.squeeze(&mut self.ctx, &*w.surf);
+            // Panel kendi arkasini gosterir, digerleri duvar kagidini.
+            if let Some(b) = &mut w.behind {
+                std::mem::swap(&mut self.ctx.back, b);
+            }
             moving |= w.frame(&self.ctx, self.scrs.origin(), &mut self.text, dt);
+            if let Some(b) = &mut w.behind {
+                std::mem::swap(&mut self.ctx.back, b);
+            }
         }
         self.place_thumbs();
         self.scrs.enter(&mut self.ctx, at);
+        self.look_behind();
+        if self.menu_for.is_some() && !self.wins.iter().any(|w| w.menu && !w.closing()) {
+            // Pencereler yeniden kuruldu ya da oyun acildi: menu yarim kalmasin.
+            (self.menu_for, self.ctx.state.menu) = (None, None);
+        }
         let before = self.wins.len();
         self.wins.retain(|w| !w.closed());
         if !self.thumbs.is_empty() && !self.wins.iter().any(|w| w.card) {
@@ -717,6 +830,53 @@ impl App {
             self.panel_gone();
         }
         moving
+    }
+
+    /// Gorunen camlarin yerini goruntu okuyucuya bildirir.
+    fn look_behind(&mut self) {
+        if !self.ctx.cfg.live || self.locked {
+            if self.lens.take().is_some() {
+                for w in self.wins.iter_mut().filter(|w| w.panel.is_none() && !w.card && !w.menu) {
+                    (w.behind, w.dirty) = (None, true);
+                }
+            }
+            return;
+        }
+        let (ctx, list) = (&self.ctx, &self.scrs.list);
+        let want: Vec<lens::Want> = self
+            .wins
+            .iter()
+            .filter(|w| w.surf.risen(ctx) != Some(false))
+            .filter_map(|w| Some(lens::Want { id: w.hwnd.0 as isize, rect: w.glass()?, screen: list.get(w.scr)?.rect }))
+            .collect();
+        if let Some(crashed) = self.lens.as_mut().and_then(|l| l.ended()) {
+            self.lens = None;
+            self.lens_fails += crashed as u8;
+        }
+        if self.lens.is_none() && !want.is_empty() && self.lens_fails < lens::TRIES {
+            self.lens = lens::start(Target::new(self.core), M_LENS);
+        }
+        if let Some(l) = &mut self.lens {
+            l.watch(want, self.wins.iter().map(|w| w.hwnd.0 as isize).collect());
+        }
+    }
+
+    /// Okunan goruntuler camlarin arkasina konur.
+    fn lens_came(&mut self) {
+        let Some(l) = &self.lens else { return };
+        let hue = self.ctx.back.hue;
+        for (id, (map, cell, at)) in l.take() {
+            let Some(n) = self.wins.iter().position(|w| w.hwnd.0 as isize == id) else { continue };
+            self.scrs.enter(&mut self.ctx, self.wins[n].scr);
+            let w = &mut self.wins[n];
+            if w.surf.risen(&self.ctx) == Some(false) {
+                continue;
+            }
+            let mut b = Backdrop::part(map, cell, at, hue);
+            b.live = true;
+            (w.behind, w.relit) = (Some(b), true);
+        }
+        self.scrs.fit(&mut self.ctx);
     }
 
     fn wait_frame(&self) {
@@ -746,7 +906,7 @@ impl App {
         self.drop_card();
         self.panel_gone();
         for s in &mut self.scrs.list {
-            (s.full, s.tuck) = (false, false);
+            (s.full, s.tuck, s.strip) = (false, false, false);
         }
         self.scrs.fit(&mut self.ctx);
         // Dock ve durum cubugu her ekranda durur; digerleri tektir, yerlerini `place` secer.
@@ -778,6 +938,13 @@ impl App {
         } else {
             taskbar::restore();
         }
+        if !self.ctx.cfg.dock {
+            self.band = None;
+        } else if self.band.is_none() {
+            self.band = band::start(Target::new(self.core), M_MARK);
+            self.announced.clear();
+            self.scan_in(400);
+        }
         self.reserve();
         // Yeni pencerelerin hepsi gorunur baslar.
         (self.hidden, self.peek) = (false, false);
@@ -793,7 +960,7 @@ impl App {
         let (top, bottom) = (ui::reserved_top(&self.ctx), ui::reserved_bottom(&self.ctx));
         // Tam ekran uygulama haberini de bu kayit sayesinde aliyoruz.
         let mut want: Vec<(HWND, usize, bool, f32)> = Vec::new();
-        let part = |w: &&Win| !w.floating && !w.card && w.panel.is_none() && w.widget.is_none();
+        let part = |w: &&Win| !w.floating && !w.card && !w.menu && w.panel.is_none() && w.widget.is_none();
         for n in 0..self.scrs.list.len() {
             // Bar buyuk pencereden kacmiyorsa ustte de yer ayrilir; kaciyorsa ana ekrandaki kayit yeter.
             let need = top > 0.0 && (n == 0 || !self.ctx.cfg.tuck);
@@ -801,12 +968,12 @@ impl App {
                 want.push((w.hwnd, n, true, top));
             }
         }
-        want.extend(self.wins.iter().filter(part).filter(|w| w.low).map(|w| (w.hwnd, w.scr, false, bottom)));
+        want.extend(self.wins.iter().filter(part).filter(|w| w.low && w.surf.reserves()).map(|w| (w.hwnd, w.scr, false, bottom)));
         for (h, n, is_top, size) in want {
             let mut b = taskbar::AppBar::new(h, M_APPBAR);
             // Uste yer ayrilirsa Windows buyuk pencereyi oraya cikarmaz, masaustu simgelerini de
             // ikinci ekrana tasiyabilir. Bar zaten kalkacaksa yalnizca dock'a yer ayrilir.
-            if self.ctx.cfg.reserve && !(is_top && self.ctx.cfg.tuck) {
+            if self.ctx.cfg.reserve && size > 0.0 && !(is_top && self.ctx.cfg.tuck) {
                 let s = &self.scrs.list[n];
                 b.reserve(s.rect, is_top, (size * s.scale).ceil() as i32);
             }
@@ -880,7 +1047,6 @@ impl App {
 
     fn apply(&mut self, c: Config, shown: Look) {
         let old = self.ctx.cfg.clone();
-        let icons = c.icon != self.ctx.cfg.icon || c.zoom != self.ctx.cfg.zoom;
         self.ctx.cfg = c;
         let to = Look::of(&self.ctx.cfg);
         if to != shown {
@@ -895,12 +1061,13 @@ impl App {
             self.sky_try = None;
             self.sky_tick();
         }
-        if icons {
-            self.tracker.forget_icons();
-            self.asked_icons.clear();
-        }
-        if (self.ctx.cfg.toasts, self.ctx.cfg.island) != (old.toasts, old.island) {
+        if (self.ctx.cfg.toasts, self.ctx.cfg.island, self.ctx.cfg.dock) != (old.toasts, old.island, old.dock) {
             self.watch_toasts();
+        }
+        let c = &self.ctx.cfg;
+        if c.win_keys != old.win_keys {
+            self.keys = None;
+            self.helpers();
         }
         let c = &self.ctx.cfg;
         if (c.privacy, c.alt_move, &c.alt_skip) != (old.privacy, old.alt_move, &old.alt_skip) {
@@ -914,8 +1081,16 @@ impl App {
             self.song_changed();
         }
         self.set_arrow();
+        if self.ctx.cfg.plates != old.plates {
+            self.tracker.forget_icons();
+            self.asked_icons.clear();
+            self.ask_bin();
+        }
         if self.ctx.cfg.clips != old.clips {
             self.listen_clips();
+        }
+        if self.ctx.cfg.live != old.live {
+            self.lens_fails = 0;
         }
         if self.ctx.cfg.video != old.video {
             self.video = None;
@@ -1013,8 +1188,99 @@ impl App {
         self.scrs.enter(&mut self.ctx, at);
     }
 
+    /// Simgelerin asli bu boyda okunur; dock hangi boyda olursa olsun ondan kucultulur.
     fn icon_px(&self) -> u32 {
-        (self.ctx.cfg.icon * self.ctx.cfg.zoom * self.scrs.max_scale()).ceil() as u32
+        256
+    }
+
+    /// Uygulamalarin bildirim sayisi ve ilerlemesi. Degistiyse true.
+    fn read_marks(&mut self) -> bool {
+        let all = band::marks();
+        let mut out = HashMap::new();
+        // Ada panelimiz ondeyken `active` eski kalir; onemli degil, uygulama zaten bakilmis demektir.
+        for a in &self.ctx.state.apps {
+            let mut m = Mark::default();
+            let mine = self.waiting.iter().filter(|n| band::owns(&n.from, &n.app, &a.key, &a.name, &a.target));
+            let mut unread = 0;
+            for n in mine {
+                if a.active {
+                    self.seen_notes.insert(n.id);
+                } else if !self.seen_notes.contains(&n.id) {
+                    unread += 1;
+                }
+            }
+            // Tarayicida sekme basligi da "(3)" ile baslar ama uygulamanin kendi sayisi degildir.
+            let count: u32 = if apps::browser(&a.key) { 0 } else { a.windows.iter().filter_map(|h| band::count(&apps::title(*h))).sum() };
+            // Tepsiye inmis uygulamanin penceresi listede yoktur; o zaman programina bakilir.
+            let hidden = |h: isize| a.windows.is_empty() && process_path(apps::pid(HWND(h as *mut _))).is_some_and(|p| file_name(&p) == a.key);
+            for k in all.iter().filter(|(h, _)| a.windows.contains(h) || hidden(**h)).map(|k| k.1) {
+                if let Some(p) = &k.icon {
+                    m.badge = Some(Badge::Picture(p.clone()));
+                }
+                if let Some(d) = k.done {
+                    // Birkac pencerede is varsa en geride olan gosterilir.
+                    m.done = Some(m.done.map_or(d, |o: f32| o.min(d)));
+                    (m.busy, m.stuck) = (k.busy, m.stuck | k.stuck);
+                }
+            }
+            // Uygulamanin kendi yazdigi sayi en dogrusudur; sonra gorev cubuguna koydugu isaret,
+            // ikisi de yoksa merkezde bekleyenler gelir.
+            if count > 0 || unread > 0 && m.badge.is_none() {
+                m.badge = Some(Badge::Count(if count > 0 { count } else { unread }));
+            }
+            if m != Mark::default() {
+                out.insert(a.key.clone(), m);
+            }
+        }
+        std::mem::replace(&mut self.ctx.state.marks, out) != self.ctx.state.marks
+    }
+
+    /// Pencerenin uygulamasinin dock'taki yeri: once pencerenin kendi ekraninda, orada dock yoksa yok.
+    fn slot(&mut self, h: isize) -> Option<RECT> {
+        if !self.ctx.cfg.genie || self.busy || self.ctx.state.game {
+            return None;
+        }
+        let key = self.ctx.state.apps.iter().find(|a| a.windows.contains(&h))?.key.clone();
+        let at = genie::screen_of(h)?;
+        let n = self.scrs.list.iter().position(|s| (s.rect.left, s.rect.top) == at)?;
+        let w = self.wins.iter().position(|w| w.scr == n && !w.away && w.low && w.surf.takes_files() == Some(ui::Drops::Apps))?;
+        self.scrs.enter(&mut self.ctx, n);
+        self.scrs.squeeze(&mut self.ctx, &*self.wins[w].surf);
+        let (r, k) = (self.wins[w].surf.slot(&self.ctx, &key), self.ctx.scale);
+        self.scrs.fit(&mut self.ctx);
+        let r = r?;
+        let px = |v: f32| (v * k).round() as i32;
+        // Dock gizliyse efekt boyunca cikip bekler.
+        self.ctx.state.genie = Some(n);
+        self.changed();
+        self.later(T_GENIE, 700);
+        Some(RECT { left: at.0 + px(r.x), top: at.1 + px(r.y), right: at.0 + px(r.x + r.w), bottom: at.1 + px(r.y + r.h) })
+    }
+
+    /// Bir pencere kuculdu, nereden kuculturulduyse: baslik dugmesi, dock, kisayol.
+    fn minimized(&mut self, h: isize) {
+        if let Some(r) = self.slot(h) {
+            genie::away(h, r, self.ctx.cfg.speed);
+        }
+    }
+
+    /// Pencereyi one getirir; kuculmusse once simgesinden cikar. Olmadiysa false.
+    fn bring(&mut self, h: isize) -> bool {
+        if unsafe { IsIconic(HWND(h as *mut _)) }.as_bool() {
+            if let Some(r) = self.slot(h) {
+                if genie::back(h, r, self.ctx.cfg.speed, Target::new(self.core), M_BACK) {
+                    return true;
+                }
+            }
+        }
+        apps::front(h)
+    }
+
+    /// Cop kutusunun simgesi doluyken ve bosken ayridir; yenisi istenir.
+    fn ask_bin(&mut self) {
+        if self.ctx.cfg.bin && self.ctx.cfg.dock {
+            let _ = self.jobs.send(worker::Job::Icon(BIN.into(), "::{645FF040-5081-101B-9F08-00AA002F954E}".into(), self.icon_px(), false));
+        }
     }
 
     fn scan(&mut self) {
@@ -1030,13 +1296,25 @@ impl App {
             }
             save_config(&self.config_file, &self.ctx.cfg);
         }
+        self.ctx.state.bin = self.tracker.icons.get(BIN).cloned();
+        let all: Vec<isize> = self.ctx.state.apps.iter().flat_map(|a| a.windows.iter().copied()).collect();
+        genie::forget(&all);
+        band::forget();
+        if self.band.is_some() {
+            // Ilk kez gorulen her pencere bir kez bize baglanir.
+            let new: Vec<isize> = all.iter().filter(|h| !self.announced.contains(h)).copied().collect();
+            band::announce(new);
+            self.announced = all.clone();
+        }
+        self.read_marks();
+        genie::calm(if self.ctx.cfg.genie && self.ctx.cfg.dock { &all } else { &[] });
         let px = self.icon_px();
         for (k, i) in std::mem::take(&mut self.tracker.fresh) {
-            let _ = self.jobs.send(worker::Job::WindowIcon(k, i));
+            let _ = self.jobs.send(worker::Job::WindowIcon(k, i, self.ctx.cfg.plates));
         }
         for a in &self.ctx.state.apps {
             if a.icon.is_none() && !self.tracker.shot(&a.key) && self.asked_icons.insert(a.key.clone()) {
-                let _ = self.jobs.send(worker::Job::Icon(a.key.clone(), a.target.clone(), px));
+                let _ = self.jobs.send(worker::Job::Icon(a.key.clone(), a.target.clone(), px, self.ctx.cfg.plates));
             }
         }
         let front = unsafe { GetForegroundWindow() };
@@ -1117,8 +1395,13 @@ impl App {
         self.ctx.state.peek = Some(p.clone());
         if fresh {
             self.wins.retain(|w| !w.card);
-            if let Ok(mut w) = Win::card(Box::new(ui::peek::Card::new(&self.ctx, p)), &self.ctx, self.scrs.origin()) {
+            let card = ui::peek::Card::new(&self.ctx, p);
+            // Kart dock boyunca kayar; arkasi ekranin butun eninde okunur.
+            let b = ui::Surface::bounds(&card, &self.ctx);
+            let behind = self.behind(crate::gfx::Rect::new(0.0, b.y, self.ctx.screen.0, b.h));
+            if let Ok(mut w) = Win::card(Box::new(card), &self.ctx, self.scrs.origin()) {
                 w.scr = self.card_scr;
+                w.behind = behind;
                 self.wins.push(w);
             }
         }
@@ -1237,6 +1520,11 @@ impl App {
     }
 
     fn tick_clock(&mut self) {
+        self.ask_bin();
+        // Gorunen cam yoksa okuyucu bellekte beklemesin; gerekince yeniden acilir.
+        if self.lens.as_ref().is_some_and(|l| l.idle()) {
+            self.lens = None;
+        }
         let (c, next) = status::clock();
         self.later(T_CLOCK, next);
         if c != self.ctx.state.clock {
@@ -1582,7 +1870,11 @@ impl App {
         m.item(4, "Widget ekle ya da kaldır", false);
         m.item(5, "Yerlerini kilitle", self.ctx.state.board.locked);
         m.item(6, &format!("{} widget'ını kaldır", k.name()), false);
-        match m.show(self.core) {
+        self.show_menu(m, MenuFor::Widget(k));
+    }
+
+    fn widget_pick(&mut self, k: ui::widgets::Kind, n: usize) {
+        match n {
             n @ 1..=3 => {
                 let Some(w) = self.ctx.state.board.items.iter_mut().find(|w| w.kind == k) else { return };
                 w.size = n as u8 - 1;
@@ -1663,7 +1955,7 @@ impl App {
 
     fn watch_toasts(&mut self) {
         self.note_link = None;
-        if self.ctx.cfg.toasts && self.ctx.cfg.island {
+        if self.ctx.cfg.toasts && (self.ctx.cfg.island || self.ctx.cfg.dock) {
             self.note_link = Some(toast::start(self.notes.0.clone(), Target::new(self.core), M_TOAST));
         }
     }
@@ -1751,6 +2043,15 @@ impl App {
     fn notes_came(&mut self) {
         while let Ok(o) = self.notes.1.try_recv() {
             match o {
+                toast::Out::Waiting(v) => {
+                    self.seen_notes.retain(|i| v.iter().any(|p| p.id == *i));
+                    self.waiting = v;
+                    if self.read_marks() {
+                        self.changed();
+                    }
+                }
+                // Ada kapaliyken bildirimler yalnizca dock'taki sayi icin dinlenir.
+                toast::Out::Note(_) if !self.ctx.cfg.island => {}
                 toast::Out::Note(_) if self.quiet() || self.tuck => self.missed += 1,
                 toast::Out::Note(n) => {
                     let _ = self.jobs.send(worker::Job::Note(n, (40.0 * self.scrs.max_scale()).ceil() as u32));
@@ -1825,6 +2126,12 @@ impl App {
             self.grab = None;
         } else if self.grab.is_none() {
             self.grab = grab::start(c.alt_skip.clone());
+        }
+        keys::OURS_ON.store(c.win_keys, std::sync::atomic::Ordering::Relaxed);
+        if !c.win_keys && self.grab.is_none() {
+            self.keys = None;
+        } else if self.keys.is_none() {
+            self.keys = keys::start(Target::new(self.core), M_KEYS);
         }
         if !c.privacy {
             self.privacy = None;
@@ -1926,16 +2233,19 @@ impl App {
     /// Calan sarki degistiyse sozunu bellekten koyar ya da birazdan sormak uzere sayac kurar.
     fn song_changed(&mut self) {
         let on = self.ctx.cfg.lyrics && !self.hidden;
-        let key = match &self.ctx.state.media {
-            Some(m) if on => format!("{}\n{}", m.title, m.artist),
-            _ => String::new(),
+        let (key, dur) = match &self.ctx.state.media {
+            Some(m) if on => (format!("{}\n{}", m.title, m.artist), m.dur),
+            _ => (String::new(), 0.0),
         };
         if key != self.song {
             self.stop_timer(T_SONG);
-            self.song = key;
-            self.ctx.state.words = match self.songs.iter().find(|s| s.0 == self.song) {
+            (self.song, self.song_dur, self.song_tries) = (key, f64::NAN, 0);
+            self.ctx.state.words = match self.songs.iter().rev().find(|s| s.0 == self.song) {
                 _ if self.song.is_empty() => Words::None,
-                Some((_, w)) => w.clone(),
+                Some((_, d, w)) => {
+                    self.song_dur = *d;
+                    w.clone()
+                }
                 None => {
                     self.later(T_SONG, SONG_WAIT);
                     Words::Loading
@@ -1943,48 +2253,89 @@ impl App {
             };
             self.changed();
         }
+        // Uygulamalar yeni sarkinin adini suresinden once bildirebilir: eski sureyle sorulduysa bir daha sorulur.
+        if !self.song.is_empty() && !self.song_busy && dur > 1.0 && (dur - self.song_dur).abs() > 2.0 && self.song_tries < SONG_TRIES {
+            if !matches!(self.ctx.state.words, Words::Lines(_)) {
+                self.ctx.state.words = Words::Loading;
+                self.changed();
+            }
+            self.later(T_SONG, 300);
+        }
         self.line_timer();
     }
 
     fn song_ask(&mut self) {
         self.stop_timer(T_SONG);
         let Some(m) = self.ctx.state.media.as_ref().filter(|_| !self.song.is_empty() && !self.song_busy) else { return };
+        self.song_dur = m.dur;
+        if lyrics::clip(m.dur) {
+            // Kisa video: adi hicbir yere sorulmaz. Sure sonradan duzelirse `song_changed` yine sorar.
+            self.ctx.state.words = Words::Missing;
+            return self.changed();
+        }
         self.song_busy = true;
-        let s = lyrics::clean(&m.title, &m.artist, m.dur);
-        words::ask(Target::new(self.core), M_WORDS, self.words.0.clone(), self.song.clone(), s);
+        self.song_tries += 1;
+        let all = lyrics::guesses(&m.title, &m.artist, m.dur);
+        words::ask(Target::new(self.core), M_WORDS, self.words.0.clone(), self.song.clone(), m.dur, all);
     }
 
     fn song_came(&mut self) {
-        while let Ok((key, w)) = self.words.1.try_recv() {
+        while let Ok((key, dur, w)) = self.words.1.try_recv() {
             self.song_busy = false;
-            if !matches!(w, Words::Failed) {
-                self.songs.push_back((key.clone(), w.clone()));
+            let failed = matches!(w, Words::Failed);
+            if !failed {
+                self.songs.retain(|s| s.0 != key);
+                self.songs.push_back((key.clone(), dur, w.clone()));
                 if self.songs.len() > SONGS {
                     self.songs.pop_front();
                 }
             }
             if key == self.song {
                 self.ctx.state.words = w;
+                if failed && self.song_tries < SONG_TRIES {
+                    // Internet bir an gitmis olabilir.
+                    self.later(T_SONG, 4000 * self.song_tries);
+                }
             } else if matches!(self.ctx.state.words, Words::Loading) {
                 // Beklerken sarki degisti: simdi sonuncuyu sor.
                 self.song_ask();
             }
         }
         self.changed();
-        self.line_timer();
+        self.song_changed();
     }
 
-    /// Bir sonraki satirin tam vaktinde uyanir; arada hicbir sey calismaz.
+    /// Kelimeler oynarken sik sik, onun disinda yalnizca bir sonraki kelimenin ya da satirin vaktinde uyanir.
     fn line_timer(&self) {
         let s = &self.ctx.state;
         let wait = match (&s.media, &s.words) {
-            (Some(m), Words::Lines(l)) if m.playing && !self.hidden => lyrics::next_in(l, m.elapsed(Instant::now())),
+            (Some(m), Words::Lines(l)) if m.playing && !self.hidden => {
+                let pos = m.elapsed(Instant::now());
+                if !self.wins.iter().any(|w| !w.away && w.surf.sings()) {
+                    lyrics::next_in(l, pos)
+                } else if lyrics::lively(l, pos) {
+                    Some(lyrics::next_in(l, pos).unwrap_or(1.0).min(0.028))
+                } else {
+                    lyrics::wake_in(l, pos)
+                }
+            }
             _ => None,
         };
         match wait {
             Some(t) => self.later(T_LINE, (t * 1000.0).ceil().clamp(15.0, 3.6e6) as u32 + 4),
             None => self.stop_timer(T_LINE),
         }
+    }
+
+    fn line_tick(&mut self) {
+        self.ctx.now = Instant::now();
+        let line = self.ctx.state.verse(self.ctx.now).map(|v| v.0);
+        if std::mem::replace(&mut self.song_line, line) != line {
+            self.changed();
+        } else {
+            self.wins.iter_mut().filter(|w| !w.away && w.surf.sings()).for_each(|w| w.dirty = true);
+        }
+        self.line_timer();
     }
 
     // ---- hep ustte ve yazi okuma ----
@@ -2134,6 +2485,7 @@ impl App {
         self.peek = peek;
         let was = (self.busy, self.hidden);
         (self.busy, self.hidden) = (self.scrs.any_full(), self.scrs.all_full());
+        keys::OFF.store(self.front_full(), std::sync::atomic::Ordering::Relaxed);
         self.drop_card();
         // Tam ekran acilmasi ya da kapanmasi; asil cubuga bakmak da buraya duser.
         self.tuck_tick();
@@ -2151,15 +2503,17 @@ impl App {
         self.home = free.or(open).unwrap_or(0);
         self.tuck = free.is_none();
         // Hicbir ekranin ustu bos degilken Windows bildirimleri adayi cikarmaz, Buğu'nun kendi haberleri cikarir.
-        let news = self.ctx.state.toast.as_ref().is_some_and(|t| t.stay || t.now);
+        let news = self.level || self.ctx.state.toast.as_ref().is_some_and(|t| t.stay || t.now);
         let mut any = false;
         for w in &mut self.wins {
             let (full, tuck) = (s.list[w.scr].full, s.list[w.scr].tuck);
-            let on = if w.panel.is_some() || w.card {
+            let on = if w.panel.is_some() || w.card || w.menu {
                 !full
             } else if w.widget.is_some() {
                 // Buyutulmus uygulama masaustunu zaten orter; bosuna cizilmesin.
                 !full && !tuck
+            } else if w.surf.strip() {
+                !full && s.list[w.scr].strip
             } else if w.surf.each_screen() {
                 // Asil cubuga bakarken ana ekranin altindakiler cekilir, ustteki bar kalir.
                 let low = w.low || tuck;
@@ -2196,6 +2550,21 @@ impl App {
         }
     }
 
+    /// Hep ustte tutulan bir uygulama dock'un ve kosenin onune gecebilir; o zaman ekranin altina
+    /// gelen fareyi hicbir parca goremez. Parcalar kendi siralariyla yeniden one alinir.
+    fn stay_on_top(&self) {
+        let front = unsafe { GetForegroundWindow() };
+        if front.is_invalid() || !apps::on_top(front.0 as isize) || apps::pid(front) == std::process::id() || tray_window(front) || !apps::is_app_window(front) {
+            return;
+        }
+        let ours = |w: &&Win| !w.away && w.widget.is_none() && apps::on_top(w.hwnd.0 as isize);
+        for w in self.wins.iter().filter(ours) {
+            unsafe {
+                let _ = SetWindowPos(w.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+        }
+    }
+
     fn tuck_later(&self) {
         // Bir ekranda oyun varken ve bilgisayara dokunulmazken daha seyrek bakilir.
         self.later(T_TUCK, if self.busy || idle() > 5000 { TUCK_IDLE } else { TUCK_MS });
@@ -2205,17 +2574,29 @@ impl App {
     fn tuck_tick(&mut self) {
         let was = self.tuck;
         let old: Vec<bool> = self.scrs.list.iter().map(|s| s.tuck).collect();
-        if !self.ctx.cfg.tuck || self.hidden {
+        let old_strip: Vec<bool> = self.scrs.list.iter().map(|s| s.strip).collect();
+        let tuck = self.ctx.cfg.tuck;
+        // Bar yerinde kaliyorsa buyuk pencere onun altindan baslar; ayrilan yer yoksa serit de olmaz.
+        let room = if tuck || !self.ctx.cfg.reserve { 0.0 } else { ui::reserved_top(&self.ctx) };
+        if !tuck && room == 0.0 || self.hidden {
             self.stop_timer(T_TUCK);
-            if !self.ctx.cfg.tuck {
-                self.scrs.list.iter_mut().for_each(|s| s.tuck = false);
+            if !self.hidden {
+                self.scrs.list.iter_mut().for_each(|s| (s.tuck, s.strip) = (false, false));
             }
         } else {
-            let list: Vec<_> = self.scrs.list.iter().map(|s| (s.rect, s.mon)).collect();
+            let top = |s: &screens::Screen| RECT { top: s.rect.top + (room * s.scale).ceil() as i32, ..s.rect };
+            let list: Vec<_> = self.scrs.list.iter().map(|s| (top(s), s.mon)).collect();
             for (s, t) in self.scrs.list.iter_mut().zip(apps::maximized(&list)) {
-                s.tuck = t;
+                (s.tuck, s.strip) = (t && tuck, t && !tuck);
             }
             self.tuck_later();
+        }
+        if self.scrs.list.iter().zip(&old_strip).any(|(s, o)| s.strip != *o) {
+            self.scrs.fit(&mut self.ctx);
+            // Bar ve ada camdan siyaha ya da siyahtan cama doner.
+            for w in self.wins.iter_mut().filter(|w| self.scrs.list[w.scr].strip != old_strip[w.scr]) {
+                w.dirty = true;
+            }
         }
         if self.scrs.list.iter().zip(&old).any(|(s, o)| s.tuck != *o) {
             self.scrs.fit(&mut self.ctx);
@@ -2269,6 +2650,9 @@ impl App {
         if e.msg == M_FRONT {
             return self.front_changed(e.hwnd);
         }
+        if e.msg == M_MINI {
+            return self.minimized(e.hwnd.0 as isize);
+        }
         if e.msg == M_SCAN {
             return self.scan_in(60);
         }
@@ -2297,6 +2681,11 @@ impl App {
                 (w.scr, w.base) = (n, n);
             }
         }
+        if matches!(e.msg, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN) && !w.menu && self.menu_for.is_some() {
+            // Dock odak almaz; ona tiklaninca menu kendiliginden kapanmazdi.
+            self.close_menu(true);
+        }
+        let w = &mut self.wins[n];
         self.scrs.enter(&mut self.ctx, w.scr);
         self.scrs.squeeze(&mut self.ctx, &*w.surf);
         let k = self.ctx.scale;
@@ -2345,6 +2734,7 @@ impl App {
                 if w.focus.is_none() || real {
                     w.dirty |= w.focus.take().is_some() | w.surf.hover(&self.ctx, Some(at));
                 }
+                window::size_cursor(w.surf.resizes(&self.ctx));
                 if w.pressed {
                     act = w.surf.drag(&self.ctx, at);
                     w.dirty |= w.surf.moved();
@@ -2359,6 +2749,7 @@ impl App {
             }
             windows::Win32::UI::Controls::WM_MOUSELEAVE => {
                 w.tracking = false;
+                window::size_cursor(false);
                 w.dirty |= w.surf.hover(&self.ctx, None);
                 let (over, card) = (w.surf.over_app(&self.ctx), w.card);
                 if let Some(o) = over {
@@ -2481,8 +2872,18 @@ impl App {
                     w.dirty = true;
                 }
             }
-            // Panelin disina tiklandi.
-            WM_ACTIVATE if e.w & 0xffff == 0 && w.panel.is_some() => act = Some(Action::ClosePanel),
+            // Menunun disina tiklandi.
+            WM_ACTIVATE if e.w & 0xffff == 0 && w.menu && !w.closing() => {
+                // Paneldeki bir seyin menusuydu ve panele donulmediyse panel de kapanir.
+                let to = e.l;
+                self.close_menu(false);
+                if self.wins.iter().any(|w| w.panel.is_some() && !w.closing() && w.hwnd.0 as isize != to) {
+                    self.close_panel();
+                }
+                return;
+            }
+            // Panelin disina tiklandi; kendi menusu acildiysa panel durur.
+            WM_ACTIVATE if e.w & 0xffff == 0 && w.panel.is_some() && (self.menu_for.is_none() || e.l == 0) => act = Some(Action::ClosePanel),
             WM_CLOSE if w.panel.is_some() => act = Some(Action::ClosePanel),
             // Ada bir ekrandan obur ekrana gecince de gelir; yalnizca ayar gercekten degistiyse kur.
             WM_DPICHANGED if self.scrs.stale() => self.later(T_REBUILD, 250),
@@ -2553,6 +2954,7 @@ impl App {
                         return self.tuck_later();
                     }
                     self.skipped = 0;
+                    self.stay_on_top();
                     // Odakta olmayan oyun kapandiysa bunu kimse haber vermez.
                     if self.busy {
                         self.check_fullscreen();
@@ -2567,6 +2969,7 @@ impl App {
                         self.scan_in(t.as_millis() as u32);
                     }
                     self.scan();
+                    self.stay_on_top();
                     self.check_fullscreen();
                     self.tuck_tick();
                     self.raise_widgets();
@@ -2653,11 +3056,18 @@ impl App {
                     self.stop_timer(T_REBUILD);
                     self.rebuild();
                 }
-                T_LINE => {
-                    self.changed();
-                    self.line_timer();
-                }
+                T_LINE => self.line_tick(),
                 T_SONG => self.song_ask(),
+                T_GENIE => {
+                    self.stop_timer(T_GENIE);
+                    self.ctx.state.genie = None;
+                    self.changed();
+                }
+                T_LOUD => {
+                    self.stop_timer(T_LOUD);
+                    self.level = false;
+                    self.place();
+                }
                 T_FIT => {
                     self.stop_timer(T_FIT);
                     self.bars.iter_mut().for_each(|b| b.fit());
@@ -2754,6 +3164,18 @@ impl App {
                     self.changed();
                 }
             }
+            M_BIN => self.ask_bin(),
+            M_MARK => {
+                if self.read_marks() {
+                    self.changed();
+                }
+            }
+            M_BACK => {
+                apps::front(e.w as isize);
+                self.scan_in(60);
+            }
+            M_LENS => self.lens_came(),
+            M_KEYS => self.pressed(keys::ALL[e.w.min(5)]),
             M_MIC => self.mic_changed(),
             M_MIC_DEVICE => self.mic_device(),
             M_GEAR => {
@@ -2781,6 +3203,7 @@ impl App {
             }
             M_NET => {
                 let n = status::net();
+                self.ctx.state.radios = status::radios();
                 if n != self.ctx.state.net {
                     self.ctx.state.net = n;
                     self.changed();
@@ -2897,7 +3320,15 @@ impl App {
                         self.tracker.flash(e.l);
                         self.scan_in(60);
                     }
-                    HSHELL_REDRAW if self.tracker.live(e.l) => self.scan_in(700),
+                    HSHELL_REDRAW => {
+                        // Baslik degisti: sayi da degismis olabilir.
+                        if self.read_marks() {
+                            self.changed();
+                        }
+                        if self.tracker.live(e.l) {
+                            self.scan_in(700);
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -2907,13 +3338,56 @@ impl App {
                     let _ = RegisterShellHookWindow(self.core);
                 }
                 self.watch_tray();
-                self.later(T_REBUILD, 800);
+                // Yeni cubugun ozelligi bos: yeniden sahiplen.
+                self.band = None;
+                self.later(T_REBUILD, 2500);
             }
             _ => {}
         }
     }
 
+    fn pressed(&mut self, p: keys::Press) {
+        use keys::Press::*;
+        // Tus hangi ekranda calisiliyorsa panel orada acilsin.
+        let front = unsafe { MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTOPRIMARY) };
+        if let Some(n) = self.scrs.list.iter().position(|s| s.mon == front).filter(|_| matches!(p, Start | Quick | Search)) {
+            self.scrs.enter(&mut self.ctx, n);
+        }
+        match p {
+            Start => self.act(Action::Panel(Panel::Start)),
+            Quick => self.act(Action::Panel(Panel::Quick)),
+            Search => self.act(Action::Panel(Panel::Launcher)),
+            Louder | Softer | Mute => {
+                self.act(match p {
+                    Louder => Action::VolumeStep(1),
+                    Softer => Action::VolumeStep(-1),
+                    _ => Action::VolumeMute,
+                });
+                // En yuksekteyken de seviye gorunsun: o zaman Windows ses degisti demez.
+                self.ctx.state.loud += 1;
+                self.changed();
+                self.level = true;
+                self.place();
+                self.later(T_LOUD, LOUD_MS);
+            }
+        }
+    }
+
+    /// Baska bir pencere one gecti: acik panel, odagi hic alamamis olsa da kapanir.
+    fn step_aside(&mut self, h: HWND) {
+        let new = self.opened.is_some_and(|t| t.elapsed() < Duration::from_millis(150));
+        let open = self.wins.iter().any(|w| (w.panel.is_some() || w.menu) && !w.closing());
+        if open && !new && !h.is_invalid() && apps::pid(h) != std::process::id() && unsafe { GetForegroundWindow() } == h {
+            self.close_menu(false);
+            self.close_panel();
+        }
+    }
+
     fn front_changed(&mut self, h: HWND) {
+        self.step_aside(h);
+        if unsafe { GetForegroundWindow() } == h && apps::pid(h) != std::process::id() {
+            apps::uncover(h);
+        }
         if taskbar::peeking() && !tray_window(h) && !h.is_invalid() {
             taskbar::peek(false);
             self.check_fullscreen();
@@ -2934,6 +3408,9 @@ impl App {
             if w.panel.is_some() {
                 w.close();
             }
+        }
+        if self.ctx.state.panel.take().is_some() {
+            self.changed();
         }
     }
 
@@ -2957,6 +3434,22 @@ impl App {
         self.ctx.state.online = Online::default();
     }
 
+    /// Ekranin `b` altinda kalan kismi, su anki haliyle.
+    fn behind(&self, b: crate::gfx::Rect) -> Option<Backdrop> {
+        let (k, s) = (self.ctx.scale, self.scrs.cur().rect);
+        // Bulaniklik kenardan da renk alir; pay birakilir.
+        let more = 48;
+        let x0 = ((b.x * k) as i32 - more).max(0);
+        let y0 = ((b.y * k) as i32 - more).max(0);
+        let r = RECT {
+            left: s.left + x0,
+            top: s.top + y0,
+            right: (s.left + ((b.x + b.w) * k) as i32 + more).min(s.right),
+            bottom: (s.top + ((b.y + b.h) * k) as i32 + more).min(s.bottom),
+        };
+        image::screen(r, (x0 as f32, y0 as f32), self.ctx.back.hue)
+    }
+
     fn open_panel(&mut self, p: Panel) {
         let at = self.scrs.at;
         let same = self.wins.iter().any(|w| w.panel == Some(p) && w.scr == at && !w.closing());
@@ -2964,8 +3457,10 @@ impl App {
             return self.close_panel();
         }
         self.close_card();
+        let swap = self.wins.iter().any(|w| w.panel.is_some());
         self.wins.retain(|w| w.panel.is_none());
         self.panel_gone();
+        self.ctx.state.panel = None;
         if self.scrs.cur().full {
             return;
         }
@@ -2993,17 +3488,22 @@ impl App {
         }
         let s = ui::panel(p, &self.ctx);
         self.scrs.squeeze(&mut self.ctx, &*s);
+        if swap {
+            // Eski panel ekrandan silinmeden yenisinin arkasi okunmasin.
+            let _ = unsafe { DwmFlush() };
+        }
+        let behind = self.behind(s.bounds(&self.ctx));
         if let Ok(mut w) = Win::new(s, Some(p), &self.ctx, self.scrs.origin()) {
-            // Ilk kareyi hemen ciz ki pencere gorunur olsun ve odagi alabilsin.
             w.scr = at;
-            w.frame(&self.ctx, self.scrs.origin(), &mut self.text, 1.0 / 60.0);
-            unsafe {
-                let _ = SetForegroundWindow(w.hwnd);
-                let _ = SetFocus(Some(w.hwnd));
-            }
+            w.behind = behind;
+            self.first_frame(&mut w);
+            take_focus(w.hwnd);
+            self.opened = Some(Instant::now());
+            self.ctx.state.panel = Some((p, at));
             self.wins.push(w);
         }
         self.scrs.fit(&mut self.ctx);
+        self.changed();
     }
 
     // ---- isler ----
@@ -3016,11 +3516,63 @@ impl App {
                 self.close_panel();
                 tap(&[VK_LWIN]);
             }
-            Action::WindowsQuick => {
-                self.close_panel();
-                tap(&[VK_LWIN, VK_A]);
+            Action::MenuPick(n) => self.menu_pick(n),
+            Action::MenuClose => self.close_menu(true),
+            Action::DockSize(v, false) => {
+                self.ctx.cfg.icon = v;
+                self.changed();
             }
-            Action::Notifications => tap(&[VK_LWIN, VK_N]),
+            Action::DockSize(_, true) => {
+                // Boy ekranda zaten oyle; dosyaya yaz, ayrilan yeri duzelt.
+                self.change(|_| {});
+                self.reserve();
+            }
+            Action::DockHide => {
+                let on = self.ctx.hides();
+                self.change(|c| c.dock_hide = if on { 2 } else { 1 });
+            }
+            Action::DockMenu => {
+                self.drop_card();
+                let mut m = Menu::new();
+                m.item(1, if self.ctx.hides() { "Gizlenmeyi kapat" } else { "Gizlenmeyi aç" }, false);
+                m.item(2, if self.ctx.cfg.zoom > 1.01 { "Büyütmeyi kapat" } else { "Büyütmeyi aç" }, false);
+                m.line();
+                m.item(3, "Dock stili", false);
+                m.item(4, "Ayarlar", false);
+                self.show_menu(m, MenuFor::Dock);
+            }
+            Action::OpenBin => {
+                self.close_panel();
+                worker::open("shell:RecycleBinFolder".into(), String::new());
+            }
+            Action::BinMenu => {
+                self.drop_card();
+                let mut m = Menu::new();
+                m.item(1, "Aç", false);
+                m.line();
+                m.item(2, "Çöp kutusunu boşalt", false);
+                self.show_menu(m, MenuFor::Bin);
+            }
+            Action::Recycle(files) => {
+                let ui_ = Target::new(self.core);
+                std::thread::spawn(move || {
+                    apps::recycle(&files);
+                    ui_.post(M_BIN);
+                });
+            }
+            Action::ShowDesktop => {
+                self.close_panel();
+                tap(&[VK_LWIN, VK_D]);
+            }
+            Action::TrySetting(tab, row, v) => {
+                self.settle();
+                ui::settings::apply(&mut self.ctx.cfg, tab, row, v as f32);
+                self.wins.iter_mut().for_each(|w| w.dirty = true);
+            }
+            Action::Notifications => {
+                self.close_panel();
+                tap(&[VK_LWIN, VK_N]);
+            }
             Action::Screenshot => {
                 self.close_panel();
                 tap(&[VK_LWIN, VK_SHIFT, VK_S]);
@@ -3047,8 +3599,13 @@ impl App {
                 if a.windows.is_empty() {
                     launch(&a.target);
                     self.scan_in(1500);
-                } else if !apps::activate(&a.windows) {
-                    self.denied();
+                } else {
+                    let all = a.windows.clone();
+                    // En ustteki penceresi kuculmusse simgesinden cikarak gelir.
+                    let ok = if unsafe { IsIconic(HWND(all[0] as *mut _)) }.as_bool() { self.bring(all[0]) } else { apps::activate(&all) };
+                    if !ok {
+                        self.denied();
+                    }
                 }
             }
             Action::AppNew(k) => {
@@ -3232,6 +3789,7 @@ impl App {
                 // Windows'un onay penceresi acikken Buğu calismaya devam etsin.
                 std::thread::spawn(move || unsafe {
                     let _ = SHEmptyRecycleBinW(Some(HWND(core as *mut _)), PCWSTR::null(), 0);
+                    Target::new(HWND(core as *mut _)).post(M_BIN);
                 });
             }
             Action::PasteClip(n) => {
@@ -3352,9 +3910,11 @@ impl App {
             }
             Action::SetLook(l) => self.change(|c| {
                 c.wallpaper_colors = false;
+                // Renkli tema secen, rengi camda da gormek ister; ilk tema (macOS) renksizdir.
+                c.color = if l == crate::theme::ALL[0].look { 0.0 } else { 0.5 };
                 l.put(c);
             }),
-            Action::WallpaperColors => self.change(|c| c.wallpaper_colors = true),
+            Action::WallpaperColors => self.change(|c| (c.wallpaper_colors, c.color) = (true, 0.5)),
             Action::SetClear(v, true) => self.change(|c| c.clear = (v * 100.0).round() / 100.0),
             Action::SetClear(v, false) => {
                 self.settle();
@@ -3375,7 +3935,7 @@ impl App {
             Action::Focus(h) => {
                 self.card_want = None;
                 self.close_card();
-                if !apps::front(h) {
+                if !self.bring(h) {
                     self.denied();
                 }
             }
@@ -3443,7 +4003,10 @@ impl App {
                     None => {}
                 }
             }
-            Action::Open(t) => worker::open(t, String::new()),
+            Action::Open(t) => {
+                self.close_panel();
+                worker::open(t, String::new());
+            }
             Action::ToggleGame => {
                 let on = !self.ctx.state.game;
                 self.set_game(on);
@@ -3639,6 +4202,14 @@ impl App {
         // Baska bir programin icinde calisan pencere tek basina acilamaz.
         let own = !a.target.is_empty();
         let path = apps::real_path(&a.target);
+        // Acik pencereler en ustte: tikla, o gelsin.
+        let front = unsafe { GetAncestor(GetForegroundWindow(), GA_ROOTOWNER) }.0 as isize;
+        for (n, h) in a.windows.iter().take(8).enumerate() {
+            let t = apps::title(*h);
+            let short: String = t.chars().take(38).collect();
+            m.item(100 + n, &if short.len() < t.len() { format!("{}…", short.trim_end()) } else { short }, *h == front);
+        }
+        m.line();
         if own {
             m.item(1, if a.windows.is_empty() { "Aç" } else { "Yeni pencere" }, false);
             if path.is_some() {
@@ -3658,13 +4229,44 @@ impl App {
             if own {
                 m.line();
             }
+            m.item(9, if a.windows.len() > 1 { "Hepsini küçült" } else { "Küçült" }, false);
             m.item(6, "Hep üstte tut", a.windows.iter().any(|h| apps::on_top(*h)));
             m.item(5, if a.windows.len() > 1 { "Bütün pencereleri kapat" } else { "Kapat" }, false);
+            // Kaydedilmemis is gidebilir: yalnizca donmus uygulamada ya da Shift basiliyken gorunur.
+            let shift = unsafe { GetAsyncKeyState(VK_SHIFT.0 as i32) } < 0;
+            if a.key != "explorer.exe" && (shift || apps::hung(&a.windows)) {
+                m.item(10, "Zorla kapat", false);
+            }
+            self.menu_windows = a.windows.clone();
         }
-        match m.show(self.owner()) {
+        self.show_menu(m, MenuFor::App(key.into()));
+    }
+
+    fn app_pick(&mut self, key: &str, n: usize) {
+        // Menu acikken uygulama kapanmis ya da dock'tan kalkmis olabilir: yeniden bakilir.
+        let Some(a) = self.ctx.state.apps.iter().find(|a| a.key == key).cloned() else { return };
+        match n {
             1 => launch(&a.target),
+            // Menu acildigindaki siraya gore; arada one arkaya gecmis olabilirler.
+            100.. => {
+                if let Some(h) = self.menu_windows.get(n - 100) {
+                    self.act(Action::Focus(*h));
+                }
+            }
+            9 => {
+                if !apps::minimize(&a.windows) {
+                    self.denied();
+                }
+            }
+            10 => {
+                let mut pids: Vec<u32> = a.windows.iter().map(|h| apps::pid(HWND(*h as *mut _))).collect();
+                pids.sort_unstable();
+                pids.dedup();
+                sampler::terminate(key, &pids);
+                self.scan_in(800);
+            }
             7 => worker::run("runas", a.target.clone(), String::new()),
-            8 => reveal(&path.unwrap_or_default()),
+            8 => reveal(&apps::real_path(&a.target).unwrap_or_default()),
             2 => self.dock_place(key, if a.pinned { Spot::Off } else { Spot::Pin(None) }),
             d @ (3 | 4) => self.pin(|v| {
                 if let Some(i) = v.iter().position(|p| p.key == a.key) {
@@ -3684,8 +4286,77 @@ impl App {
     }
 
     /// Menuyu tasiyan pencere: acik panel varsa odur, yoksa panel odagi kaybedip kapanirdi.
-    fn owner(&self) -> HWND {
-        self.wins.iter().find(|w| w.panel.is_some() && !w.closing()).map_or(self.core, |w| w.hwnd)
+    /// Menuyu farenin yaninda acar; secilen satir `MenuPick` olarak gelir.
+    fn show_menu(&mut self, m: Menu, of: MenuFor) {
+        let mut p = POINT::default();
+        let _ = unsafe { GetCursorPos(&mut p) };
+        self.close_menu(false);
+        self.wins.retain(|w| !w.menu);
+        let was = unsafe { GetForegroundWindow() };
+        if let Some(n) = self.scrs.under((p.x, p.y)) {
+            self.scrs.enter(&mut self.ctx, n);
+        } else {
+            self.scrs.fit(&mut self.ctx);
+        }
+        let (at, k, (left, top)) = (self.scrs.at, self.ctx.scale, self.scrs.origin());
+        let wide = m.0.iter().map(|i| self.text.line(&i.text, ui::menu::FONT * k, Weight::SemiBold).width / k).fold(0.0, f32::max);
+        let s = ui::menu::Menu::new(m.0, ((p.x - left) as f32 / k, (p.y - top) as f32 / k), wide);
+        let behind = self.behind(ui::Surface::bounds(&s, &self.ctx));
+        if let Ok(mut w) = Win::new(Box::new(s), None, &self.ctx, self.scrs.origin()) {
+            (w.scr, w.base, w.behind) = (at, at, behind);
+            self.first_frame(&mut w);
+            // `take_focus` acik panelin odagini alir; menusu acik panel bu yuzden kapanmaz.
+            (self.menu_for, self.menu_was) = (Some(of), was);
+            self.ctx.state.menu = Some(at);
+            take_focus(w.hwnd);
+            self.opened = Some(Instant::now());
+            self.wins.push(w);
+        }
+        self.scrs.fit(&mut self.ctx);
+        self.changed();
+    }
+
+    /// `back`: odak menuden onceki pencereye donsun.
+    fn close_menu(&mut self, back: bool) {
+        let Some(n) = self.wins.iter().position(|w| w.menu && !w.closing()) else { return };
+        self.wins[n].close();
+        (self.menu_for, self.ctx.state.menu) = (None, None);
+        // Baska yere tiklandiysa odaga dokunma.
+        if back && !self.menu_was.is_invalid() && unsafe { GetForegroundWindow() } == self.wins[n].hwnd {
+            let _ = unsafe { SetForegroundWindow(self.menu_was) };
+        }
+        self.changed();
+    }
+
+    fn menu_pick(&mut self, n: usize) {
+        let of = self.menu_for.take();
+        self.close_menu(true);
+        match of {
+            Some(MenuFor::Widget(k)) => self.widget_pick(k, n),
+            Some(MenuFor::App(k)) => self.app_pick(&k, n),
+            Some(MenuFor::Entry(name, target)) => self.entry_pick(&name, &target, n),
+            Some(MenuFor::Main) => self.main_pick(n),
+            Some(MenuFor::Dock) => match n {
+                1 => self.act(Action::DockHide),
+                2 => self.change(|c| c.zoom = if c.zoom > 1.01 { 1.0 } else { 1.6 }),
+                3 => self.act(Action::Panel(Panel::Style)),
+                _ => self.act(Action::Panel(Panel::Settings)),
+            },
+            Some(MenuFor::Bin) if n == 1 => self.act(Action::OpenBin),
+            Some(MenuFor::Bin) => self.act(Action::EmptyBin),
+            None => {}
+        }
+    }
+
+    /// Pencerenin ilk karesini hemen cizer ki gorunur olsun ve odagi alabilsin.
+    fn first_frame(&mut self, w: &mut Win) {
+        if let Some(b) = &mut w.behind {
+            std::mem::swap(&mut self.ctx.back, b);
+        }
+        w.frame(&self.ctx, self.scrs.origin(), &mut self.text, 1.0 / 60.0);
+        if let Some(b) = &mut w.behind {
+            std::mem::swap(&mut self.ctx.back, b);
+        }
     }
 
     /// Baslat menusunde ya da aramada bir uygulamaya sag tiklandi.
@@ -3705,7 +4376,14 @@ impl App {
             m.item(4, if old.is_some() { "Dock'tan kaldır" } else { "Dock'a sabitle" }, false);
         }
         m.item(5, "Kaldır (Windows ayarları açılır)", false);
-        match m.show(self.owner()) {
+        self.show_menu(m, MenuFor::Entry(name.into(), target.into()));
+    }
+
+    fn entry_pick(&mut self, name: &str, target: &str, n: usize) {
+        let path = apps::real_path(target);
+        let pin = apps::pin_entry(name, target);
+        let old = pin.as_ref().and_then(|n| self.ctx.cfg.pins.iter().flatten().find(|p| p.key == n.key)).map(|p| p.key.clone());
+        match n {
             1 => self.act(Action::Launch(target.into())),
             2 => {
                 self.close_panel();
@@ -3758,7 +4436,11 @@ impl App {
         m.item(7, "Windows ile başlat", auto);
         m.line();
         m.item(9, "Buğu'yu kapat", false);
-        match m.show(self.core) {
+        self.show_menu(m, MenuFor::Main);
+    }
+
+    fn main_pick(&mut self, n: usize) {
+        match n {
             1 => self.act(Action::Panel(Panel::Launcher)),
             2 => self.act(Action::Panel(Panel::System)),
             3 => self.act(Action::Panel(Panel::Quick)),
@@ -3782,7 +4464,7 @@ impl App {
             17 => self.act(Action::ReadScreen),
             18 => self.act(Action::ToggleLyrics),
             6 => self.change(|c| c.hide_taskbar = !c.hide_taskbar),
-            7 => status::set_autostart(!auto),
+            7 => status::set_autostart(!status::autostart()),
             8 => self.act(Action::ToggleNotes),
             9 => self.quit = true,
             _ => {}
@@ -3959,6 +4641,7 @@ fn tap(keys: &[VIRTUAL_KEY]) {
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
                 wVk: k,
+                dwExtraInfo: keys::OURS,
                 dwFlags: if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) },
                 ..Default::default()
             },
@@ -3995,50 +4678,42 @@ fn parse_key(s: &str) -> Option<(HOT_KEY_MODIFIERS, u32)> {
     (m.0 != 0 || f_key).then_some((m, vk?))
 }
 
-struct Menu(HMENU);
+/// Acilacak menunun satirlari
+struct Menu(Vec<ui::menu::Item>);
 
 impl Menu {
     fn new() -> Self {
-        Self(unsafe { CreatePopupMenu() }.unwrap_or_default())
+        Self(Vec::new())
     }
     fn item(&mut self, id: usize, text: &str, checked: bool) {
-        unsafe {
-            let f = if checked { MF_STRING | MF_CHECKED } else { MF_STRING };
-            let _ = AppendMenuW(self.0, f, id, &HSTRING::from(text));
-        }
+        self.0.push(ui::menu::Item { id, text: text.into(), checked });
     }
     fn line(&mut self) {
-        unsafe {
-            let _ = AppendMenuW(self.0, MF_SEPARATOR, 0, PCWSTR::null());
-        }
-    }
-    fn show(self, owner: HWND) -> i32 {
-        unsafe {
-            let mut p = POINT::default();
-            let _ = GetCursorPos(&mut p);
-            // Menu, disina tiklaninca kapansin diye sahibi one gelmeli.
-            let was = GetForegroundWindow();
-            let _ = SetForegroundWindow(owner);
-            let r = TrackPopupMenu(self.0, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, None, owner, None).0;
-            let _ = DestroyMenu(self.0);
-            // Yazi yazilan pencere odagini geri alsin; baska yere tiklandiysa dokunma.
-            if was != owner && !was.is_invalid() && GetForegroundWindow() == owner {
-                let _ = SetForegroundWindow(was);
-            }
-            r
-        }
+        self.item(0, "", false);
     }
 }
 
-/// Sag tik menuleri koyu olsun. Belgelenmemis ama yaygin kullanilan bir islev; yoksa menu acik renk kalir.
-fn dark_menus() {
+/// Acik menu neye ait?
+enum MenuFor {
+    Widget(ui::widgets::Kind),
+    App(String),
+    Entry(String, String),
+    Main,
+    /// Dock'un ayraci
+    Dock,
+    Bin,
+}
+
+/// Pencereyi one alir ve klavyeyi ona verir.
+fn take_focus(h: HWND) {
     unsafe {
-        if let Ok(m) = LoadLibraryW(w!("uxtheme.dll")) {
-            if let Some(f) = GetProcAddress(m, windows::core::PCSTR(135 as *const u8)) {
-                let f: unsafe extern "system" fn(i32) -> i32 = std::mem::transmute(f);
-                f(2);
-            }
+        let _ = SetForegroundWindow(h);
+        if GetForegroundWindow() != h {
+            // Windows odagi yalnizca son girdiyi alan programa verir; bos bir tus bunu saglar.
+            tap(&[VIRTUAL_KEY(0xE8)]);
+            let _ = SetForegroundWindow(h);
         }
+        let _ = SetFocus(Some(h));
     }
 }
 

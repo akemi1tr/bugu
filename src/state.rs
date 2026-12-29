@@ -63,6 +63,31 @@ pub struct Volume {
     pub muted: bool,
 }
 
+/// Dock simgesinin sag ustundeki isaret
+#[derive(Clone, PartialEq)]
+pub enum Badge {
+    Count(u32),
+    /// Uygulamanin kendi verdigi, kirmizi olmayan isaret (cevrimici, sessizde...)
+    Picture(Arc<Pixmap>),
+}
+
+/// Uygulamanin gorev cubuguna bildirdikleri
+#[derive(Clone, Default, PartialEq)]
+pub struct Mark {
+    pub badge: Option<Badge>,
+    /// Suren isin ne kadari bitti, 0..1
+    pub done: Option<f32>,
+    pub busy: bool,
+    pub stuck: bool,
+}
+
+/// Bilgisayarda bulunan kablosuz donanim
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct Radios {
+    pub wifi: bool,
+    pub bluetooth: bool,
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Net {
     Wifi,
@@ -472,6 +497,19 @@ pub struct State {
     pub battery: Option<Battery>,
     pub volume: Option<Volume>,
     pub net: Net,
+    pub radios: Radios,
+    /// Kullanicinin Windows gorev cubugu kendiliginden gizleniyor mu?
+    pub auto_bar: bool,
+    /// Acik panel ve ekrani
+    pub panel: Option<(Panel, usize)>,
+    /// Sag tik menusu hangi ekranda acik?
+    pub menu: Option<usize>,
+    /// Uygulama anahtari -> bildirim sayisi ve ilerleme
+    pub marks: std::collections::HashMap<String, Mark>,
+    /// Bir pencere bu ekranin dock'una akiyor ya da oradan cikiyor
+    pub genie: Option<usize>,
+    /// Cop kutusunun o anki simgesi (dolu ya da bos)
+    pub bin: Option<Arc<Pixmap>>,
     pub clock: Clock,
     pub sys: Sys,
     pub entries: Arc<Vec<Entry>>,
@@ -563,6 +601,13 @@ impl Default for State {
             battery: None,
             volume: None,
             net: Net::Off,
+            radios: Radios::default(),
+            auto_bar: false,
+            panel: None,
+            menu: None,
+            marks: Default::default(),
+            genie: None,
+            bin: None,
             clock: Clock::default(),
             sys: Sys::default(),
             entries: Arc::default(),
@@ -622,6 +667,8 @@ pub struct Ctx {
     pub fit: f32,
     /// O ekranin ustu dolu: bar ve panelleri dock'un hizasinda, sag altta durur.
     pub low: bool,
+    /// O ekranda buyuk pencere var ve ustunde siyah serit duruyor.
+    pub strip: bool,
     /// O an cizilen ekranin sirasi; 0 = ana ekran
     pub at: usize,
     pub now: Instant,
@@ -638,6 +685,7 @@ impl Ctx {
             scale: 1.0,
             fit: 1.0,
             low: false,
+            strip: false,
             at: 0,
             now: Instant::now(),
         }
@@ -649,8 +697,16 @@ impl Ctx {
         self.cfg.decor.kind(t.year as i32, t.month, t.day)
     }
 
+    /// Dock ve alttaki cubuk kullanilmayinca saklansin mi?
+    pub fn hides(&self) -> bool {
+        match self.cfg.dock_hide {
+            0 => self.state.auto_bar,
+            n => n == 1,
+        }
+    }
+
     pub fn glass(&self) -> Glass {
-        Glass { tint: self.cfg.tint, dye: crate::theme::vivid(self.cfg.accent), shadow: self.cfg.shadow, clear: self.cfg.clear }
+        Glass { tint: self.cfg.tint, dye: crate::theme::vivid(self.cfg.accent), shadow: self.cfg.shadow, clear: self.cfg.clear, lens: self.cfg.lens, bezel: self.cfg.bezel, blur: self.cfg.blur, split: self.cfg.split, shine: self.cfg.shine, bold: false, adapt: self.cfg.adapt, color: self.cfg.color }
     }
 }
 
@@ -760,7 +816,23 @@ pub enum Action {
     SetAppVolume(String, f32),
     ToggleAppMute(String),
     Screenshot,
-    WindowsQuick,
+    /// Butun pencereleri indir / geri getir
+    ShowDesktop,
+    /// Sag tik menusunden secilen satir
+    MenuPick(usize),
+    MenuClose,
+    /// Dock'un boyu; `true` = birakildi, kaydet
+    DockSize(f32, bool),
+    /// Dock'taki ayracin menusu
+    DockMenu,
+    /// Dock gizlensin / gizlenmesin
+    DockHide,
+    OpenBin,
+    BinMenu,
+    /// Bu dosyalari cop kutusuna at
+    Recycle(Vec<String>),
+    /// Ayar panelinde kaydirici cekiliyor: ekranda goster, dosyaya yazma
+    TrySetting(usize, usize, i32),
     Power(Power),
     /// Windows'un kendi baslat menusu
     Start,

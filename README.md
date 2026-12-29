@@ -12,8 +12,12 @@ kapatınca eski görünüm geri döner.
 
 ## Neler var
 
-- **Dock:** simgeleri sürükleyerek sırala, sabitle, kaldır; üstüne dosya bırak, o uygulamayla açılsın. İki ekranda da durur
-- **Dinamik ada:** çalan müzik, şarkı sözleri, sayaç, dosya rafı ve bildirimler
+- **Dock:** simgeleri sürükleyerek sırala, sabitle, kaldır; üstüne dosya bırak, o uygulamayla açılsın; aradaki çizgiden boyutlandır, sonunda çöp kutusu. İki ekranda da durur
+- **Sıvı cam:** kenarları arkasını büken gerçek cam; kırılma, bulanıklık, ışık ve saydamlık ayarlanır
+- **Kendiliğinden gizlenme:** Windows çubuğun gizleniyorsa dock da gizlenir; sağ alt köşe masaüstünü gösterir
+- **Bildirim ve ilerleme:** uygulamanın okunmamış sayısı kırmızı, indirmesi çubuk olarak dock simgesinde
+- **Cin lambası efekti:** küçülen pencere macOS'taki gibi dock'taki simgesine akar
+- **Dinamik ada:** üstüne gelince açılır; çalan müzik, şarkı sözleri, sayaç, dosya rafı ve bildirimler
 - **Ses paneli:** ana ses, mikrofon ve her uygulama için ayrı ses; mikrofonu uygulama başına kapatma
 - **Sistem paneli:** hangi program ne kadar işlemci ve RAM kullanıyor, tek tıkla kapatma
 - **Hızlı arama:** uygulama, dosya ve hesap makinesi
@@ -107,6 +111,9 @@ Ardından 3. adımı tekrarla. Ayarların silinmez.
 
 | Tuş | İş |
 | --- | --- |
+| Win | Başlat menüsü |
+| Win + A | Hızlı ayarlar |
+| Win + S | Hızlı arama |
 | Ctrl + Boşluk | Hızlı arama |
 | Ctrl + Shift + Boşluk | Sistem paneli |
 | Win + Ctrl + Y | Ekrandaki yazıyı kopyala |
@@ -146,4 +153,8 @@ Testler: `cargo test`
 ## Teşekkür
 
 Yazı tipi Urbanist (OFL), simgeler Phosphor (MIT); lisansları [`lisanslar`](lisanslar) klasöründe.
+Camın kırılma hesabı [Kyant/AndroidLiquidGlass](https://github.com/Kyant0/AndroidLiquidGlass) ve
+[shuding/liquid-glass](https://github.com/shuding/liquid-glass) incelenerek yazıldı.
+Cin lambası efektinin yöntemi [Ciechan/BCGenieEffect](https://github.com/Ciechan/BCGenieEffect) ve
+[crafter-station/Muelle](https://github.com/crafter-station/Muelle) incelenerek yazıldı.
 Hava durumu verisi Open-Meteo.com (CC BY 4.0), şarkı sözleri lrclib.net.

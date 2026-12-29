@@ -162,7 +162,7 @@ impl Surface for Card {
                 }
                 let mut x = q.x + 9.0;
                 if let Some(i) = &self.data.icon {
-                    c.image(i.as_ref().as_ref(), Rect::new(x, q.y + 6.5, 15.0, 15.0), 0.0);
+                    c.picture(i, Rect::new(x, q.y + 6.5, 15.0, 15.0));
                     x += 21.0;
                 }
                 let room = q.x + q.w - x - if hot.is_some() { 30.0 } else { 9.0 };
@@ -177,7 +177,7 @@ impl Surface for Card {
                 if !w.live {
                     let z = 44.0 * self.k;
                     match &self.data.icon {
-                        Some(i) => c.image(i.as_ref().as_ref(), Rect::new(t.cx() - z / 2.0, t.cy() - z / 2.0, z, z), 0.0),
+                        Some(i) => c.picture(i, Rect::new(t.cx() - z / 2.0, t.cy() - z / 2.0, z, z)),
                         None => c.icon(Icon::App, (t.cx(), t.cy()), z, WHITE.a(0.5)),
                     }
                 }

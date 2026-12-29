@@ -19,8 +19,11 @@ impl Target {
         HWND(self.0 as *mut _)
     }
     pub fn post(self, msg: u32) {
+        self.post_with(msg, 0);
+    }
+    pub fn post_with(self, msg: u32, w: usize) {
         unsafe {
-            let _ = PostMessageW(Some(self.hwnd()), msg, WPARAM(0), LPARAM(0));
+            let _ = PostMessageW(Some(self.hwnd()), msg, WPARAM(w), LPARAM(0));
         }
     }
 }
