@@ -384,9 +384,7 @@ impl Surface for Start {
 
     fn paint(&mut self, ctx: &Ctx, c: &mut Canvas) {
         let r = Self::panel(ctx);
-        // Yazi dolu bir panel; arkadaki sayfanin yazilari icinden gorunup karismasin.
-        let glass = Glass { clear: 0.0, ..panel_glass(ctx) };
-        c.glass(r, 24.0, &ctx.back, &glass);
+        c.glass(r, 24.0, &ctx.back, &glass(ctx));
         self.find.paint_head(ctx, c, r);
         c.fill(Rect::new(r.x + 16.0, r.y + HEAD - 3.0, r.w - 32.0, 1.0), 0.0, WHITE.a(0.10));
         if self.find.typing() {
@@ -396,6 +394,16 @@ impl Surface for Start {
         }
         self.paint_foot(ctx, c, r);
     }
+}
+
+/// Saydamlik ayarinin ne kadari baslat menusune gecer? Az: arkasi hafifce secilsin ama
+/// yazi dolu bir panel, arkadaki sayfanin yazilari karismasin.
+const CLEAR: f32 = 0.15;
+
+fn glass(ctx: &Ctx) -> Glass {
+    // Not kutusunun ustune gelince saydam olmaz, notlar icinden okunurdu.
+    let clear = if ctx.state.notes.open { 0.0 } else { ctx.cfg.clear * CLEAR };
+    Glass { clear, ..panel_glass(ctx) }
 }
 
 #[cfg(test)]
@@ -422,6 +430,18 @@ mod tests {
             now: std::time::Instant::now(),
         }
     }
+
+    #[test]
+    fn menu_hafif_saydam() {
+        let mut x = ctx(3, 0);
+        x.cfg.clear = 0.0;
+        assert_eq!(glass(&x).clear, 0.0, "ayar kapaliysa buzlu cam kalir");
+        x.cfg.clear = 0.9;
+        assert!((0.08..0.16).contains(&glass(&x).clear), "{}", glass(&x).clear);
+        x.state.notes.open = true;
+        assert_eq!(glass(&x).clear, 0.0, "notlar menunun icinden okunmasin");
+    }
+
     fn launched(a: Option<Action>) -> String {
         match a {
             Some(Action::Launch(t)) => t,
