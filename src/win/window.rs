@@ -215,6 +215,9 @@ impl Win {
             // Dock'a basmak calistigin pencerenin odagini calmasin.
             ex |= WS_EX_NOACTIVATE;
         }
+        if surf.passive() {
+            ex |= WS_EX_TRANSPARENT;
+        }
         let b = surf.bounds(ctx);
         let life = Appear::new(match panel {
             // Baslat menusu dock'tan yukari cikar.

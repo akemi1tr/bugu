@@ -9,6 +9,8 @@ use crate::date;
 use crate::state::{Action, Battery, Ctx, Net, Panel};
 use crate::text::Weight;
 use crate::weather;
+use std::sync::Arc;
+use tiny_skia::Pixmap;
 
 const SIDE: f32 = 12.0;
 /// Mikrofon, kamera ve susturulmus mikrofonun renkleri; adada da ayni.
@@ -16,12 +18,15 @@ pub const MIC: Rgba = Rgba(255, 170, 60, 1.0);
 pub const CAM: Rgba = Rgba(80, 220, 120, 1.0);
 pub const MIC_OFF: Rgba = Rgba(255, 105, 115, 1.0);
 
+/// Sol ustteki yazi: ondeki uygulamanin simgesi ve adi.
 pub struct Active {
     width: Spring,
     fade: Spring,
-    shown: String,
-    /// Simge addan sonra gelebilir; adresi degisince yeniden cizilir.
-    icon: usize,
+    /// Yazinin tamami; masaustune gecince kaybolur.
+    show: Spring,
+    name: String,
+    /// Simge addan sonra gelebilir.
+    icon: Option<Arc<Pixmap>>,
     measured: bool,
 }
 
@@ -30,8 +35,9 @@ impl Active {
         Self {
             width: Spring::new(0.0, 0.3, 0.1),
             fade: Spring::new(1.0, 0.2, 0.0),
-            shown: String::new(),
-            icon: 0,
+            show: Spring::new(0.0, 0.2, 0.0),
+            name: String::new(),
+            icon: None,
             measured: false,
         }
     }
@@ -41,30 +47,53 @@ impl Surface for Active {
     fn bounds(&self, _ctx: &Ctx) -> Rect {
         Rect::new(0.0, 0.0, 300.0, TOP + PILL + PAD + 4.0)
     }
+    /// Windows yeni dosyayi masaustunun sol ustune, tam bu yazinin altina koyar.
+    fn passive(&self) -> bool {
+        true
+    }
     fn changed(&mut self, ctx: &Ctx) -> bool {
-        let icon = ctx.state.active_icon.as_ref().map_or(0, |i| std::sync::Arc::as_ptr(i) as usize);
-        let new = std::mem::replace(&mut self.icon, icon) != icon;
-        if ctx.state.active_name == self.shown {
-            return new;
+        let s = &ctx.state;
+        // Masaustundeyken ad yoktur: yazi dosyalarin onunden cekilir, solarken eski adi tasir.
+        let want = if s.active_name.is_empty() { 0.0 } else { 1.0 };
+        let turned = self.show.target != want;
+        self.show.to(want);
+        if want == 0.0 {
+            return turned;
         }
-        self.shown = ctx.state.active_name.clone();
+        let icon = self.icon.as_ref().map(Arc::as_ptr) != s.active_icon.as_ref().map(Arc::as_ptr);
+        if icon {
+            self.icon = s.active_icon.clone();
+        }
+        if s.active_name == self.name {
+            return turned || icon;
+        }
+        self.name = s.active_name.clone();
         self.measured = false;
-        self.fade.jump(0.0);
-        self.fade.to(1.0);
+        if self.show.x < 0.01 {
+            // Gorunmezken degisen adin boyu kayarak gelmesin.
+            self.width.jump(0.0);
+            self.fade.jump(1.0);
+        } else {
+            self.fade.jump(0.0);
+            self.fade.to(1.0);
+        }
         true
     }
     fn tick(&mut self, ctx: &Ctx, dt: f32) -> bool {
-        self.width.step(dt * ctx.cfg.speed) | self.fade.step(dt * ctx.cfg.speed)
+        let dt = dt * ctx.cfg.speed;
+        self.width.step(dt) | self.fade.step(dt) | self.show.step(dt)
     }
     fn hover(&mut self, _: &Ctx, _: Option<(f32, f32)>) -> bool {
         false
     }
-    fn click(&mut self, _: &Ctx, _: (f32, f32), b: Button) -> Option<Action> {
-        (b == Button::Right).then_some(Action::MainMenu)
+    fn click(&mut self, _: &Ctx, _: (f32, f32), _: Button) -> Option<Action> {
+        None
     }
     fn paint(&mut self, ctx: &Ctx, c: &mut Canvas) {
-        let name = if self.shown.is_empty() { "Masaüstü" } else { &self.shown };
-        let l = c.text.line_fit(name, 13.5 * c.s, Weight::SemiBold, 200.0 * c.s);
+        if self.show.x < 0.01 {
+            return;
+        }
+        let l = c.text.line_fit(&self.name, 13.5 * c.s, Weight::SemiBold, 200.0 * c.s);
         if !self.measured {
             let w = 12.0 + 18.0 + 8.0 + l.width / c.s + 14.0;
             if self.width.x == 0.0 {
@@ -74,15 +103,16 @@ impl Surface for Active {
             self.measured = true;
         }
         let r = Rect::new(SIDE, TOP, self.width.x, PILL);
-        c.glass(r, PILL / 2.0, &ctx.back, &ctx.glass());
-        edge(c, Rect::new(0.0, 0.0, r.x + r.w, TOP));
-        c.with_alpha(self.fade.x, |c| {
-            let q = Rect::new(r.x + 12.0, r.cy() - 9.0, 18.0, 18.0);
-            match &ctx.state.active_icon {
-                Some(i) if !self.shown.is_empty() => c.image(i.as_ref().as_ref(), q, 0.0),
-                _ => c.icon(Icon::App, (q.cx(), q.cy()), 17.0, WHITE.a(0.9)),
-            }
-            c.draw(&l, r.x + 38.0, r.cy(), WHITE.a(0.95));
+        c.with_alpha(self.show.x, |c| {
+            c.glass(r, PILL / 2.0, &ctx.back, &ctx.glass());
+            c.with_alpha(self.fade.x, |c| {
+                let q = Rect::new(r.x + 12.0, r.cy() - 9.0, 18.0, 18.0);
+                match &self.icon {
+                    Some(i) => c.image(i.as_ref().as_ref(), q, 0.0),
+                    None => c.icon(Icon::App, (q.cx(), q.cy()), 17.0, WHITE.a(0.9)),
+                }
+                c.draw(&l, r.x + 38.0, r.cy(), WHITE.a(0.95));
+            });
         });
     }
 }
@@ -400,6 +430,33 @@ mod tests {
         let mut cache = Default::default();
         s.paint(c, &mut Canvas::new(&mut px, b.w.ceil() as u32, b.h.ceil() as u32, 1.0, (b.x, b.y), &mut text, &mut cache).unwrap());
         s
+    }
+
+    /// Masaustunde sol ustteki dosyanin onunde hicbir sey kalmaz.
+    #[test]
+    fn ad_masaustunde_cekilir() {
+        let mut c = ctx((1920.0, 1080.0), 4);
+        let mut a = Active::new();
+        let dots = |a: &mut Active, c: &Ctx| {
+            for _ in 0..200 {
+                a.tick(c, 1.0 / 60.0);
+            }
+            let b = a.bounds(c);
+            let mut px = vec![0; (b.w * b.h * 4.0) as usize];
+            let (mut text, mut cache) = (crate::text::Text::new(&[], |_| None), Default::default());
+            a.paint(c, &mut Canvas::new(&mut px, b.w as u32, b.h as u32, 1.0, (b.x, b.y), &mut text, &mut cache).unwrap());
+            px.iter().filter(|v| **v != 0).count()
+        };
+        c.state.active_name = "Tarayıcı".into();
+        assert!(a.changed(&c) && !a.changed(&c));
+        assert!(dots(&mut a, &c) > 0, "uygulamada ad gorunur");
+        c.state.active_name.clear();
+        assert!(a.changed(&c) && !a.changed(&c));
+        assert_eq!(dots(&mut a, &c), 0, "masaustunde hicbir sey cizilmez");
+        c.state.active_name = "Tarayıcı".into();
+        assert!(a.changed(&c), "ayni uygulamaya donunce geri gelir");
+        assert!(dots(&mut a, &c) > 0);
+        assert!(a.passive() && !Status::new().passive(), "ad tiklamayi gecirir, durum cubugu tutar");
     }
 
     #[test]

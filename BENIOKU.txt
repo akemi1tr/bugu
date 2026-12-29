@@ -167,6 +167,8 @@ MASAÜSTÜ SİMGELERİ
   Üst bardaki dört kareli düğme simgeleri tek tıkla gizler, bir daha basınca
   geri getirir. Dosyaların silinmez, yerinden oynamaz. Buğu'yu gizliyken
   kapatırsan: masaüstünde sağ tık > Görünüm > Masaüstü simgelerini göster.
+  Sol üstteki uygulama adı masaüstüne geçince kaybolur. Bir uygulama öndeyken de
+  tıklama içinden geçer, altında kalan dosyayı açabilirsin.
 
 YAPILACAKLAR
   Alttaki satıra yaz, Enter'a bas. Kutucuğa tıkla: bitti.

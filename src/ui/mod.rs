@@ -256,6 +256,10 @@ pub trait Surface {
     fn needs(&mut self, _ctx: &Ctx) -> Option<Action> {
         None
     }
+    /// Yalnizca bilgi mi verir? Oyleyse fareyle isi olmaz, tiklama altindaki pencereye gecer.
+    fn passive(&self) -> bool {
+        false
+    }
     /// Her ekranda bir tane mi durur? Digerleri tektir ve ekran degistirir.
     fn each_screen(&self) -> bool {
         false
