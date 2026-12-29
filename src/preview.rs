@@ -150,7 +150,7 @@ pub fn demo(screen: (u32, u32), scale: f32, text: &mut Text) -> (Ctx, Pixmap) {
 fn demo_panels(ctx: &mut Ctx) {
     let icon = |n: usize| ctx.state.apps[n].icon.clone();
     let row = |name: &str, i: Option<Arc<Pixmap>>, cpu, mb: u64, count, system| Proc {
-        key: name.to_lowercase(), name: name.into(), icon: i, cpu, mem: mb << 20, count, pids: Vec::new(), system, asked: false,
+        key: name.to_lowercase(), name: name.into(), icon: i, cpu, mem: mb << 20, count, pids: Vec::new(), system, ..Default::default()
     };
     let rows = vec![
         row("Tarayıcı", icon(1), 6.4, 2140, 23, false),
@@ -165,7 +165,7 @@ fn demo_panels(ctx: &mut Ctx) {
     let wave = |a: f32, b: f32| (0..HISTORY).map(|i| a + b * ((i as f32 * 0.4).sin() * (i as f32 * 0.13).cos())).collect();
     ctx.state.sys = Sys {
         cpu: 14.0, mem_used: 9 << 30, mem_total: 16 << 30, own_mem: 0, own_cpu: 0.0,
-        rows, cpu_hist: wave(24.0, 20.0), mem_hist: wave(56.0, 5.0),
+        rows, cpu_hist: wave(24.0, 20.0), mem_hist: wave(56.0, 5.0), ..Default::default()
     };
     let names = ["Steam", "Stüdyo", "Sistem Bilgisi", "Fotoğraf Stüdyosu"];
     ctx.state.entries = Arc::new(
@@ -394,7 +394,7 @@ pub fn main() {
             c.cfg.scene = "Kutup Işığı".into();
             let tone = crate::scene::Tone { dark: c.cfg.tint, accent: c.cfg.accent };
             c.state.walls = crate::scene::Scene::ALL.iter().map(|s| Arc::new(Pixmap::from_vec(s.0.render(167, 94, &tone), IntSize::from_wh(167, 94).unwrap()).unwrap())).collect();
-            c.state.clips = ["#C4A0FF", "https://github.com", "Akşam yedide kapıda ol", "fn main() {\n    println!(\"selam\");\n}", "Toplantı notları: bütçe, takvim, sorumlular"].map(String::from).to_vec();
+            c.state.clips = ["#C4A0FF", "https://github.com", "Akşam yedide kapıda ol", "fn main() {\n    println!(\"selam\");\n}", "Toplantı notları: bütçe, takvim, sorumlular"].map(|t| crate::state::Kept { what: crate::state::Clip::Text(t.into()), at: Instant::now(), app: String::new(), icon: None }).to_vec();
             c.state.talk.has_key = true;
             let say = |me, t: &str| crate::ask::Turn { me, text: t.into() };
             c.state.talk.turns = vec![say(true, "Kutup ışığı nasıl oluşur?"), say(false, "Güneş'ten gelen yüklü parçacıklar Dünya'nın manyetik alanına takılıp kutuplara yönelir.\n\n•  Oksijen yeşil ve kırmızı\n•  Azot mavi ve mor ışır"), say(true, "En iyi nerede görülür?")];

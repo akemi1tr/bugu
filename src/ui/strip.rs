@@ -1,9 +1,14 @@
-//! Buyutulmus pencerenin ustundeki siyah serit. macOS'un menu cubugu gibi boydan boyadir: ada icinde
+//! Buyutulmus pencerenin ustundeki koyu cam serit. macOS'un menu cubugu gibi boydan boyadir: ada icinde
 //! erir, duvar kagidi araya girmez. Yalnizca o ekranda buyuk bir pencere varken gorunur.
 
 use super::{reserved_top, Button, Surface};
-use crate::gfx::{Canvas, Rect, BLACK};
+use crate::gfx::{Canvas, Glass, Rect, Rgba};
 use crate::state::{Action, Ctx};
+
+/// Seridin cami
+pub fn frost(ctx: &Ctx) -> Glass {
+    Glass { tint: Rgba(10, 11, 15, 0.80), clear: 0.42, blur: 0.85, lens: 0.0, shadow: 0.0, shine: 0.0, adapt: false, color: 0.0, ..ctx.glass() }
+}
 
 pub struct Strip;
 
@@ -33,7 +38,8 @@ impl Surface for Strip {
         None
     }
     fn paint(&mut self, ctx: &Ctx, c: &mut Canvas) {
-        c.solid(self.bounds(ctx), 0.0, BLACK);
+        // Duvar kagidinin rengini gecen koyu buzlu cam.
+        c.glass(self.bounds(ctx), 0.0, &ctx.back, &frost(ctx));
     }
 }
 

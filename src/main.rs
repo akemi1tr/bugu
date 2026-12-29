@@ -1,6 +1,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod anim;
+mod art;
 mod ask;
 mod calc;
 mod config;
@@ -21,6 +22,7 @@ mod remind;
 mod scene;
 mod sound;
 mod state;
+mod svg;
 mod text;
 mod theme;
 mod timer;

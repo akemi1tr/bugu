@@ -3,7 +3,7 @@
 
 use super::{dock, edge, mark, Button, Hide, Surface, PAD, PILL, TOP};
 use crate::anim::Spring;
-use crate::gfx::{Canvas, Rect, Rgba, BLACK, WHITE};
+use crate::gfx::{Canvas, Rect, Rgba, WHITE};
 use crate::icons::Icon;
 use crate::date;
 use crate::state::{Action, Battery, Ctx, Net, Panel};
@@ -18,13 +18,11 @@ pub const MIC: Rgba = Rgba(255, 170, 60, 1.0);
 pub const CAM: Rgba = Rgba(80, 220, 120, 1.0);
 pub const MIC_OFF: Rgba = Rgba(255, 105, 115, 1.0);
 
-/// Yazilarin zemini: cam, siyah seridin ustunde ise seridin kendisi.
+/// Yazilarin zemini.
 fn plate(ctx: &Ctx, c: &mut Canvas, r: Rect) {
-    if ctx.strip {
-        c.solid(r, PILL / 2.0, BLACK);
-    } else {
-        c.glass(r, PILL / 2.0, &ctx.back, &ctx.glass());
-    }
+    // Koyu seridin ustunde de camdir; yazi beyaz kalsin diye arkaya gore donmez.
+    let g = ctx.glass();
+    c.glass(r, PILL / 2.0, &ctx.back, &if ctx.strip { crate::gfx::Glass { adapt: false, shadow: 0.0, ..g } } else { g });
 }
 
 /// Sol ustteki yazi: ondeki uygulamanin simgesi ve adi.
@@ -383,7 +381,7 @@ impl Surface for Status {
                 Part::Desk => c.icon(Icon::Grid, m, 17.0, if s.desk_icons { ink } else { WHITE.a(0.4) }),
                 Part::Weather => {
                     if let Some(((icon, col), l)) = &sky {
-                        c.icon(*icon, (q.x + 18.0, q.cy()), 18.0, *col);
+                        c.sky(*icon, (q.x + 18.0, q.cy()), 19.0, *col);
                         c.draw(l, q.x + 31.0, q.cy(), WHITE);
                     }
                 }
@@ -406,15 +404,8 @@ impl Surface for Status {
                 }
                 Part::Battery => {
                     let b = s.battery.unwrap();
-                    let i = match b {
-                        b if b.charging => Icon::BatCharge,
-                        b if b.percent > 80 => Icon::BatFull,
-                        b if b.percent > 50 => Icon::BatHigh,
-                        b if b.percent > 20 => Icon::BatMid,
-                        _ => Icon::BatLow,
-                    };
                     let k = if b.percent <= 20 && !b.charging { Rgba(255, 120, 120, 1.0) } else { ink };
-                    c.icon(i, (q.x + 17.0, q.cy()), 19.0, k);
+                    c.battery((q.x + 17.0, q.cy()), 21.0, b.percent, b.charging, k);
                     if let Some(l) = &bat {
                         c.draw(l, q.x + 32.0, q.cy(), k);
                     }

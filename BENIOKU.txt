@@ -20,9 +20,9 @@ KAPATMA
 
 KISAYOLLAR
   Ctrl + Boşluk           Hızlı arama
-  Ctrl + Shift + Boşluk   Sistem paneli (ne ne kadar kullanıyor)
+  Ctrl + Shift + Boşluk   Görev yöneticisi
   Win + Ctrl + Y          Ekrandaki yazıyı kopyala
-  Win + Alt + V           Pano geçmişi
+  Win + V, Win + Alt + V  Pano geçmişi
   Win + Alt + A           Ekrandan yer seç, yapay zekaya sor
   Win + Alt + C           Ekrandan renk al
   Win + Ctrl + T          Öndeki pencereyi hep üstte tut / bırak
@@ -56,7 +56,7 @@ DOCK'UN ÇİZGİSİ VE ÇÖP KUTUSU
 BİLDİRİM SAYISI VE İLERLEME
   Okunmamış mesajlar simgenin sağ üstünde kırmızı görünür: uygulama sayıyı yazıyorsa sayı,
   yazmıyorsa nokta. İndirme gibi işler simgenin altında çubuk olarak dolar.
-  Sayı, Windows'un bildirim merkezinde bekleyenlerden çıkar (son bir gün); uygulamayı öne
+  Sayı, Buğu açıkken gelen Windows bildirimlerinden çıkar, eskiler sayılmaz; uygulamayı öne
   getirince sıfırlanır. Bildirimin içeriği okunmaz. Bildirimler kapalıysa sayı da çıkmaz.
   Uygulama kendi işaretini koyuyorsa (Discord'un sayısı gibi) o görünür.
   Bütün simgeler aynı yuvarlak karede dursun istersen: Ayarlar > Görünüm >
@@ -207,10 +207,22 @@ YAPAY ZEKA
   "Kendi": Ollama gibi bilgisayarında çalışan bir servis; dışarı bir şey gitmez.
 
 PANO GEÇMİŞİ
-  Win + Alt + V. Son 50 kopyaladığın yazı durur; yazarak ara, Enter'a bas,
-  çalıştığın yere yapışır. Yalnızca bellektedir, Buğu kapanınca silinir. Parola
+  Win + V ya da Win + Alt + V. Son 50 kopyaladığın yazı, ekran görüntüsü ve
+  dosya durur; yazarak ara, Enter'a bas, çalıştığın yere yapışır. Yalnızca bellektedir, Buğu kapanınca silinir. Parola
   yöneticilerinin gizli işaretlediği yazılar alınmaz.
   İstemezsen: Ayarlar > Ada ve araçlar > Pano geçmişi.
+
+GÖREV YÖNETİCİSİ
+  Ctrl + Shift + Boşluk. Üstte açık uygulamalar, altta arka plan işlemleri.
+  Grafiğin üstünden canlı, 1 saat, 24 saat, 7 gün ya da 30 gün seçilir. Ağ geçmişi
+  Windows'un kendi kaydından gelir; işlemci, RAM ve ekran kartını Buğu açıkken
+  dakikada bir yazar (gecmis.txt, yalnızca bu bilgisayarda).
+  İstemezsen: Ayarlar > Araçlar > Kullanım geçmişi.
+
+DOCK'TAKİ PENGUEN
+  Dock'un üstünde gezer; kışın karla oynar, kartopu atar, sıkılınca uyur. Fareyle
+  karı süpür, kara tıkla savrulsun, penguene tıkla sevinsin.
+  İstemezsen: Ayarlar > Parçalar > Dock'ta penguen.
 
 EKRANDAN RENK ALMA
   Win + Alt + C. Büyüteçle gez, tıkla; rengin kodu (#C4A0FF gibi) kopyalanır.
@@ -321,7 +333,7 @@ AYAR DOSYASI
   dock_gizlen         windows, evet ya da hayir
   ada_ustune_gelince  hayir yaparsan ada tıklayınca açılır
   masaustu_kosesi     hayir yaparsan sağ alt köşe kapanır
-  windows_tuslari     hayir yaparsan Win, Win+A, Win+S ve ses tuşları Windows'un kalır
+  windows_tuslari     hayir yaparsan Win, Win+A, Win+S, Win+V ve ses tuşları Windows'un kalır
   vurgu_rengi         tiklerin ve çizgilerin rengi
   animasyon_hizi      100 normal, 200 iki kat hızlı
   ada_stili           mac ya da cam
@@ -331,6 +343,8 @@ AYAR DOSYASI
   odak_dakika = 25    mola_dakika = 5
   uygulamada_gizlen   hayir yaparsan üst bar hep üstte durur, sağ alta inmez
   oyun_otomatik       evet yaparsan oyun modu kendiliğinden açılır
+  kullanim_gecmisi    hayir yaparsan kullanım geçmişi yazılmaz
+  penguen             hayir yaparsan dock'ta penguen gezmez
   sarki_sozleri       evet yaparsan sözler açık adada akar
   soz_efekti          kendiliginden, sakin, pop, sert
   mikrofon_uyarisi    hayir yaparsan mikrofon ve kamera takip edilmez
@@ -355,5 +369,5 @@ KAYNAK KOD
   Derleme: cargo build --release   (Rust: https://rustup.rs, Windows'ta kurarken
   istediği Visual Studio derleme araçlarıyla birlikte)
 
-Yazı tipi Urbanist (OFL), simgeler Phosphor (MIT). Metinleri lisanslar klasöründe.
+Yazı tipi Urbanist (OFL), metni lisanslar klasöründe. Simgeler Buğu'nun kendi çizimi.
 Hava durumu verisi: Open-Meteo.com (CC BY 4.0). Şarkı sözleri: lrclib.net.

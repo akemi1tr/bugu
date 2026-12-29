@@ -56,7 +56,7 @@ impl Page for Glance {
         match &s.weather {
             Some(w) => {
                 let (i, k) = weather::look(w.code, w.day);
-                c.icon(i, (q.x + 26.0, q.cy()), 30.0, k);
+                c.sky(i, (q.x + 26.0, q.cy()), 30.0, k);
                 let l = c.text.line(&weather::degrees(w.temp), 21.0 * c.s, Weight::Bold);
                 c.draw(&l, q.x + 48.0, q.cy(), WHITE);
                 let x = q.x + 56.0 + l.width / c.s;
@@ -67,7 +67,7 @@ impl Page for Glance {
                 }
             }
             None => {
-                c.icon(Icon::CloudSun, (q.x + 26.0, q.cy()), 24.0, WHITE.a(0.6));
+                c.sky(Icon::CloudSun, (q.x + 26.0, q.cy()), 24.0, WHITE.a(0.6));
                 let t = if ctx.cfg.city.is_none() { "Şehrini seç" } else { "Bakılıyor…" };
                 c.label_fit(t, q.x + 48.0, q.cy(), 12.5, Weight::SemiBold, WHITE.a(0.8), q.w - 56.0);
             }

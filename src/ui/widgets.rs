@@ -348,7 +348,7 @@ impl Card {
                     return center(c, t, r.cx(), r.cy() + 8.0, 13.0, Weight::Medium, WHITE.a(0.7));
                 };
                 let (i, k) = weather::look(w.code, w.day);
-                c.icon(i, (r.x + 42.0, r.y + 40.0), 46.0, k);
+                c.sky(i, (r.x + 42.0, r.y + 40.0), 46.0, k);
                 let l = c.text.line(&weather::degrees(w.temp), 34.0 * c.s, Weight::Bold);
                 c.draw(&l, r.x + 74.0, r.y + 38.0, WHITE);
                 let x = r.x + 84.0 + l.width / c.s;
@@ -361,7 +361,7 @@ impl Card {
                     let x = r.x + 10.0 + (n as f32 + 0.5) * step;
                     center(c, date::SHORT[d.weekday as usize % 7], x, r.y + 91.0, 11.5, Weight::SemiBold, WHITE.a(0.66));
                     let (i, k) = weather::look(d.code, true);
-                    c.icon(i, (x, r.y + 112.0), 20.0, k);
+                    c.sky(i, (x, r.y + 112.0), 20.0, k);
                     center(c, &weather::degrees(d.hi), x, r.y + 133.0, 12.5, Weight::Bold, WHITE);
                     center(c, &weather::degrees(d.lo), x, r.y + 147.0, 10.5, Weight::Medium, WHITE.a(0.55));
                 }
@@ -509,7 +509,7 @@ impl Card {
                 let (x, y) = (r.cx() - units * h / 2.0, r.y + 20.0);
                 // Acik duvar kagidinda da okunsun diye once genis ve soluk bir golge.
                 for (w, a) in [(h * 0.36, 0.10), (h * 0.22, 0.16)] {
-                    write(c, name, (x, y + 1.5), h, w, crate::gfx::BLACK.a(a));
+                    write(c, name, (x, y + 1.5), h, w, crate::gfx::BLACK.a(a * (1.0 - c.tone())));
                 }
                 write(c, name, (x, y), h, (h * 0.088).max(2.0), WHITE);
                 let wide = |c: &mut Canvas, s: &str, y: f32, size: f32, gap: f32, col: Rgba| {
@@ -517,7 +517,7 @@ impl Card {
                     let w: f32 = v.iter().map(|l| l.width / c.s + gap).sum::<f32>() - gap;
                     let mut x = r.cx() - w / 2.0;
                     for l in &v {
-                        c.draw(l, x, y + 1.0, crate::gfx::BLACK.a(0.45));
+                        c.draw(l, x, y + 1.0, crate::gfx::BLACK.a(0.45 * (1.0 - c.tone())));
                         c.draw(l, x, y, col);
                         x += l.width / c.s + gap;
                     }
@@ -530,7 +530,7 @@ impl Card {
                     let l = c.text.line_fit(t, size * c.s, w, (r.w - 20.0) * c.s);
                     let x = r.cx() - l.width / c.s / 2.0;
                     for (dx, dy) in [(0.0, 1.5), (1.0, 0.5), (-1.0, 0.5)] {
-                        c.draw(&l, x + dx, y + dy, crate::gfx::BLACK.a(0.34 * a));
+                        c.draw(&l, x + dx, y + dy, crate::gfx::BLACK.a(0.34 * a * (1.0 - c.tone())));
                     }
                     c.draw(&l, x, y, WHITE.a(a));
                 };
@@ -668,19 +668,21 @@ impl Surface for Card {
     }
     fn paint(&mut self, ctx: &Ctx, c: &mut Canvas) {
         let r = self.panel();
+        // Masaustunde buyuk ve seyrek duran parcalar: kenar kalin bir mercek gibi kirar, isigi belirgin yansitir.
+        let g = ctx.glass();
+        let g = Glass { lens: g.lens.max(0.9), bezel: g.bezel * 1.5 + 8.0, shine: g.shine.max(1.0), clear: (g.clear + 0.08).min(0.97), split: g.split.max(0.22), blur: g.blur * 0.7, ..g };
         if self.kind.bare() {
             if !ctx.state.board.locked {
                 // Goze gorunmez ama tutulur; yerleri kilitliyken tiklama alttaki masaustune gecer.
                 super::edge(c, r);
             }
             if self.mouse.is_some() && !ctx.state.board.locked {
-                c.outline(r.inset(1.0), 18.0, 1.0, WHITE.a(0.28));
+                c.outline(r.inset(1.0), 33.0, 1.0, WHITE.a(0.28));
             }
+            // Bu ikisi dogrudan duvar kagidina yazilir: cam yok, yazi hep beyaz.
             return self.body(ctx, c, r);
         }
-        let g = ctx.glass();
-        // Pencerelerin altinda durur: arkasi hep duvar kagidi, golge hafif yeter.
-        c.glass(r, 22.0, &ctx.back, &Glass { shadow: g.shadow * 0.6, ..g });
+        c.glass(r, 26.0, &ctx.back, &g);
         self.body(ctx, c, r);
     }
 }
@@ -785,7 +787,7 @@ impl Surface for Gallery {
         old != p.and_then(Self::hit)
     }
     fn key(&mut self, _: &Ctx, k: Key) -> Option<Action> {
-        (k == Key::Esc).then_some(Action::ClosePanel)
+        (k == Key::Esc).then_some(Action::Back)
     }
     fn under(&self, _: &Ctx, p: (f32, f32)) -> u64 {
         mark(&Self::hit(p))
@@ -793,7 +795,11 @@ impl Surface for Gallery {
     fn spots(&self, _: &Ctx) -> Vec<Spot> {
         (0..Kind::ALL.len()).map(Self::tile).chain([Self::lock()]).chain((0..LAYOUTS.len()).map(Self::layout)).map(Spot::button).collect()
     }
-    fn click(&mut self, _: &Ctx, p: (f32, f32), b: Button) -> Option<Action> {
+    fn click(&mut self, ctx: &Ctx, p: (f32, f32), b: Button) -> Option<Action> {
+        let at = Self::panel();
+        if super::backs(ctx, at, at.y + 22.0, p, b) {
+            return Some(Action::Back);
+        }
         if b != Button::Left {
             return None;
         }
@@ -809,7 +815,8 @@ impl Surface for Gallery {
         let hot = self.mouse.and_then(Self::hit);
         let accent = ctx.cfg.accent;
         c.glass(r, 22.0, &ctx.back, &panel_glass(ctx));
-        c.label("Masaüstü widget'ları", r.x + IN + 4.0, r.y + 22.0, 15.0, Weight::Bold, WHITE);
+        let back = super::back(ctx, c, r, r.y + 22.0, self.mouse);
+        c.label("Masaüstü widget'ları", r.x + IN + 4.0 + back, r.y + 22.0, 15.0, Weight::Bold, WHITE);
         for (n, (k, _, name, icon)) in Kind::ALL.into_iter().enumerate() {
             let q = Self::tile(n);
             let on = b.items.iter().any(|w| w.kind == k);
@@ -923,5 +930,59 @@ mod tests {
         assert_eq!(tap(&c, drop_at(r, 5)), Some(Action::SetWater(6)));
         assert!(DAY_NAMES.iter().all(|n| n.chars().all(|l| !letter(l).1.is_empty())), "her harfin cizimi var");
         assert_eq!((speed(2048), speed(3 << 20)), ("2 KB/sn".into(), "3,0 MB/sn".into()));
+    }
+
+    /// `BUGU_RESIM`: 1200x700 BGRA duvar kagidi; ustune widget'lar ve kiyas icin dock cizilir, `.widget` yazar.
+    #[test]
+    #[ignore]
+    fn widget_resmi() {
+        use crate::gfx::{Backdrop, GlassCache};
+        let file = std::env::var("BUGU_RESIM").unwrap();
+        let (w, h) = (1200usize, 700usize);
+        let mut px = std::fs::read(&file).unwrap();
+        let map = tiny_skia::Pixmap::from_vec(px.clone(), tiny_skia::IntSize::from_wh(w as u32, h as u32).unwrap()).unwrap();
+        // Programdaki gibi yarim boyda
+        let mut half = tiny_skia::Pixmap::new(600, 350).unwrap();
+        for (n, o) in half.data_mut().chunks_exact_mut(4).enumerate() {
+            o.copy_from_slice(&map.data()[(n / 600 * 2 * w + n % 600 * 2) * 4..][..4]);
+        }
+        let mut c = Ctx::empty((w as f32, h as f32));
+        (c.cfg.clear, c.cfg.lens, c.cfg.decor, c.cfg.pal) = (0.85, 0.56, crate::ui::decor::Style::Off, false);
+        c.back = Backdrop::new(half);
+        (c.state.clock.hour, c.state.clock.minute, c.state.clock.day, c.state.clock.month, c.state.clock.year) = (19, 24, 29, 12, 2026);
+        let now = std::time::Instant::now();
+        (c.now, c.cfg.lyrics, c.cfg.verse) = (now, true, 1);
+        c.state.media = Some(crate::state::Media { title: "Deneme".into(), artist: "Bugu".into(), art: None, playing: false, pos: 11.6, dur: 100.0, at: now, can_seek: false });
+        let (mut end, mut words) = (0, Vec::new());
+        let t = "Sabaha kadar söyler rüzgar";
+        for (n, w) in t.split_inclusive(' ').enumerate() {
+            end += w.len();
+            words.push(crate::lyrics::Word { end, from: 10.0 + n as f64 * 0.8, to: 10.8 + n as f64 * 0.8 });
+        }
+        c.state.words = crate::state::Words::Lines(std::sync::Arc::new(vec![crate::lyrics::Line { at: 10.0, text: t.into(), words }]));
+        let mut text = crate::text::Text::new(&[], |_| None);
+        let mut all: Vec<Box<dyn Surface>> = vec![Box::new(crate::ui::dock::Dock::new(&c))];
+        for (k, pos) in [(Kind::Clock, (40.0, 40.0)), (Kind::Calendar, (40.0, 200.0)), (Kind::Focus, (420.0, 60.0)), (Kind::Water, (420.0, 260.0)), (Kind::Day, (610.0, 60.0)), (Kind::Lyrics, (610.0, 330.0))] {
+            all.push(Box::new(Card::new(&Widget { kind: k, pos, screen: 0, size: 1 })));
+        }
+        for s in &mut all {
+            s.changed(&c);
+            for _ in 0..200 {
+                s.tick(&c, 0.02);
+            }
+            let b = s.bounds(&c);
+            let (bw, bh) = (b.w.ceil() as usize, b.h.ceil() as usize);
+            let mut buf = vec![0u8; bw * bh * 4];
+            let mut cache = GlassCache::default();
+            s.paint(&c, &mut Canvas::new(&mut buf, bw as u32, bh as u32, 1.0, (b.x.round(), b.y.round()), &mut text, &mut cache).unwrap());
+            for (n, q) in buf.chunks_exact(4).enumerate() {
+                let (x, y) = (b.x as i32 + (n % bw) as i32, b.y as i32 + (n / bw) as i32);
+                if (0..w as i32).contains(&x) && (0..h as i32).contains(&y) {
+                    let i = (y as usize * w + x as usize) * 4;
+                    (0..3).for_each(|j| px[i + j] = (q[j] as u32 + px[i + j] as u32 * (255 - q[3] as u32) / 255).min(255) as u8);
+                }
+            }
+        }
+        std::fs::write(file + ".widget", px).unwrap();
     }
 }

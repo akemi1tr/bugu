@@ -183,7 +183,7 @@ fn echo(c: &mut Canvas, r: Rect, w: &[Word], pos: f64, under: bool, k: &Look) {
         let (x, y) = (r.cx() + p.x + (1.0 - ease) * 10.0, top + p.row as f32 * high);
         c.with_alpha(ease * (1.0 - gone), |c| {
             if k.shade {
-                c.draw(&q, x, y + 1.2, crate::gfx::BLACK.a(0.4));
+                c.draw(&q, x, y + 1.2, crate::gfx::BLACK.a(0.4 * (1.0 - c.tone())));
             }
             c.draw(&q, x, y, col.a(if under { 0.72 } else { 0.86 }));
         });
@@ -201,6 +201,8 @@ fn words(c: &mut Canvas, r: Rect, w: &[Word], low: bool, n: usize, pos: f64, zoo
     let high = size * 1.22;
     let top = r.cy() - high * (rows as f32 - 1.0) / 2.0;
     let light = mix(k.glow, WHITE, 0.45);
+    // Sirasi gelmemis kelime; duvar kagidinin ustunde daha belirgin durmazsa kaybolur.
+    let rest = if k.shade { 0.46 } else { 0.2 };
     let (pop, cool) = match k.mood {
         Mood::Calm => (0.75, 0.85),
         Mood::Pop => (POP, 0.45),
@@ -215,14 +217,14 @@ fn words(c: &mut Canvas, r: Rect, w: &[Word], low: bool, n: usize, pos: f64, zoo
             let (x, y) = (mx - q.width / c.s / 2.0 + dx, my + dy);
             c.with_alpha(a, |c| {
                 if k.shade && col.0 > 120 {
-                    c.draw(&q, x, y + 1.5, crate::gfx::BLACK.a(0.45));
+                    c.draw(&q, x, y + 1.5, crate::gfx::BLACK.a(0.45 * (1.0 - c.tone())));
                 }
                 c.draw(&q, x, y, col);
             });
         };
         if age <= 0.0 {
             if k.mood == Mood::Calm {
-                put(c, 1.0, (0.0, 0.0), 0.2, WHITE);
+                put(c, 1.0, (0.0, 0.0), rest, WHITE);
             }
             continue;
         }
@@ -236,7 +238,7 @@ fn words(c: &mut Canvas, r: Rect, w: &[Word], low: bool, n: usize, pos: f64, zoo
                 let e = u * u * (3.0 - 2.0 * u);
                 glow(c, k, (mx, my), (w.w * 0.7 + size * 0.9).min(most), 0.26 * hot * e);
                 // Boy degismez: kelime durdugu yerde aydinlanir, bir an hafifce yukselir.
-                put(c, 1.0, (0.0, -2.5 * (e * std::f32::consts::PI).sin()), 0.2 + 0.8 * e, mix(WHITE, light, 0.7 * hot));
+                put(c, 1.0, (0.0, -2.5 * (e * std::f32::consts::PI).sin()), rest + (1.0 - rest) * e, mix(WHITE, light, 0.7 * hot));
             }
             Mood::Pop => {
                 let p = settle(u);

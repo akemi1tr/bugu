@@ -3,6 +3,7 @@
 use crate::gfx::{Backdrop, Canvas, GlassCache};
 use crate::state::{Ctx, Panel};
 use crate::text::Text;
+use std::time::{Duration, Instant};
 use crate::ui::{widgets, Appear, Surface};
 use std::cell::RefCell;
 use windows::core::w;
@@ -193,6 +194,12 @@ pub struct Win {
     pub dirty: bool,
     /// Yalnizca camin arkasi degisti
     pub relit: bool,
+    /// Widget'in ustunde bir pencere var: canli okumaya degmez, son hali ya da duvar kagidi yeter.
+    pub covered: bool,
+    /// Tek bir pencere tamamini ortuyor: cizmenin anlami yok.
+    pub buried: bool,
+    /// Cam en son ne zaman ve ne zamandan beri araliksiz yenileniyor?
+    lit: (Instant, Instant),
     /// Not kutusu gibi serbest pencere.
     pub floating: bool,
     /// Dock'un ustundeki pencere onizleme karti.
@@ -270,6 +277,9 @@ impl Win {
             low: widget.is_none() && b.y > ctx.screen.1 / 2.0,
             dirty: true,
             relit: false,
+            covered: widget.is_some(),
+            buried: false,
+            lit: (Instant::now(), Instant::now()),
             on_top: floating != Some(false),
             floating: floating.is_some(),
             card: false,
@@ -299,6 +309,15 @@ impl Win {
         Ok(w)
     }
 
+    pub fn raised(&self) -> bool {
+        self.raised
+    }
+
+    /// Ekranin ustunde duran parca mi (serit, bar, uygulama adi)?
+    pub fn bare(&self) -> bool {
+        !self.low && !self.card && !self.menu && !self.floating && self.panel.is_none() && self.widget.is_none()
+    }
+
     /// Acilis/kapanis hareketinin su anki hali: gorunurluk ve dikey kayma (piksel).
     pub fn pose(&self, ctx: &Ctx) -> (f32, i32) {
         (self.life.alpha(), (self.life.slide() * ctx.scale).round() as i32)
@@ -307,7 +326,7 @@ impl Win {
     /// Camin ekranda kapladigi yer: canli goruntusu okunacak alan. Gorunmuyorsa, cam yoksa ya da
     /// baska pencerelerin altinda duruyorsa yoktur.
     pub fn glass(&self) -> Option<RECT> {
-        if self.away || !self.shown || self.widget.is_some() || !self.on_top || self.life.closing() {
+        if self.away || !self.shown || self.covered || self.widget.is_none() && !self.on_top || self.life.closing() {
             return None;
         }
         let a = self.cache.area?;
@@ -323,7 +342,8 @@ impl Win {
 
     /// Animasyonu ilerletir, gerekiyorsa cizer. Hareket suruyorsa true.
     pub fn frame(&mut self, ctx: &Ctx, screen: (i32, i32), text: &mut Text, dt: f32) -> bool {
-        if self.away {
+        // Gomulu widget'in degisikligi birikir, ustu acilinca cizilir.
+        if self.away || self.buried && self.shown {
             return false;
         }
         let mut moving = self.surf.tick(ctx, dt);
@@ -342,7 +362,15 @@ impl Win {
                 }
             }
         }
-        if std::mem::take(&mut self.relit) && !self.dirty {
+        if self.relit && !self.dirty && self.lit.0.elapsed() < self.pace() {
+            // Arkada video oynuyor: siradaki kareyi bekle, bosuna yeniden kirma.
+            moving = true;
+        } else if std::mem::take(&mut self.relit) && !self.dirty {
+            let now = Instant::now();
+            if now - self.lit.0 > Duration::from_millis(200) {
+                self.lit.1 = now;
+            }
+            self.lit.0 = now;
             if self.relight(ctx, text) {
                 place = true;
                 if self.cache.restless {
@@ -359,13 +387,18 @@ impl Win {
             // Cizim sirasinda baslayan hareket de (ornegin kutunun boyu) devam etsin.
             moving |= self.surf.tick(ctx, 0.0);
             if self.cache.restless {
-                (self.dirty, moving) = (true, true);
+                (self.relit, moving) = (true, true);
             }
         }
         if place {
             self.present(alpha, (dy * ctx.scale).round() as i32);
         }
         moving
+    }
+
+    /// Cam en sik ne arayla yenilensin? Ilk anda hizli tepki verir, suren harekette saniyede otuz yeter.
+    fn pace(&self) -> Duration {
+        Duration::from_millis(if self.lit.0 - self.lit.1 > Duration::from_millis(1200) { 31 } else { 12 })
     }
 
     /// Pencere yerinde ve ayni boydaysa yalnizca cami yeniler.

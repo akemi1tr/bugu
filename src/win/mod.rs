@@ -3,6 +3,7 @@
 mod apps;
 mod ask;
 mod band;
+mod clip;
 mod desk;
 mod game;
 mod gear;
@@ -16,6 +17,8 @@ mod media;
 mod mixer;
 mod net;
 mod ocr;
+mod past;
+mod perf;
 mod pointer;
 mod privacy;
 mod sampler;
@@ -116,8 +119,10 @@ const M_MINI: u32 = WM_APP + 32;
 const M_MARK: u32 = WM_APP + 34;
 /// Simgesinden cikan pencere yerine oturdu, simdi gercekten acilsin
 const M_BACK: u32 = WM_APP + 33;
-/// Cop kutusu simgesinin anahtari; hicbir exe adina benzemez.
-const BIN: &str = "cop kutusu";
+/// Panodan okunan kayit geldi
+const M_CLIP: u32 = WM_APP + 35;
+/// Kullanim gecmisi hazir
+const M_HIST: u32 = WM_APP + 36;
 
 const T_CLOCK: usize = 1;
 const T_MEDIA: usize = 2;
@@ -144,6 +149,8 @@ const T_PASTE: usize = 22;
 const T_FIT: usize = 23;
 const T_LOUD: usize = 24;
 const T_GENIE: usize = 25;
+/// Isiklar ve penguen
+const T_PLAY: usize = 26;
 /// Ses tusuyla cikan ada bu kadar sonra geri cekilir.
 const LOUD_MS: u32 = 1700;
 
@@ -309,10 +316,17 @@ struct App {
     /// Bildirim merkezinde bekleyenler ve bunlardan uygulamasi one gelince gorulmus sayilanlar
     waiting: Vec<toast::Pending>,
     seen_notes: HashSet<u32>,
+    /// Merkezde Buğu'dan once birikenler sayilmaz; ilk liste gelince true olur.
+    notes_known: bool,
     menu_windows: Vec<isize>,
     /// Menu acilmadan once ondeki pencere
     menu_was: HWND,
     lens: Option<lens::Lens>,
+    /// Hangi ekranlarin duvar kagidi ekrandan okunacak? Windows'un bildigi resim hareketli duvar kagidi
+    /// programlarinin altinda kalir; gorunen odur.
+    wall_want: Vec<usize>,
+    /// Genis ekranin parca parca gelen duvar kagidi: ekran, resim ve gelen dilimler
+    wall_part: Vec<(usize, tiny_skia::Pixmap, u32)>,
     /// Okuyucu kac kez coktu?
     lens_fails: u8,
     /// Ses tusuna basildi: ada cekilmis olsa da seviyeyi gostersin
@@ -352,6 +366,15 @@ struct App {
     ask_seq: u32,
     /// Pano dinleniyor mu, ve yapistirilacak pencere
     clip_on: bool,
+    /// Kullanim gecmisini yazan is parcacigi
+    past: Option<Sender<()>>,
+    hist: (Sender<crate::state::Hist>, Receiver<crate::state::Hist>),
+    clip_in: (Sender<crate::state::Kept>, Receiver<crate::state::Kept>),
+    clip_big: (Sender<(u64, tiny_skia::Pixmap)>, Receiver<(u64, tiny_skia::Pixmap)>),
+    /// Yapistirmak icin pencerenin one gelmesi kac kez beklendi
+    paste_tries: u32,
+    /// Isiklar en son ne zaman ilerledi
+    played: Instant,
     paste_to: HWND,
     /// Windows'a verilmis fare oku: stil, renk ve boy
     arrow: Option<(String, Rgba, u32)>,
@@ -619,9 +642,12 @@ fn run() -> windows::core::Result<()> {
         announced: Vec::new(),
         waiting: Vec::new(),
         seen_notes: HashSet::new(),
+        notes_known: false,
         menu_windows: Vec::new(),
         menu_was: HWND::default(),
         lens: None,
+        wall_want: Vec::new(),
+        wall_part: Vec::new(),
         lens_fails: 0,
         level: false,
         opened: None,
@@ -650,6 +676,12 @@ fn run() -> windows::core::Result<()> {
         answers: std::sync::mpsc::channel(),
         ask_seq: 0,
         clip_on: false,
+        past: None,
+        hist: std::sync::mpsc::channel(),
+        clip_in: std::sync::mpsc::channel(),
+        clip_big: std::sync::mpsc::channel(),
+        paste_tries: 0,
+        played: Instant::now(),
         paste_to: HWND::default(),
         arrow: None,
         old_board: Vec::new(),
@@ -680,6 +712,8 @@ fn run() -> windows::core::Result<()> {
         )
     };
     app.listen_clips();
+    app.past = app.ctx.cfg.past.then(past::start);
+    app.play_tick();
     app.set_arrow();
     app.load_shelf();
     app.build();
@@ -703,6 +737,9 @@ fn run() -> windows::core::Result<()> {
         let _ = UnhookWinEvent(cloak);
         let _ = UnhookWinEvent(mini);
         let _ = DeregisterShellHookWindow(core);
+    }
+    if app.past.take().is_some() {
+        past::save();
     }
     (app.grab, app.keys, app.privacy, app.video) = (None, None, None, None);
     app.lens = None;
@@ -835,6 +872,7 @@ impl App {
     /// Gorunen camlarin yerini goruntu okuyucuya bildirir.
     fn look_behind(&mut self) {
         if !self.ctx.cfg.live || self.locked {
+            self.wall_want.clear();
             if self.lens.take().is_some() {
                 for w in self.wins.iter_mut().filter(|w| w.panel.is_none() && !w.card && !w.menu) {
                     (w.behind, w.dirty) = (None, true);
@@ -843,12 +881,31 @@ impl App {
             return;
         }
         let (ctx, list) = (&self.ctx, &self.scrs.list);
-        let want: Vec<lens::Want> = self
+        let mut want: Vec<lens::Want> = self
             .wins
             .iter()
             .filter(|w| w.surf.risen(ctx) != Some(false))
-            .filter_map(|w| Some(lens::Want { id: w.hwnd.0 as isize, rect: w.glass()?, screen: list.get(w.scr)?.rect }))
+            .filter_map(|w| {
+                let s = list.get(w.scr)?;
+                // Widget'larin ve seridin arkasinda yalnizca duvar kagidi vardir. Windows'taki resme guvenilmez:
+                // hareketli duvar kagidi programlari onun ustune kendi penceresini koyar.
+                let slow = w.widget.is_some();
+                if s.strip && w.bare() {
+                    // Seridin arkasi hep duvar kagididir, o elimizde.
+                    return None;
+                }
+                Some(lens::Want { id: w.hwnd.0 as isize, rect: w.glass()?, screen: s.rect, slow })
+            })
             .collect();
+        let cut = lens::slice();
+        for n in &self.wall_want {
+            let Some(s) = list.get(*n).map(|s| s.rect) else { continue };
+            // Dilim no'su kimligin icindedir.
+            for k in 0..(s.right - s.left + cut - 1) / cut {
+                let left = s.left + k * cut;
+                want.push(lens::Want { id: -1 - (*n as isize * 16 + k as isize), rect: RECT { left, right: (left + cut).min(s.right), ..s }, screen: s, slow: true });
+            }
+        }
         if let Some(crashed) = self.lens.as_mut().and_then(|l| l.ended()) {
             self.lens = None;
             self.lens_fails += crashed as u8;
@@ -865,7 +922,15 @@ impl App {
     fn lens_came(&mut self) {
         let Some(l) = &self.lens else { return };
         let hue = self.ctx.back.hue;
-        for (id, (map, cell, at)) in l.take() {
+        let all = l.take();
+        for (id, (map, cell, at)) in all {
+            if id < 0 {
+                let (n, k) = ((-1 - id) as usize / 16, (-1 - id) as usize % 16);
+                if cell == Backdrop::CELL && self.wall_want.contains(&n) {
+                    self.wall_slice(n, k, map, at);
+                }
+                continue;
+            }
             let Some(n) = self.wins.iter().position(|w| w.hwnd.0 as isize == id) else { continue };
             self.scrs.enter(&mut self.ctx, self.wins[n].scr);
             let w = &mut self.wins[n];
@@ -877,6 +942,45 @@ impl App {
             (w.behind, w.relit) = (Some(b), true);
         }
         self.scrs.fit(&mut self.ctx);
+    }
+
+    /// Duvar kagidinin `k`. dilimi geldi; hepsi tamamlaninca kullanilir.
+    fn wall_slice(&mut self, n: usize, k: usize, map: tiny_skia::Pixmap, at: (f32, f32)) {
+        let Some(s) = self.scrs.list.get(n).map(|s| s.rect) else { return };
+        let c = Backdrop::CELL as i32;
+        let (w, h) = (((s.right - s.left) / c) as u32, ((s.bottom - s.top) / c) as u32);
+        self.wall_part.retain(|p| p.0 != n || (p.1.width(), p.1.height()) == (w, h));
+        if !self.wall_part.iter().any(|p| p.0 == n) {
+            let Some(m) = tiny_skia::Pixmap::new(w, h) else { return };
+            self.wall_part.push((n, m, 0));
+        }
+        let Some(i) = self.wall_part.iter().position(|p| p.0 == n) else { return };
+        let p = &mut self.wall_part[i];
+        let (x, y) = (at.0 as usize / c as usize, at.1 as usize / c as usize);
+        let row = map.width() as usize * 4;
+        for (j, r) in map.data().chunks_exact(row).enumerate().take((h as usize).saturating_sub(y)) {
+            let from = ((y + j) * w as usize + x) * 4;
+            let len = row.min((w as usize).saturating_sub(x) * 4);
+            p.1.data_mut()[from..from + len].copy_from_slice(&r[..len]);
+        }
+        p.2 |= 1 << k;
+        let all = (s.right - s.left + lens::slice() - 1) / lens::slice();
+        if p.2 == (1 << all) - 1 {
+            let (_, m, _) = self.wall_part.remove(i);
+            self.wall_want.retain(|w| *w != n);
+            self.wall_came(n, Backdrop::new(m));
+        }
+    }
+
+    /// `n`. ekranin duvar kagidi geldi.
+    fn wall_came(&mut self, n: usize, b: Backdrop) {
+        self.scrs.set_back(&mut self.ctx, n, b);
+        self.wins.iter_mut().filter(|w| w.scr == n).for_each(|w| w.dirty = true);
+        let mut c = self.ctx.cfg.clone();
+        self.wallpaper_look(&mut c);
+        if c != self.ctx.cfg {
+            self.change(|_| {});
+        }
     }
 
     fn wait_frame(&self) {
@@ -1086,6 +1190,9 @@ impl App {
             self.asked_icons.clear();
             self.ask_bin();
         }
+        if self.ctx.cfg.past != old.past {
+            self.past = self.ctx.cfg.past.then(past::start);
+        }
         if self.ctx.cfg.clips != old.clips {
             self.listen_clips();
         }
@@ -1276,14 +1383,15 @@ impl App {
         apps::front(h)
     }
 
-    /// Cop kutusunun simgesi doluyken ve bosken ayridir; yenisi istenir.
+    /// Cop kutusunun simgesi doluyken ve bosken ayridir; hangisi oldugu sorulur.
     fn ask_bin(&mut self) {
         if self.ctx.cfg.bin && self.ctx.cfg.dock {
-            let _ = self.jobs.send(worker::Job::Icon(BIN.into(), "::{645FF040-5081-101B-9F08-00AA002F954E}".into(), self.icon_px(), false));
+            let _ = self.jobs.send(worker::Job::Bin);
         }
     }
 
     fn scan(&mut self) {
+        self.cover_tick();
         let pins: Vec<Pin> = self.ctx.cfg.pins.clone().unwrap_or_default();
         self.ctx.state.apps = self.tracker.scan(&pins);
         let moved = std::mem::take(&mut self.tracker.moved);
@@ -1296,7 +1404,6 @@ impl App {
             }
             save_config(&self.config_file, &self.ctx.cfg);
         }
-        self.ctx.state.bin = self.tracker.icons.get(BIN).cloned();
         let all: Vec<isize> = self.ctx.state.apps.iter().flat_map(|a| a.windows.iter().copied()).collect();
         genie::forget(&all);
         band::forget();
@@ -1520,6 +1627,10 @@ impl App {
     }
 
     fn tick_clock(&mut self) {
+        // Acilista ve panellerde bir kez dokunulan sayfalar RAM'de beklemesin.
+        if !self.wins.iter().any(|w| w.panel.is_some()) && idle() > 3000 {
+            slim();
+        }
         self.ask_bin();
         // Gorunen cam yoksa okuyucu bellekte beklemesin; gerekince yeniden acilir.
         if self.lens.as_ref().is_some_and(|l| l.idle()) {
@@ -1911,7 +2022,7 @@ impl App {
         let count = s.timer.filter(|t| t.running()).map(|t| t.next_change(Instant::now()) + 8);
         let song = s.media.as_ref().filter(|m| m.playing && m.dur > 0.5).map(|_| 1000);
         match count.or(song) {
-            Some(ms) if !self.hidden && self.wins.iter().any(|w| !w.away && w.surf.each_second()) => self.later(T_MEDIA, ms),
+            Some(ms) if !self.hidden && self.wins.iter().any(|w| !w.away && !w.buried && w.surf.each_second()) => self.later(T_MEDIA, ms),
             _ => self.stop_timer(T_MEDIA),
         }
     }
@@ -2045,6 +2156,9 @@ impl App {
             match o {
                 toast::Out::Waiting(v) => {
                     self.seen_notes.retain(|i| v.iter().any(|p| p.id == *i));
+                    if !std::mem::replace(&mut self.notes_known, true) {
+                        self.seen_notes.extend(v.iter().map(|p| p.id));
+                    }
                     self.waiting = v;
                     if self.read_marks() {
                         self.changed();
@@ -2311,7 +2425,7 @@ impl App {
         let wait = match (&s.media, &s.words) {
             (Some(m), Words::Lines(l)) if m.playing && !self.hidden => {
                 let pos = m.elapsed(Instant::now());
-                if !self.wins.iter().any(|w| !w.away && w.surf.sings()) {
+                if !self.wins.iter().any(|w| !w.away && !w.buried && w.surf.sings()) {
                     lyrics::next_in(l, pos)
                 } else if lyrics::lively(l, pos) {
                     Some(lyrics::next_in(l, pos).unwrap_or(1.0).min(0.028))
@@ -2327,13 +2441,31 @@ impl App {
         }
     }
 
+    /// Isiklari ve pengueni ilerletir. Ortada oynayan yoksa ya da bilgisayara dokunulmuyorsa yalnizca arada bir bakar.
+    fn play_tick(&mut self) {
+        let now = Instant::now();
+        let dt = now.duration_since(std::mem::replace(&mut self.played, now)).as_secs_f32();
+        let mut next: Option<u32> = None;
+        if !self.hidden && !self.locked && idle() < 60_000 {
+            self.ctx.now = now;
+            self.each(|w, ctx| {
+                if let Some(ms) = w.surf.plays(ctx).filter(|_| !w.away && !w.buried) {
+                    w.surf.play(ctx, dt);
+                    w.dirty = true;
+                    next = Some(next.map_or(ms, |n| n.min(ms)));
+                }
+            });
+        }
+        self.later(T_PLAY, next.unwrap_or(500));
+    }
+
     fn line_tick(&mut self) {
         self.ctx.now = Instant::now();
         let line = self.ctx.state.verse(self.ctx.now).map(|v| v.0);
         if std::mem::replace(&mut self.song_line, line) != line {
             self.changed();
         } else {
-            self.wins.iter_mut().filter(|w| !w.away && w.surf.sings()).for_each(|w| w.dirty = true);
+            self.wins.iter_mut().filter(|w| !w.away && !w.buried && w.surf.sings()).for_each(|w| w.dirty = true);
         }
         self.line_timer();
     }
@@ -2490,6 +2622,7 @@ impl App {
         // Tam ekran acilmasi ya da kapanmasi; asil cubuga bakmak da buraya duser.
         self.tuck_tick();
         self.media_timer();
+        self.cover_tick();
         if was != (self.busy, self.hidden) {
             self.full_changed(was.0);
         }
@@ -2571,7 +2704,29 @@ impl App {
     }
 
     /// Buyutulmus uygulama var mi diye bakar.
+    /// Hangi widget'in ustu acik? Yalnizca onlarin arkasi okunur, digerleri son goruntusuyle kalir.
+    fn cover_tick(&mut self) {
+        if !self.wins.iter().any(|w| w.widget.is_some()) {
+            return;
+        }
+        let tops: Vec<RECT> = apps::windows()
+            .into_iter()
+            .filter(|h| !unsafe { IsIconic(*h) }.as_bool())
+            .filter_map(|h| {
+                let mut r = RECT::default();
+                unsafe { GetWindowRect(h, &mut r) }.ok().map(|_| r)
+            })
+            .collect();
+        for w in self.wins.iter_mut().filter(|w| w.widget.is_some()) {
+            let mut r = RECT::default();
+            let _ = unsafe { GetWindowRect(w.hwnd, &mut r) };
+            w.covered = !w.raised() && tops.iter().any(|t| t.left < r.right && t.right > r.left && t.top < r.bottom && t.bottom > r.top);
+            w.buried = !w.raised() && tops.iter().any(|t| t.left <= r.left && t.right >= r.right && t.top <= r.top && t.bottom >= r.bottom);
+        }
+    }
+
     fn tuck_tick(&mut self) {
+        self.cover_tick();
         let was = self.tuck;
         let old: Vec<bool> = self.scrs.list.iter().map(|s| s.tuck).collect();
         let old_strip: Vec<bool> = self.scrs.list.iter().map(|s| s.strip).collect();
@@ -2596,6 +2751,9 @@ impl App {
             // Bar ve ada camdan siyaha ya da siyahtan cama doner.
             for w in self.wins.iter_mut().filter(|w| self.scrs.list[w.scr].strip != old_strip[w.scr]) {
                 w.dirty = true;
+                if w.bare() {
+                    w.behind = None;
+                }
             }
         }
         if self.scrs.list.iter().zip(&old).any(|(s, o)| s.tuck != *o) {
@@ -2900,6 +3058,15 @@ impl App {
         if let Some(a) = act {
             self.act(a);
         }
+        self.clip_view();
+    }
+
+    /// Panoda secilen resmin buyugu daha hazir degilse istenir.
+    fn clip_view(&mut self) {
+        let Some(w) = self.wins.iter_mut().find(|w| w.panel == Some(Panel::Clips) && !w.closing()) else { return };
+        if let Some(a) = w.surf.needs(&self.ctx) {
+            self.act(a);
+        }
     }
 
     /// Disaridan bir dosya dock'un ustunde suruklenip birakiliyor.
@@ -2988,8 +3155,8 @@ impl App {
                 T_VIDEO => self.video_tick(),
                 T_CLIP => {
                     self.stop_timer(T_CLIP);
-                    if self.clip_on && !clip_hidden() && ui::clips::remember(&mut self.ctx.state.clips, clipboard()) {
-                        self.mark(Panel::Clips);
+                    if self.clip_on {
+                        clip::ask(Target::new(self.core), M_CLIP, self.clip_in.0.clone());
                     }
                 }
                 T_PASTE => {
@@ -2997,6 +3164,10 @@ impl App {
                     // Yalnizca panel acilmadan once calisilan pencereye yapistir.
                     if !self.paste_to.is_invalid() && unsafe { GetForegroundWindow() } == self.paste_to {
                         tap(&[VK_CONTROL, VK_V]);
+                    } else if !self.paste_to.is_invalid() && self.paste_tries < 5 {
+                        // Pencere one gelmekte gecikti.
+                        self.paste_tries += 1;
+                        self.later(T_PASTE, 60);
                     }
                 }
                 T_HELLO => {
@@ -3057,6 +3228,7 @@ impl App {
                     self.rebuild();
                 }
                 T_LINE => self.line_tick(),
+                T_PLAY => self.play_tick(),
                 T_SONG => self.song_ask(),
                 T_GENIE => {
                     self.stop_timer(T_GENIE);
@@ -3146,7 +3318,7 @@ impl App {
             WM_WTSSESSION_CHANGE if e.w as u32 == WTS_SESSION_UNLOCK && self.ctx.state.hello.is_none() => self.later(T_HELLO, 900),
             WM_DISPLAYCHANGE => self.later(T_REBUILD, 400),
             // Kopyalayan program panoyu birakana kadar biraz bekle.
-            WM_CLIPBOARDUPDATE => self.later(T_CLIP, 120),
+            WM_CLIPBOARDUPDATE => self.later(T_CLIP, 60),
             WM_CLOSE | M_QUIT => self.quit = true,
             M_MEDIA => {
                 self.ctx.state.media = self.media.now.lock().unwrap().clone();
@@ -3165,6 +3337,26 @@ impl App {
                 }
             }
             M_BIN => self.ask_bin(),
+            M_HIST => {
+                while let Ok(h) = self.hist.1.try_recv() {
+                    self.ctx.state.hist = Some(std::sync::Arc::new(h));
+                }
+                self.changed();
+            }
+            M_CLIP => {
+                let mut new = false;
+                while let Ok((mark, p)) = self.clip_big.1.try_recv() {
+                    self.ctx.state.clip_big = Some((mark, std::sync::Arc::new(p)));
+                    new = true;
+                }
+                while let Ok(c) = self.clip_in.1.try_recv() {
+                    new |= self.clip_on && ui::clips::remember(&mut self.ctx.state.clips, c);
+                }
+                if new {
+                    self.changed();
+                    self.clip_view();
+                }
+            }
             M_MARK => {
                 if self.read_marks() {
                     self.changed();
@@ -3175,7 +3367,7 @@ impl App {
                 self.scan_in(60);
             }
             M_LENS => self.lens_came(),
-            M_KEYS => self.pressed(keys::ALL[e.w.min(5)]),
+            M_KEYS => self.pressed(keys::ALL[e.w.min(6)]),
             M_MIC => self.mic_changed(),
             M_MIC_DEVICE => self.mic_device(),
             M_GEAR => {
@@ -3224,6 +3416,15 @@ impl App {
                             self.tracker.icons.insert(k, p);
                             self.scan_in(20);
                         }
+                        worker::Done::Bin(full) => {
+                            let new = crate::art::get(if full { crate::art::Art::BinFull } else { crate::art::Art::Bin });
+                            if !self.ctx.state.bin.as_ref().is_some_and(|b| std::sync::Arc::ptr_eq(b, &new)) {
+                                self.ctx.state.bin = Some(new);
+                                self.changed();
+                                // Dock simgesini degisen veriyle birlikte alir.
+                                self.wins.iter_mut().for_each(|w| w.dirty |= w.surf.each_screen());
+                            }
+                        }
                         worker::Done::EntryIcon(t, p) => {
                             match p {
                                 Some(p) => drop(self.ctx.state.entry_icons.insert(t, p)),
@@ -3234,12 +3435,9 @@ impl App {
                         }
                         worker::Done::Wallpaper(r, b) => {
                             let Some(n) = self.scrs.list.iter().position(|s| s.rect == r) else { continue };
-                            self.scrs.set_back(&mut self.ctx, n, b);
-                            self.wins.iter_mut().for_each(|w| w.dirty = true);
-                            let mut c = self.ctx.cfg.clone();
-                            self.wallpaper_look(&mut c);
-                            if c != self.ctx.cfg {
-                                self.change(|_| {});
+                            self.wall_came(n, b);
+                            if self.ctx.cfg.live && !self.wall_want.contains(&n) {
+                                self.wall_want.push(n);
                             }
                         }
                         worker::Done::Thumb(p, i) => {
@@ -3350,13 +3548,14 @@ impl App {
         use keys::Press::*;
         // Tus hangi ekranda calisiliyorsa panel orada acilsin.
         let front = unsafe { MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTOPRIMARY) };
-        if let Some(n) = self.scrs.list.iter().position(|s| s.mon == front).filter(|_| matches!(p, Start | Quick | Search)) {
+        if let Some(n) = self.scrs.list.iter().position(|s| s.mon == front).filter(|_| matches!(p, Start | Quick | Search | Clips)) {
             self.scrs.enter(&mut self.ctx, n);
         }
         match p {
             Start => self.act(Action::Panel(Panel::Start)),
             Quick => self.act(Action::Panel(Panel::Quick)),
             Search => self.act(Action::Panel(Panel::Launcher)),
+            Clips => self.act(Action::Panel(Panel::Clips)),
             Louder | Softer | Mute => {
                 self.act(match p {
                     Louder => Action::VolumeStep(1),
@@ -3423,6 +3622,8 @@ impl App {
     /// Panel tamamen kapandi: ona ait her seyi bellekten at.
     fn panel_gone(&mut self) {
         self.sampler = None;
+        self.ctx.state.hist = None;
+        self.ctx.state.clip_big = None;
         self.bright = None;
         self.mixer = None;
         self.ctx.state.voices = Vec::new();
@@ -3458,6 +3659,8 @@ impl App {
         }
         self.close_card();
         let swap = self.wins.iter().any(|w| w.panel.is_some());
+        // Ayarlar'dan gecilen sayfada geri oku cikar.
+        self.ctx.state.back = p != Panel::Settings && self.wins.iter().any(|w| w.panel == Some(Panel::Settings) && !w.closing());
         self.wins.retain(|w| w.panel.is_none());
         self.panel_gone();
         self.ctx.state.panel = None;
@@ -3504,6 +3707,7 @@ impl App {
         }
         self.scrs.fit(&mut self.ctx);
         self.changed();
+        self.clip_view();
     }
 
     // ---- isler ----
@@ -3512,6 +3716,8 @@ impl App {
         match a {
             Action::Panel(p) => self.open_panel(p),
             Action::ClosePanel => self.close_panel(),
+            Action::Back if self.ctx.state.back => self.open_panel(Panel::Settings),
+            Action::Back => self.close_panel(),
             Action::Start => {
                 self.close_panel();
                 tap(&[VK_LWIN]);
@@ -3629,6 +3835,11 @@ impl App {
                 for t in v {
                     let _ = self.jobs.send(worker::Job::EntryIcon(t, px));
                 }
+            }
+            Action::History(s) => past::ask(s, self.hist.0.clone(), Target::new(self.core), M_HIST),
+            Action::Reveal(p) => {
+                self.close_panel();
+                reveal(&p);
             }
             Action::EndApp(k) => {
                 self.end_app(&k);
@@ -3792,14 +4003,22 @@ impl App {
                     Target::new(HWND(core as *mut _)).post(M_BIN);
                 });
             }
+            Action::BigClip(n, w, h) => {
+                if let Some(crate::state::Clip::Image(s)) = self.ctx.state.clips.get(n).map(|k| &k.what) {
+                    clip::big(s.clone(), w, h, Target::new(self.core), M_CLIP, self.clip_big.0.clone());
+                }
+            }
             Action::PasteClip(n) => {
                 let Some(t) = self.ctx.state.clips.get(n).cloned() else { return };
                 self.close_panel();
-                if put_clipboard(self.core, &t) && !self.paste_to.is_invalid() {
+                if !clip::put(self.core, &t.what) {
+                    self.reply(Toast::new("Pano", "Kopyalanamadı", "Pano başka bir programda açık, birazdan yine dene", Icon::Clipboard));
+                } else if !self.paste_to.is_invalid() {
                     unsafe {
                         let _ = SetForegroundWindow(self.paste_to);
                     }
-                    self.later(T_PASTE, 140);
+                    self.paste_tries = 0;
+                    self.later(T_PASTE, 90);
                 } else {
                     self.reply(Toast::new("Pano", "Kopyalandı", "İstediğin yere yapıştır", Icon::Clipboard));
                 }
@@ -4537,33 +4756,6 @@ fn clipboard() -> String {
         }
         let _ = CloseClipboard();
         out
-    }
-}
-
-/// Parola yoneticileri panoya koyduklari yazinin saklanmamasini boyle ister.
-fn clip_hidden() -> bool {
-    use windows::Win32::System::DataExchange::*;
-    use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
-    unsafe {
-        let has = |n: PCWSTR| IsClipboardFormatAvailable(RegisterClipboardFormatW(n)).is_ok();
-        if has(w!("ExcludeClipboardContentFromMonitorProcessing")) || has(w!("Clipboard Viewer Ignore")) {
-            return true;
-        }
-        let f = RegisterClipboardFormatW(w!("CanIncludeInClipboardHistory"));
-        if IsClipboardFormatAvailable(f).is_err() {
-            return false;
-        }
-        if OpenClipboard(None).is_err() {
-            return true;
-        }
-        let no = GetClipboardData(f).is_ok_and(|h| {
-            let p = GlobalLock(HGLOBAL(h.0)) as *const u32;
-            let no = !p.is_null() && *p == 0;
-            let _ = GlobalUnlock(HGLOBAL(h.0));
-            no
-        });
-        let _ = CloseClipboard();
-        no
     }
 }
 

@@ -1,6 +1,8 @@
 use super::decor::{Band, Fall};
+use super::pal::{Pal, World};
 use super::{Button, Drops, Hide, Surface, PAD};
 use crate::anim::Spring;
+use crate::art::Art;
 use crate::config::Shape;
 use crate::gfx::{Canvas, Rect, Rgba, WHITE};
 use crate::icons::Icon;
@@ -91,7 +93,7 @@ fn room(ctx: &Ctx) -> f32 {
 fn full(ctx: &Ctx) -> f32 {
     let (all, pins) = (ctx.state.apps.len(), ctx.state.apps.iter().filter(|a| a.pinned).count());
     let bin = ctx.cfg.bin as usize;
-    let seps = (all > 0) as u8 + (pins > 0 && all > pins) as u8 + bin as u8;
+    let seps = if every(ctx) { (all > 0) as u8 + (pins > 0 && all > pins) as u8 + bin as u8 } else { (all > 0) as u8 };
     let i = ctx.cfg.icon;
     2.0 * padx(i) - gap(i) + (all + 2 + bin) as f32 * (i + gap(i)) + seps as f32 * sep(i)
 }
@@ -148,10 +150,18 @@ struct Hold {
     out: bool,
 }
 
+/// Adalar stilinde her bolum ayri adadir. Digerlerinde tek ayrac yeter: cop kutusunun solundaki;
+/// kutu kapaliysa arama ile uygulamalarin arasindaki (boyut oradan ayarlanir).
+fn every(ctx: &Ctx) -> bool {
+    ctx.cfg.dock_shape == Shape::Islands
+}
+
 pub struct Dock {
     items: Vec<Item>,
     leaving: Vec<Item>,
     seps: Vec<f32>,
+    /// Sabit olmayan ilk simgenin solu; arada cizgi olmasa da suruklerken sinir burasidir.
+    edge: Option<f32>,
     width: Spring,
     mouse: Option<(f32, f32)>,
     tip: Spring,
@@ -167,6 +177,7 @@ pub struct Dock {
     /// Adalar stilinde her adanin kendi susu olur.
     bands: [Band; 3],
     fall: Fall,
+    pal: Pal,
     hide: Hide,
 }
 
@@ -176,6 +187,7 @@ impl Dock {
             items: Vec::new(),
             leaving: Vec::new(),
             seps: Vec::new(),
+            edge: None,
             width: Spring::new(0.0, 0.32, 0.1),
             mouse: None,
             tip: Spring::new(0.0, 0.16, 0.0),
@@ -187,6 +199,7 @@ impl Dock {
             pin_x: 0.0,
             bands: Default::default(),
             fall: Fall::default(),
+            pal: Pal::new(),
             hide: Hide::new(),
         };
         d.changed(ctx);
@@ -220,7 +233,10 @@ impl Dock {
     }
 
     /// Govdeyi cizer; susun oturacagi parcalari doner.
-    fn body(&self, ctx: &Ctx, c: &mut Canvas, r: Rect) -> Vec<Rect> {
+    /// `r` duran govde, `wide` buyutmeyle acilmis hali, `moves` simgelerin kaymasi.
+    fn body(&self, ctx: &Ctx, c: &mut Canvas, r: Rect, wide: Rect, moves: &[f32]) -> Vec<Rect> {
+        let all = r;
+        let r = wide;
         let (round, g, accent) = (ctx.cfg.radius, crate::gfx::Glass { bold: true, ..ctx.glass() }, ctx.cfg.accent);
         let dark = |tint: Rgba| crate::gfx::Glass { tint, clear: 0.0, ..g };
         match ctx.cfg.dock_shape {
@@ -236,9 +252,11 @@ impl Dock {
             }
             Shape::Islands => {
                 // Ayraclarin oldugu yerden bolunur; suruklerken yerler kaydikca adalar da kayar.
+                // Buyuyen simgeler ayraci iter; ada da onunla birlikte uzar.
+                let left = all.x - wide.x;
                 let mut from = 0.0;
                 let mut v = Vec::new();
-                for x in self.seps.iter().copied().chain([r.w + 4.0]) {
+                for x in self.seps.iter().map(|x| x + left + self.beside(*x, moves, left)).chain([r.w + 4.0]) {
                     let q = Rect::new(r.x + from, r.y, x - 4.0 - from, r.h);
                     if q.w > 20.0 {
                         c.glass(q, round, &ctx.back, &g);
@@ -250,12 +268,17 @@ impl Dock {
             }
             Shape::Bubbles => {
                 let d = ctx.cfg.icon + 7.5;
-                let own = |c: &mut Canvas, i: &Item| {
+                let base = all.cy() - 2.0 + d / 2.0;
+                let own = |c: &mut Canvas, i: &Item, by: f32| {
                     let k = i.grow.x.clamp(0.0, 1.0);
-                    let q = Rect::new(r.x + i.x.x + ctx.cfg.icon / 2.0 - d / 2.0 * k, r.cy() - 2.0 - d / 2.0 * k, d * k, d * k);
-                    c.glass(q, d * 0.36, &ctx.back, &crate::gfx::Glass { shadow: 0.0, bezel: g.bezel * 0.6, ..g });
+                    // Baloncuk simgeyle birlikte kayar, buyur ve ayni cizgide durur.
+                    let z = d * k * i.zoom.x.max(1.0);
+                    let low = base - d / 2.0 * (1.0 - k);
+                    let q = Rect::new(all.x + i.x.x + ctx.cfg.icon / 2.0 + by - z / 2.0, low - z, z, z);
+                    c.glass(q, z * 0.36, &ctx.back, &crate::gfx::Glass { shadow: 0.0, bezel: g.bezel * 0.6, ..g });
                 };
-                self.leaving.iter().chain(&self.items).for_each(|i| own(c, i));
+                self.leaving.iter().for_each(|i| own(c, i, 0.0));
+                self.items.iter().zip(moves).for_each(|(i, m)| own(c, i, *m));
                 return Vec::new();
             }
             // Goze gorunmez ama simgelerin arasi da dock'tur; orada sag tik calisir.
@@ -283,6 +306,32 @@ impl Dock {
         let mut sum = 0.0;
         let moves = more.iter().map(|e| { sum += e; sum - e / 2.0 - left }).collect();
         (moves, left, left)
+    }
+
+    #[cfg(test)]
+    pub fn pal(&mut self) -> &mut Pal {
+        &mut self.pal
+    }
+
+    /// Penguenin yurudugu bir govde var mi?
+    fn yard(ctx: &Ctx) -> bool {
+        ctx.cfg.pal && !matches!(ctx.cfg.dock_shape, Shape::Bubbles | Shape::Bare)
+    }
+
+    /// Buyuyup govdenin ustune tasan simgeler, govdenin sol ust kosesine gore: (sol, sag, tepe)
+    fn tops(&self, ctx: &Ctx) -> Vec<(f32, f32, f32)> {
+        let icon = ctx.cfg.icon;
+        let (moves, ..) = self.spread(ctx);
+        let base = head(icon) + icon;
+        self.items
+            .iter()
+            .zip(moves)
+            .filter_map(|(i, m)| {
+                let sz = icon * i.zoom.x;
+                let (mid, top) = (i.x.x + icon / 2.0 + m, base - sz - i.lift.x);
+                (top < -2.0).then_some((mid - sz / 2.0, mid + sz / 2.0, top))
+            })
+            .collect()
     }
 
     /// `x` yerindeki ayrac, solundaki simgeyle birlikte kayar.
@@ -367,7 +416,7 @@ impl Dock {
     /// Suruklenen simge farenin altinda kalir; digerleri ona yer acar.
     fn carry_on(&mut self, ctx: &Ctx) {
         let (b, r, icon) = (self.bounds(ctx), self.panel(ctx), ctx.cfg.icon);
-        let boundary = self.seps.get(1).copied();
+        let boundary = self.edge;
         let Some(h) = self.hold.as_ref().filter(|h| h.live) else { return };
         let Some(app) = Self::app(ctx, &h.id) else { return };
         let left = h.at.0 - h.grab.0 - icon / 2.0 - b.x - r.x;
@@ -541,10 +590,23 @@ impl Surface for Dock {
 
         let mut old = std::mem::take(&mut self.items);
         self.seps.clear();
+        self.edge = None;
+        let every = every(ctx);
         let icon = ctx.cfg.icon;
         let mut x = padx(icon);
         for (n, id) in ids.iter().enumerate() {
-            if n == 2 || (n == first_rest && n > 2) || *id == Id::Bin && n > 2 && self.seps.last().is_none_or(|s| x - s > sep(icon)) {
+            if n == first_rest && n > 2 {
+                // Cizgi yokken sinir simgenin biraz icindedir: hafifce sola cekmek sabitlemeye yeter.
+                self.edge = Some(if every { x + (sep(icon) - gap(icon)) / 2.0 } else { x + icon * 0.2 });
+            }
+            let line = if every {
+                n == 2 || (n == first_rest && n > 2) || *id == Id::Bin && n > 2 && self.seps.last().is_none_or(|s| x - s > sep(icon))
+            } else if ctx.cfg.bin {
+                *id == Id::Bin
+            } else {
+                n == 2
+            };
+            if line {
                 self.seps.push(x + (sep(icon) - gap(icon)) / 2.0 - 0.5);
                 x += sep(icon);
             }
@@ -665,6 +727,30 @@ impl Surface for Dock {
         }
         self.items.iter().any(|i| i.zoom.moving()) || self.tip.moving() || self.tip_x.moving()
     }
+    fn plays(&self, ctx: &Ctx) -> Option<u32> {
+        if ctx.hides() && !self.hide.risen() {
+            return None;
+        }
+        let lights = ctx.cfg.flurry && self.bands[0].lively();
+        match (Self::yard(ctx) && !self.pal.asleep(), Self::yard(ctx) || lights) {
+            (true, _) => Some(if self.pal.calm() { 50 } else { 28 }),
+            (_, true) => Some(66),
+            _ => None,
+        }
+    }
+    fn play(&mut self, ctx: &Ctx, dt: f32) {
+        let r = self.panel(ctx);
+        let mouse = self.mouse.map(|p| (p.0 - r.x, p.1 - r.y));
+        let kind = ctx.decor().filter(|_| ctx.cfg.flurry);
+        if kind.is_some() {
+            let (_, wl, _) = self.spread(ctx);
+            self.bands.iter_mut().for_each(|b| b.play(dt, mouse.map(|m| (m.0 + wl, m.1))));
+        }
+        if Self::yard(ctx) {
+            let tops = self.tops(ctx);
+            self.pal.play(&World { w: r.w, radius: ctx.cfg.radius.min(r.h / 2.0), mouse, tops: &tops, kind }, dt);
+        }
+    }
     fn over_app(&self, ctx: &Ctx) -> Option<Option<(String, f32)>> {
         if self.live().is_some() {
             return Some(None);
@@ -774,6 +860,14 @@ impl Surface for Dock {
         if let Some((_, _, true)) = self.sizing.take().filter(|_| b == Button::Left) {
             return Some(Action::DockSize(ctx.cfg.icon, true));
         }
+        if b == Button::Left && Self::yard(ctx) && self.item_at(ctx, p).is_none() {
+            let r = self.panel(ctx);
+            let tops = self.tops(ctx);
+            let w = World { w: r.w, radius: ctx.cfg.radius.min(r.h / 2.0), mouse: None, tops: &tops, kind: ctx.decor().filter(|_| ctx.cfg.flurry) };
+            if self.pal.click(&w, (p.0 - r.x, p.1 - r.y)) {
+                return None;
+            }
+        }
         if self.sep_at(ctx, p) {
             let now = std::time::Instant::now();
             return match b {
@@ -817,10 +911,9 @@ impl Surface for Dock {
         let wide = Rect::new(r.x - wl, r.y, r.w + wl + wr, r.h);
         let mut bodies = Vec::new();
         match ctx.cfg.dock_shape {
-            Shape::Black | Shape::Neon => bodies = self.body(ctx, c, wide),
+            Shape::Black | Shape::Neon => bodies = self.body(ctx, c, r, wide, &moves),
             // Parcalar ve simgeler ayni karari paylasir; yalin stilde govde yoktur, yine de uyar.
-            Shape::Islands | Shape::Bubbles => c.together(r, &ctx.back, &crate::gfx::Glass { bold: true, ..ctx.glass() }, |c| bodies = self.body(ctx, c, r)),
-            _ => c.together(wide, &ctx.back, &crate::gfx::Glass { bold: true, ..ctx.glass() }, |c| bodies = self.body(ctx, c, wide)),
+            _ => c.together(wide, &ctx.back, &crate::gfx::Glass { bold: true, ..ctx.glass() }, |c| bodies = self.body(ctx, c, r, wide, &moves)),
         }
         // Fareyi ekranin dibine kadar itince de simgeye denk gelsin.
         super::edge(c, Rect::new(wide.x, r.y + r.h, wide.w, self.bounds(ctx).h - r.y - r.h));
@@ -828,6 +921,17 @@ impl Surface for Dock {
         if let Some(k) = decor {
             for (b, q) in self.bands.iter_mut().zip(&bodies) {
                 c.on_dark(|c| b.paint(c, k, *q, ctx.cfg.radius, false));
+            }
+        }
+        let yard = Self::yard(ctx);
+        let tops = self.tops(ctx);
+        let world = World { w: r.w, radius: ctx.cfg.radius.min(r.h / 2.0), mouse: self.mouse.map(|p| (p.0 - r.x, p.1 - r.y)), tops: &tops, kind: decor.filter(|_| ctx.cfg.flurry) };
+        if yard && bodies.len() == 1 {
+            c.on_dark(|c| self.pal.paint_snow(c, bodies[0], &world));
+        }
+        if decor.is_some() {
+            for (b, q) in self.bands.iter().zip(&bodies) {
+                c.on_dark(|c| b.shine(c, *q, ctx.cfg.radius, false));
             }
         }
         if ctx.cfg.dock_shape != Shape::Islands {
@@ -875,16 +979,12 @@ impl Surface for Dock {
                         c.fill_gradient(q, sz * crate::plate::CORNER, top, low);
                         c.on_dark(|c| c.icon(i, (q.cx(), q.cy()), sz * k, WHITE));
                     } else {
-                        // Cam arkasindaki parlak goruntuyle parlar; beyaz isaret ince golgesiyle ayrilir.
-                        // Isaretler kendi karesinin %81'ini kaplar; simgelerle ayni boyda gorunsun.
-                        let full = sz / 0.81;
-                        c.icon(i, (q.cx(), q.cy() + 1.0), full, Rgba(0, 0, 0, 0.30 * (1.0 - c.tone())));
-                        c.icon(i, (q.cx(), q.cy()), full, WHITE.a(0.97));
+                        c.art(if it.id == Id::Start { Art::Start } else { Art::Search }, (q.cx(), q.cy()), sz);
                     }
                 }
                 Id::Bin => match &it.icon {
-                    Some(img) => c.picture(img, q),
-                    None => c.icon(Icon::Bin, (q.cx(), q.cy()), sz, WHITE.a(0.95)),
+                    Some(img) => c.picture(img, q.inset(-sz * 0.05)),
+                    None => c.art(Art::Bin, (q.cx(), q.cy()), sz),
                 },
                 id => {
                     let Some(a) = Self::app(ctx, id) else { continue };
@@ -910,6 +1010,9 @@ impl Surface for Dock {
         }
         if let Some(k) = decor {
             c.on_dark(|c| self.fall.paint(c, k));
+        }
+        if yard {
+            c.on_dark(|c| self.pal.paint(c, (r.x, r.y), &world));
         }
         if let Some(i) = self.live().filter(|h| h.out).and_then(|h| self.items.iter().find(|i| i.id == h.id)) {
             let l = c.text.line("Dock'tan kaldır", 13.0 * c.s, Weight::SemiBold);
@@ -1019,7 +1122,11 @@ mod tests {
         let n = d.seps.len();
         c.cfg.bin = false;
         d.changed(&c);
-        assert!(d.items.iter().all(|i| i.id != Id::Bin) && d.seps.len() == n - 1);
+        assert!(d.items.iter().all(|i| i.id != Id::Bin) && (n, d.seps.len()) == (1, 1), "tek ayrac hep vardir, boyut oradan ayarlanir");
+        c.cfg.dock_shape = Shape::Islands;
+        d.changed(&c);
+        assert!(d.seps.len() > 1, "adalar yine bolunur");
+        c.cfg.dock_shape = Shape::Glass;
         c.cfg.bin = true;
         c.state.apps.clear();
         d.changed(&c);

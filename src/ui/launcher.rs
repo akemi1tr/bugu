@@ -1,5 +1,6 @@
 //! Hizli arama: yaz, Enter'a bas, acilsin.
 
+use super::flow::Flow;
 use super::field::{hint, Field, Ink, Typed};
 use super::{mark, panel_glass, Button, Key, Surface, PAD};
 use crate::calc::{self, Answer};
@@ -24,6 +25,8 @@ pub struct Launcher {
     asked: Vec<String>,
     /// Yazi kutusunda fareyle seciliyor
     held: bool,
+    /// Kendi penceresindeyken canlidir; Baslat menusundeki kutu yerinde durur.
+    flow: Option<Flow>,
 }
 
 /// Turkce harfleri sadelestirir: "Çizim" -> "cizim", "IŞIK" -> "isik".
@@ -86,9 +89,13 @@ pub fn search(all: &[Entry], query: &str, max: usize) -> Vec<Entry> {
 
 impl Launcher {
     pub fn new(ctx: &Ctx) -> Self {
-        let mut l = Self { query: Field::new(60), max: MAX + 1, sum: None, found: Vec::new(), sel: 0, asked: Vec::new(), held: false };
+        let mut l = Self { query: Field::new(60), max: MAX + 1, sum: None, found: Vec::new(), sel: 0, asked: Vec::new(), held: false, flow: None };
         l.refresh(ctx);
         l
+    }
+    /// Ctrl+Space ile acilan kutu
+    pub fn alive(ctx: &Ctx) -> Self {
+        Self { flow: Some(Flow::new()), ..Self::new(ctx) }
     }
     fn refresh(&mut self, ctx: &Ctx) {
         self.sum = calc::answer(self.query.text());
@@ -174,8 +181,8 @@ impl Surface for Launcher {
         self.refresh(ctx);
         true
     }
-    fn tick(&mut self, _: &Ctx, _: f32) -> bool {
-        false
+    fn tick(&mut self, ctx: &Ctx, dt: f32) -> bool {
+        self.flow.as_mut().is_some_and(|f| f.tick(dt * ctx.cfg.speed))
     }
     fn needs(&mut self, ctx: &Ctx) -> Option<Action> {
         self.icons(ctx)
@@ -242,10 +249,15 @@ impl Surface for Launcher {
 
     fn paint(&mut self, ctx: &Ctx, c: &mut Canvas) {
         let r = self.panel();
-        c.glass(r, 22.0, &ctx.back, &panel_glass(ctx));
-        self.paint_head(ctx, c, r);
+        let body = self.flow.as_mut().map_or(r, |f| f.frame(r, HEAD));
+        c.glass(body, 22.0, &ctx.back, &panel_glass(ctx));
+        if let Some(f) = &self.flow {
+            f.sheen(c, body, 22.0);
+        }
+        self.paint_head(ctx, c, Rect { x: body.x, w: body.w, ..r });
         if self.rows() > 0 {
-            c.fill(Rect::new(r.x + 16.0, r.y + HEAD - 3.0, r.w - 32.0, 1.0), 0.0, WHITE.a(0.10));
+            let far = ((body.h - HEAD) / 24.0).clamp(0.0, 1.0);
+            c.fill(Rect::new(body.x + 16.0, r.y + HEAD - 3.0, body.w - 32.0, 1.0), 0.0, WHITE.a(0.10 * far));
         }
         self.paint_rows(ctx, c, r);
     }
@@ -264,12 +276,40 @@ impl Launcher {
             self.query.paint(c, &k, x, y, r.w - 84.0);
         }
     }
-    pub fn paint_rows(&self, ctx: &Ctx, c: &mut Canvas, r: Rect) {
+    pub fn paint_rows(&mut self, ctx: &Ctx, c: &mut Canvas, r: Rect) {
+        let mut flow = self.flow.take();
+        // Kutu henuz o kadar uzamadiysa altta kalan satir gorunmez.
+        let low = flow.as_mut().map_or(f32::MAX, |f| r.y + f.frame(self.panel(), HEAD).h);
+        if let Some(f) = flow.as_mut().filter(|_| self.rows() > 0) {
+            let q = f.pick(Self::row(r, self.sel));
+            c.fill(q, 13.0, WHITE.a(0.12 * ((low - q.y) / ROW).clamp(0.0, 1.0)));
+        }
+        let mut alive = Vec::new();
         for n in 0..self.rows() {
+            let id = match self.found.get(n.wrapping_sub(self.sum.is_some() as usize)) {
+                Some(e) => mark(&e.target),
+                None => n.min(1) as u64 + (n >= self.found.len()) as u64,
+            };
+            alive.push(id);
+            let (a, dy) = flow.as_mut().map_or((1.0, 0.0), |f| f.row(id, n));
             let q = Self::row(r, n);
+            let a = a * ((low - q.y) / ROW).clamp(0.0, 1.0);
+            let still = flow.is_none();
+            c.with_alpha(a, |c| self.paint_row(ctx, c, Rect { y: q.y + dy, ..q }, n, still));
+        }
+        if let Some(f) = &mut flow {
+            f.done(&alive);
+        }
+        self.flow = flow;
+    }
+
+    fn paint_row(&self, ctx: &Ctx, c: &mut Canvas, q: Rect, n: usize, still: bool) {
+        {
             let on = n == self.sel;
-            if on {
+            if on && still {
                 c.fill(q, 13.0, WHITE.a(0.12));
+            }
+            if on {
                 c.icon(Icon::Enter, (q.x + q.w - 20.0, q.cy()), 14.0, WHITE.a(0.55));
             }
             let i = Rect::new(q.x + 10.0, q.cy() - 14.0, 28.0, 28.0);
@@ -284,7 +324,7 @@ impl Launcher {
                     let l = c.text.line(hint, 12.5 * c.s, Weight::Medium);
                     c.draw(&l, q.x + q.w - 38.0 - l.width / c.s, q.cy(), WHITE.a(0.55));
                 }
-                continue;
+                return;
             }
             match self.found.get(n - self.sum.is_some() as usize) {
                 Some(e) => {

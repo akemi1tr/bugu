@@ -236,6 +236,10 @@ impl Surface for Ask {
         self.picking = false;
     }
     fn click(&mut self, ctx: &Ctx, p: (f32, f32), b: Button) -> Option<Action> {
+        let at = self.panel(ctx);
+        if super::backs(ctx, at, at.y + 23.0, p, b) {
+            return Some(Action::Back);
+        }
         if std::mem::take(&mut self.picking) || b != Button::Left {
             return None;
         }
@@ -265,7 +269,7 @@ impl Surface for Ask {
     }
     fn key(&mut self, ctx: &Ctx, k: Key) -> Option<Action> {
         match k {
-            Key::Esc => return Some(Action::ClosePanel),
+            Key::Esc => return Some(Action::Back),
             Key::Enter => return self.go(ctx),
             Key::Up => self.up += 48.0,
             Key::Down => self.up = (self.up - 48.0).max(0.0),
@@ -287,9 +291,10 @@ impl Surface for Ask {
         let t = &ctx.state.talk;
         let s = service(&ctx.cfg.ai);
         c.glass(r, 22.0, &ctx.back, &panel_glass(ctx));
-        c.icon(Icon::Sparkle, (r.x + IN + 12.0, r.y + 23.0), 18.0, accent);
-        let w = c.label("Yapay zeka", r.x + IN + 28.0, r.y + 23.0, 15.0, Weight::Bold, WHITE);
-        c.label(s.name, r.x + IN + 37.0 + w, r.y + 23.5, 12.5, Weight::SemiBold, WHITE.a(0.55));
+        let back = super::back(ctx, c, r, r.y + 23.0, self.mouse);
+        c.icon(Icon::Sparkle, (r.x + IN + 12.0 + back, r.y + 23.0), 18.0, accent);
+        let w = c.label("Yapay zeka", r.x + IN + 28.0 + back, r.y + 23.0, 15.0, Weight::Bold, WHITE);
+        c.label(s.name, r.x + IN + 37.0 + back + w, r.y + 23.5, 12.5, Weight::SemiBold, WHITE.a(0.55));
         let button = |c: &mut Canvas, n: usize, i: Icon, h: Hit, on: bool| {
             let q = Self::button(r, n);
             if hot == Some(h) || on {

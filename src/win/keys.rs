@@ -1,4 +1,4 @@
-//! Win, Win+A, Win+S ve ses tuslari: Windows'un kendi pencereleri yerine Buğu'nunkiler acilsin.
+//! Win, Win+A, Win+S, Win+V ve ses tuslari: Windows'un kendi pencereleri yerine Buğu'nunkiler acilsin.
 //! Sol Alt'i da `grab` icin bu kanca izler. Ham giris (raw input) kullanilmaz: onu kullanan programin
 //! kancasi, kendi penceresi ondeyken Windows tarafindan cagrilmaz ve Win tusu kacardi.
 //! Yalnizca bu tuslara bakilir, hicbir tus saklanmaz ya da baska yere yollanmaz. Tam ekran
@@ -18,12 +18,13 @@ pub enum Press {
     Start,
     Quick,
     Search,
+    Clips,
     Louder,
     Softer,
     Mute,
 }
 
-pub const ALL: [Press; 6] = [Press::Start, Press::Quick, Press::Search, Press::Louder, Press::Softer, Press::Mute];
+pub const ALL: [Press; 7] = [Press::Start, Press::Quick, Press::Search, Press::Clips, Press::Louder, Press::Softer, Press::Mute];
 
 /// Buğu'nun kendi yolladigi tuslarin isareti; kanca onlara karismaz.
 pub const OURS: usize = 0x4255_4b59;
@@ -93,6 +94,7 @@ fn step(w: &mut Win, key: VIRTUAL_KEY, up: bool, other: bool, off: bool) -> Do {
         VK_VOLUME_MUTE => Some(Press::Mute),
         VK_A if w.hidden != 0 => Some(Press::Quick),
         VK_S | VK_Q if w.hidden != 0 => Some(Press::Search),
+        VK_V if w.hidden != 0 => Some(Press::Clips),
         _ => None,
     };
     let Some(p) = p else {

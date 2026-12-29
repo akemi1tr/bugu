@@ -152,7 +152,7 @@ Testler: `cargo test`
 
 ## Teşekkür
 
-Yazı tipi Urbanist (OFL), simgeler Phosphor (MIT); lisansları [`lisanslar`](lisanslar) klasöründe.
+Yazı tipi Urbanist (OFL); lisansı [`lisanslar`](lisanslar) klasöründe. Simgeler Buğu'nun kendi çizimi: [`assets/icons`](assets/icons).
 Camın kırılma hesabı [Kyant/AndroidLiquidGlass](https://github.com/Kyant0/AndroidLiquidGlass) ve
 [shuding/liquid-glass](https://github.com/shuding/liquid-glass) incelenerek yazıldı.
 Cin lambası efektinin yöntemi [Ciechan/BCGenieEffect](https://github.com/Ciechan/BCGenieEffect) ve

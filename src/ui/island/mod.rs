@@ -145,6 +145,7 @@ pub struct Island {
     level: f32,
     face: Face,
     band: Band,
+    mouse: Option<(f32, f32)>,
     fall: Fall,
 }
 
@@ -232,6 +233,7 @@ impl Island {
             level: 0.0,
             face: Face { glad: Spring::new(0.0, 0.26, 0.1) },
             band: Band::default(),
+            mouse: None,
             fall: Fall::default(),
         };
         i.changed(ctx);
@@ -625,12 +627,20 @@ impl Surface for Island {
         m | self.w.step(dt) | self.h.step(dt) | self.grow.step(dt) | self.mix.step(dt) | self.fade.step(dt)
     }
 
+    fn plays(&self, ctx: &Ctx) -> Option<u32> {
+        (ctx.cfg.flurry && !ctx.strip && self.band.lively()).then_some(50)
+    }
+    fn play(&mut self, ctx: &Ctx, dt: f32) {
+        let r = self.panel(ctx);
+        self.band.play(dt, self.mouse.map(|p| (p.0 - r.x, p.1 - r.y - r.h)));
+    }
     fn sings(&self) -> bool {
         self.to == Stage::Page(MUSIC)
     }
 
     fn hover(&mut self, ctx: &Ctx, p: Option<(f32, f32)>) -> bool {
         let was = self.inside;
+        self.mouse = p;
         self.inside = p.is_some_and(|p| self.panel(ctx).inset(-6.0).has(p));
         if self.inside && was {
             self.linger = 0.0;
@@ -771,7 +781,10 @@ impl Surface for Island {
         if let Some(k) = ctx.decor().filter(|_| !ctx.strip) {
             c.on_dark(|c| self.fall.paint(c, k));
             let round = if ctx.cfg.mac_island { lerp(15.0, 30.0, t) } else { lerp(PILL / 2.0, 26.0, t) };
-            c.on_dark(|c| self.band.paint(c, k, r, round, true));
+            c.on_dark(|c| {
+                self.band.paint(c, k, r, round, true);
+                self.band.shine(c, r, round, true);
+            });
         }
         let (from, to, m, f) = (self.from, self.to, self.mix.x, self.fade.x);
         if m < 0.45 {

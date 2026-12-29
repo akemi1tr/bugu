@@ -11,11 +11,13 @@ pub mod decor;
 pub mod desk;
 pub mod dock;
 pub mod field;
+pub mod flow;
 pub mod island;
 pub mod launcher;
 pub mod menu;
 pub mod mixer;
 pub mod notes;
+pub mod pal;
 pub mod peek;
 pub mod quick;
 pub mod settings;
@@ -275,6 +277,11 @@ pub trait Surface {
     fn each_second(&self) -> bool {
         false
     }
+    /// Kendi kendine oynayan bir seyi (isiklar, penguen) varsa kac ms'de bir ilerlesin?
+    fn plays(&self, _ctx: &Ctx) -> Option<u32> {
+        None
+    }
+    fn play(&mut self, _ctx: &Ctx, _dt: f32) {}
     /// Kelime kelime dolan sarki sozu gosteriyor mu?
     fn sings(&self) -> bool {
         false
@@ -417,7 +424,7 @@ pub fn panel(which: Panel, ctx: &Ctx) -> Box<dyn Surface> {
     match which {
         Panel::System => Box::new(system::System::new(ctx)),
         Panel::Quick => Box::new(quick::Quick::new(ctx)),
-        Panel::Launcher => Box::new(launcher::Launcher::new(ctx)),
+        Panel::Launcher => Box::new(launcher::Launcher::alive(ctx)),
         Panel::Start => Box::new(start::Start::new(ctx)),
         Panel::Calendar => Box::new(calendar::Calendar::new(ctx)),
         Panel::Themes => Box::new(themes::Themes::new(ctx)),
@@ -482,6 +489,25 @@ pub fn app_icon(c: &mut Canvas, icon: Option<&std::sync::Arc<tiny_skia::Pixmap>>
             }
         }
     }
+}
+
+/// Panel basliginin solundaki geri oku. Yalnizca Ayarlar'dan gelindiyse vardir; donen, basligin
+/// ne kadar saga kayacagi. `y` basligin ortasi.
+pub fn back(ctx: &Ctx, c: &mut Canvas, r: Rect, y: f32, mouse: Option<(f32, f32)>) -> f32 {
+    if !ctx.state.back {
+        return 0.0;
+    }
+    let q = back_at(r, y);
+    c.fill(q, 13.0, WHITE.a(if mouse.is_some_and(|p| q.has(p)) { 0.22 } else { 0.10 }));
+    c.icon(Icon::CaretLeft, (q.cx() - 0.8, q.cy()), 12.5, WHITE.a(0.95));
+    30.0
+}
+fn back_at(r: Rect, y: f32) -> Rect {
+    Rect::new(r.x + 12.0, y - 13.0, 26.0, 26.0)
+}
+/// Geri okuna mi basildi?
+pub fn backs(ctx: &Ctx, r: Rect, y: f32, p: (f32, f32), b: Button) -> bool {
+    ctx.state.back && b == Button::Left && back_at(r, y).inset(-3.0).has(p)
 }
 
 pub fn panel_glass(ctx: &Ctx) -> Glass {

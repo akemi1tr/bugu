@@ -127,7 +127,7 @@ impl Surface for Style {
         old != key(p.and_then(Self::hit))
     }
     fn key(&mut self, _: &Ctx, k: Key) -> Option<Action> {
-        (k == Key::Esc).then_some(Action::ClosePanel)
+        (k == Key::Esc).then_some(Action::Back)
     }
     fn under(&self, _: &Ctx, p: (f32, f32)) -> u64 {
         mark(&Self::hit(p))
@@ -155,7 +155,11 @@ impl Surface for Style {
     fn cancel(&mut self, _: &Ctx) {
         self.grab = None;
     }
-    fn click(&mut self, _: &Ctx, p: (f32, f32), b: Button) -> Option<Action> {
+    fn click(&mut self, ctx: &Ctx, p: (f32, f32), b: Button) -> Option<Action> {
+        let at = Self::panel();
+        if super::backs(ctx, at, at.y + 22.0, p, b) {
+            return Some(Action::Back);
+        }
         if let Some(v) = self.grab.take() {
             return Some(Action::SetArrowSize(v as u32));
         }
@@ -170,7 +174,8 @@ impl Surface for Style {
         let accent = ctx.cfg.accent;
         let hot = self.mouse.and_then(Self::hit);
         c.glass(r, 22.0, &ctx.back, &panel_glass(ctx));
-        c.label("Dock stili", r.x + IN + 4.0, r.y + 22.0, 15.0, Weight::Bold, WHITE);
+        let back = super::back(ctx, c, r, r.y + 22.0, self.mouse);
+        c.label("Dock stili", r.x + IN + 4.0 + back, r.y + 22.0, 15.0, Weight::Bold, WHITE);
         let card = |c: &mut Canvas, q: Rect, on: bool, over: bool, name: &str| {
             c.fill(q, 14.0, if on { accent.a(0.28) } else { WHITE.a(if over { 0.14 } else { 0.07 }) });
             if on {

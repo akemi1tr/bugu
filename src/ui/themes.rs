@@ -114,7 +114,7 @@ impl Surface for Themes {
         was != key(p.and_then(Self::hit))
     }
     fn key(&mut self, _: &Ctx, k: Key) -> Option<Action> {
-        (k == Key::Esc).then_some(Action::ClosePanel)
+        (k == Key::Esc).then_some(Action::Back)
     }
     fn shrink(&self, ctx: &Ctx) -> f32 {
         squeeze(ctx, H + 30.0)
@@ -151,6 +151,10 @@ impl Surface for Themes {
         self.grab.then(|| Action::SetClear(Self::clear_at(Self::panel(), p.0), false))
     }
     fn click(&mut self, ctx: &Ctx, p: (f32, f32), b: Button) -> Option<Action> {
+        let at = Self::panel();
+        if super::backs(ctx, at, at.y + 21.0, p, b) {
+            return Some(Action::Back);
+        }
         if std::mem::take(&mut self.grab) {
             return Some(Action::SetClear(Self::clear_at(Self::panel(), p.0), true));
         }
@@ -171,7 +175,8 @@ impl Surface for Themes {
         let hot = self.mouse.and_then(Self::hit);
         let now = theme::current(&ctx.cfg);
         c.glass(r, 22.0, &ctx.back, &panel_glass(ctx));
-        c.label("Temalar", r.x + IN + 4.0, r.y + 21.0, 15.0, Weight::Bold, WHITE);
+        let back = super::back(ctx, c, r, r.y + 21.0, self.mouse);
+        c.label("Temalar", r.x + IN + 4.0 + back, r.y + 21.0, 15.0, Weight::Bold, WHITE);
         for n in 0..COUNT {
             let q = Self::card(r, n);
             let (name, l) = Self::look(ctx, n);

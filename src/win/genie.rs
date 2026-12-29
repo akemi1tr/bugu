@@ -20,7 +20,7 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// Efektin suresi, saniye
-const TIME: f32 = 0.42;
+const TIME: f32 = 0.46;
 /// Geri gelirken kullanilacak goruntuler; en cok bu kadari saklanir (yari boyda, ~0.5 MB).
 const KEEP: usize = 12;
 
@@ -118,6 +118,9 @@ struct Stage {
     hwnd: HWND,
     dib: Dib,
     at: (i32, i32),
+    /// Son karenin satirlari
+    rows: (usize, usize),
+    shown: bool,
 }
 
 impl Stage {
@@ -125,17 +128,35 @@ impl Stage {
         let ex = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE;
         let hwnd = unsafe { CreateWindowExW(ex, w!("STATIC"), w!(""), WS_POPUP, r.left, r.top, 0, 0, None, None, None, None) }.ok()?;
         let dib = Dib::new((r.right - r.left) as u32, (r.bottom - r.top) as u32)?;
-        Some(Self { hwnd, dib, at: (r.left, r.top) })
+        let rows = (0, dib.h as usize);
+        Some(Self { hwnd, dib, at: (r.left, r.top), rows, shown: false })
     }
     fn show(&mut self, f: &Flight, t: f32, s: &Sheet) {
         let (w, h) = (self.dib.w as usize, self.dib.h as usize);
         let px = unsafe { std::slice::from_raw_parts_mut(self.dib.bits, w * h * 4) };
-        f.draw(t, s, px, w, h);
+        let old = self.rows;
+        self.rows = f.draw(t, s, px, w, h, old);
         unsafe {
             let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8, ..Default::default() };
             let (at, size) = (POINT { x: self.at.0, y: self.at.1 }, SIZE { cx: w as i32, cy: h as i32 });
-            let _ = UpdateLayeredWindow(self.hwnd, None, Some(&at), Some(&size), Some(self.dib.dc), Some(&POINT::default()), COLORREF(0), Some(&blend), ULW_ALPHA);
-            let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+            // Goruntu asagi aktikca ustte kalan yer Windows'a yeniden yollanmaz.
+            let dirty = RECT { left: 0, top: old.0.min(self.rows.0) as i32, right: w as i32, bottom: old.1.max(self.rows.1) as i32 };
+            let zero = POINT::default();
+            let info = UPDATELAYEREDWINDOWINFO {
+                cbSize: size_of::<UPDATELAYEREDWINDOWINFO>() as u32,
+                pptDst: &at,
+                psize: &size,
+                hdcSrc: self.dib.dc,
+                pptSrc: &zero,
+                pblend: &blend,
+                dwFlags: ULW_ALPHA,
+                prcDirty: if self.shown { &dirty } else { std::ptr::null() },
+                ..Default::default()
+            };
+            let _ = UpdateLayeredWindowIndirect(self.hwnd, &info);
+            if !std::mem::replace(&mut self.shown, true) {
+                let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+            }
             let mut m = MSG::default();
             while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
                 DispatchMessageW(&m);

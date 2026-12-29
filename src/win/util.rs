@@ -45,6 +45,12 @@ pub fn from_buf(b: &[u16]) -> String {
     String::from_utf16_lossy(&b[..n])
 }
 
+/// Artik dokunulmayan sayfalari RAM'den birakir; gereken geri gelir.
+pub fn slim() {
+    use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
+    let _ = unsafe { SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX) };
+}
+
 /// %APPDATA%\Bugu
 pub fn data_dir() -> PathBuf {
     let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);

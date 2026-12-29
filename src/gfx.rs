@@ -2,6 +2,7 @@
 //! boylece ekrana verirken hic kopya/donusum gerekmez. Renkler ve resimler girerken cevrilir.
 
 use crate::icons::Icon;
+use crate::svg::Sign;
 use crate::text::{Line, Text, Weight};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -317,7 +318,6 @@ struct Sizes {
 
 thread_local! {
     static SIZES: RefCell<HashMap<usize, Sizes>> = RefCell::new(HashMap::new());
-    static ICONS: RefCell<HashMap<Icon, Path>> = RefCell::new(HashMap::new());
 }
 
 /// Cizilecek cam stili (ayarlardan gelir).
@@ -728,12 +728,6 @@ impl<'a> Canvas<'a> {
         }
     }
 
-    /// Cam yerine duz govde; ustundekiler koyu zemine gore renklenir, canli arka plan da istenmez.
-    pub fn solid(&mut self, r: Rect, radius: f32, k: Rgba) {
-        (self.tone, self.cache.under) = (0.0, None);
-        self.fill(r, radius, k);
-    }
-
     /// Ince ilerleme halkasi; `f` 0..1, saat 12'den baslar.
     pub fn ring(&mut self, center: (f32, f32), radius: f32, width: f32, f: f32, track: Rgba, c: Rgba) {
         if self.alpha <= 0.0 {
@@ -807,14 +801,33 @@ impl<'a> Canvas<'a> {
     /// Ortasi parlak, kenarina dogru sonen isik.
     pub fn glow(&mut self, at: (f32, f32), radius: f32, c: Rgba) {
         let c = c.a(self.alpha);
-        if c.3 <= 0.002 {
+        let (x, y, r) = (at.0 * self.s, at.1 * self.s, radius * self.s);
+        if c.3 <= 0.002 || r < 0.5 {
             return;
         }
-        let (p, r) = (Point::from_xy(at.0 * self.s, at.1 * self.s), radius * self.s);
-        let stops = vec![GradientStop::new(0.0, c.sk()), GradientStop::new(0.45, c.a(0.36).sk()), GradientStop::new(1.0, c.a(0.0).sk())];
-        let g = RadialGradient::new(p, 0.0, p, r, stops, SpreadMode::Pad, Transform::identity());
-        if let (Some(g), Some(k)) = (g, PathBuilder::from_circle(p.x, p.y, r)) {
-            self.fill_path(&k, g, Transform::identity());
+        self.touch();
+        let (w, h) = (self.px.width() as i32, self.px.height() as i32);
+        let (x0, x1) = (((x - r).floor() as i32).max(0), ((x + r).ceil() as i32).min(w));
+        let (y0, y1) = (((y - r).floor() as i32).max(0), ((y + r).ceil() as i32).min(h));
+        let col = [c.2 as u32, c.1 as u32, c.0 as u32, 255];
+        let data = self.px.data_mut();
+        for py in y0..y1 {
+            let dy = (py as f32 + 0.5 - y) / r;
+            for px in x0..x1 {
+                let dx = (px as f32 + 0.5 - x) / r;
+                let d = dx * dx + dy * dy;
+                if d >= 1.0 {
+                    continue;
+                }
+                // Ortada tam, yolun yarisinda ucte bir, kenarda sifir
+                let d = d.sqrt();
+                let k = if d < 0.45 { 1.0 - d * (0.64 / 0.45) } else { 0.36 * (1.0 - d) / 0.55 };
+                let a = (k * c.3 * 255.0) as u32;
+                let i = ((py * w + px) * 4) as usize;
+                for (o, v) in data[i..i + 4].iter_mut().zip(col) {
+                    *o = ((v * a + *o as u32 * (255 - a) + 127) / 255) as u8;
+                }
+            }
         }
     }
 
@@ -830,20 +843,41 @@ impl<'a> Canvas<'a> {
     }
 
     pub fn icon(&mut self, icon: Icon, center: (f32, f32), size: f32, c: Rgba) {
-        if self.alpha <= 0.0 {
+        self.sign(Sign::Icon(icon), center, size, c);
+    }
+
+    /// Pil isareti; ici gercek yuzde kadar dolar.
+    pub fn battery(&mut self, center: (f32, f32), size: f32, percent: u8, charging: bool, c: Rgba) {
+        self.sign(Sign::battery(percent, charging), center, size, c);
+    }
+
+    fn sign(&mut self, sign: Sign, center: (f32, f32), size: f32, c: Rgba) {
+        if self.alpha <= 0.0 || size <= 0.0 {
             return;
         }
         self.touch();
-        let k = size * self.s / 256.0;
-        let t = Transform::from_scale(k, k).post_translate(
-            (center.0 - size / 2.0) * self.s,
-            (center.1 - size / 2.0) * self.s,
-        );
-        let sh = Shader::SolidColor(self.ink(c).a(self.alpha).sk());
-        ICONS.with_borrow_mut(|m| {
-            let p = m.entry(icon).or_insert_with(|| parse_svg(icon.path()));
-            self.px.fill_path(p, &Self::paint(sh), FillRule::Winding, t, None);
-        });
+        let c = self.ink(c).a(self.alpha);
+        let (m, x0, y0) = crate::svg::cover(sign, size * self.s, (center.0 - size / 2.0) * self.s, (center.1 - size / 2.0) * self.s);
+        let (w, h) = (self.px.width() as i32, self.px.height() as i32);
+        let col = [c.2 as u32, c.1 as u32, c.0 as u32, 255];
+        let a256 = (c.3 * 256.0) as u32;
+        let data = self.px.data_mut();
+        for (y, row) in m.px.chunks_exact(m.n).enumerate() {
+            let y = y0 + y as i32;
+            if y < 0 || y >= h {
+                continue;
+            }
+            for (x, v) in row.iter().enumerate() {
+                let (x, a) = (x0 + x as i32, *v as u32 * a256 / 256);
+                if a == 0 || x < 0 || x >= w {
+                    continue;
+                }
+                let i = ((y * w + x) * 4) as usize;
+                for (d, k) in data[i..i + 4].iter_mut().zip(col) {
+                    *d = ((k * a + *d as u32 * (255 - a) + 127) / 255) as u8;
+                }
+            }
+        }
     }
 
     /// Uygulama simgesi: buyuk asli bir kez, cizilecegi boya indirilir. Dururken piksel piksel oturur,
@@ -880,6 +914,20 @@ impl<'a> Canvas<'a> {
         let Some(map) = map else { return };
         let at = if still { Rect::new(q.x.round() / self.s, q.y.round() / self.s, n as f32 / self.s, n as f32 / self.s) } else { r };
         self.image(map.as_ref(), at, 0.0);
+    }
+
+    /// Renkli simge (`art.rs`); `size` duz simgeninkiyle ayni gorunur boyu verir.
+    pub fn art(&mut self, a: crate::art::Art, at: (f32, f32), size: f32) {
+        let z = size * 1.1;
+        self.picture(&crate::art::get(a), Rect::new(at.0 - z / 2.0, at.1 - z / 2.0, z, z));
+    }
+
+    /// Hava durumu simgesi: renklisi varsa o, yoksa duz olani.
+    pub fn sky(&mut self, i: Icon, at: (f32, f32), size: f32, c: Rgba) {
+        match crate::art::sky(i) {
+            Some(a) => self.art(a, at, size * 1.08),
+            None => self.icon(i, at, size, c),
+        }
     }
 
     /// Resmi `r` icine, kosesi yuvarlak cizer. Resim BGRA olmali.
@@ -1040,7 +1088,7 @@ pub fn swap_rb(data: &mut [u8]) {
 }
 
 
-/// Phosphor ikonlarinda gecen komutlar icin kucuk bir SVG yolu okuyucu.
+/// SVG dosyalarindaki `d` degerini okur.
 pub fn parse_svg(d: &str) -> Path {
     let mut b = PathBuilder::new();
     let bytes = d.as_bytes();

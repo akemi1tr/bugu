@@ -2,7 +2,8 @@
 //! .cur ve .ani bicimine cevrilir. Windows'a verme isi `win/pointer.rs` icinde.
 //! Yeni stil eklemek icin `ALL`a bir satir.
 
-use crate::gfx::{parse_svg, Rgba, WHITE};
+use crate::gfx::{Rgba, WHITE};
+use crate::svg;
 use crate::icons::Icon;
 use crate::theme;
 use tiny_skia::*;
@@ -105,9 +106,9 @@ fn thick(p: Path, w: f32) -> Option<Path> {
 
 /// Simgeyi `size` boyunda, ortasi `mid`e gelecek sekilde, `turn` derece donuk verir.
 fn glyph(i: Icon, mid: (f32, f32), size: f32, turn: f32) -> Option<Path> {
-    let k = size / 256.0;
-    let t = Transform::from_translate(-128.0, -128.0).post_rotate(turn).post_scale(k, k).post_translate(mid.0, mid.1);
-    parse_svg(i.path()).transform(t)
+    let (k, half) = (size / svg::GRID, svg::GRID / 2.0);
+    let t = Transform::from_translate(-half, -half).post_rotate(turn).post_scale(k, k).post_translate(mid.0, mid.1);
+    svg::outline(i)?.transform(t)
 }
 
 /// 32 birimlik alanda sekil ve tiklama noktasi. Donen halka ayri cizilir.

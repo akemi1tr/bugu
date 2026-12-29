@@ -1,6 +1,7 @@
 //! Mevsim susleri: dock'un ustune oturan, adanin altindan sarkan kar, yaprak, isik...
 //!
-//! Serit bir kez cizilip saklanir; dururken hicbir maliyeti yoktur. Dusen parcalar yalnizca fare
+//! Serit bir kez cizilip saklanir; dururken hicbir maliyeti yoktur. Yalnizca yilbasi isiklari canlidir:
+//! sirayla yanar, sallanir, fare gecince birbirine carpar. Dusen parcalar yalnizca fare
 //! dock'a ya da adaya gelince birkac saniye gorunur.
 //! Yeni sus eklemek icin: `Kind`e bir ad, `Kind::ALL`a bir satir, `draw`a cizimi.
 
@@ -115,7 +116,7 @@ impl Rand {
         self.0 ^= self.0 << 17;
         (self.0 >> 40) as f32 / (1u64 << 24) as f32
     }
-    fn of(&mut self, a: f32, b: f32) -> f32 {
+    pub fn of(&mut self, a: f32, b: f32) -> f32 {
         lerp(a, b, self.f())
     }
     fn pick<T: Copy>(&mut self, v: &[T]) -> T {
@@ -247,6 +248,10 @@ fn dot(c: &mut Canvas, at: (f32, f32), r: f32, col: Rgba) {
     c.fill(Rect::new(at.0 - r, at.1 - r, 2.0 * r, 2.0 * r), r, col);
 }
 
+pub fn heart(c: &mut Canvas, at: (f32, f32), size: f32, col: Rgba) {
+    put(c, Shape::Heart, at, size, 0.0, col);
+}
+
 fn flower(c: &mut Canvas, at: (f32, f32), size: f32, n: usize, turn: f32, petal: Rgba, heart: Rgba) {
     for i in 0..n {
         put(c, Shape::Petal, at, size, turn + std::f32::consts::TAU * i as f32 / n as f32, petal);
@@ -289,11 +294,26 @@ impl Edge {
         let n = ((b - a) / 3.0).ceil().max(2.0) as usize;
         (0..=n).map(|i| a + (b - a) * i as f32 / n as f32).map(|x| self.at(x, f(x))).collect()
     }
-    /// Aralikli yerler: her biri biraz oynatilmis
+    fn mid(&self) -> f32 {
+        self.w / 2.0
+    }
+    /// Aralikli yerler, ortadan disari dogru; her biri biraz oynatilmis. Dizilim ortaya baglidir: serit
+    /// genisleyince eskiler yerinde kalir, yalnizca uclara yenileri eklenir. Bunun icin `r` her
+    /// dizide bastan kurulur.
     fn steps(&self, gap: f32, r: &mut Rand) -> Vec<f32> {
+        *r = Rand::new((gap * 64.0) as u64 * 7919 + (self.dir > 0.0) as u64 * 31 + 7);
+        let mut shake = Rand::new((gap * 64.0) as u64 * 104_729 + 3);
         let (a, b) = self.span();
-        let n = ((b - a) / gap).floor().max(1.0) as usize;
-        (0..=n).map(|i| a + (b - a) * i as f32 / n as f32 + if i == 0 || i == n { 0.0 } else { r.of(-0.28, 0.28) * gap }).collect()
+        let n = ((b - a) / 2.0 / gap).floor() as i32;
+        std::iter::once(0)
+            .chain((1..=n).flat_map(|i| [i, -i]))
+            .map(|i| self.mid() + (i as f32 + shake.of(-0.28, 0.28)) * gap)
+            .filter(|x| (a..=b).contains(x))
+            .collect()
+    }
+    /// Ortadan kacinci sirada?
+    fn rank(&self, x: f32, gap: f32) -> i32 {
+        ((x - self.mid()) / gap).round() as i32
     }
 }
 
@@ -302,7 +322,8 @@ fn snow(c: &mut Canvas, e: &Edge, r: &mut Rand, tall: f32) {
     let (p1, p2, p3) = (r.of(0.0, 6.0), r.of(0.0, 6.0), r.of(0.0, 6.0));
     let ends = |x: f32| ((x - a) / 22.0).min((b - x) / 22.0).clamp(0.0, 1.0);
     let hill = |x: f32| {
-        let v = 0.5 + 0.22 * (x * 0.047 + p1).sin() + 0.16 * (x * 0.11 + p2).sin() + 0.10 * (x * 0.23 + p3).sin();
+        let x0 = x - e.mid();
+        let v = 0.5 + 0.22 * (x0 * 0.047 + p1).sin() + 0.16 * (x0 * 0.11 + p2).sin() + 0.10 * (x0 * 0.23 + p3).sin();
         ends(x).sqrt() * tall * v.max(0.12)
     };
     if e.dir > 0.0 {
@@ -315,7 +336,7 @@ fn snow(c: &mut Canvas, e: &Edge, r: &mut Rand, tall: f32) {
         }
     }
     let mut pts = e.curve(a, b, &hill);
-    let mut back = e.curve(a, b, |x| -1.6 - 1.4 * (0.5 + 0.5 * (x * 0.31 + p2).sin()) * ends(x));
+    let mut back = e.curve(a, b, |x| -1.6 - 1.4 * (0.5 + 0.5 * ((x - e.mid()) * 0.31 + p2).sin()) * ends(x));
     back.reverse();
     pts.extend(back);
     let (hi, lo) = (WHITE, Rgba(205, 226, 246, 1.0));
@@ -324,7 +345,8 @@ fn snow(c: &mut Canvas, e: &Edge, r: &mut Rand, tall: f32) {
 
 fn vine(c: &mut Canvas, e: &Edge, wave: f32, width: f32, col: Rgba) -> impl Fn(f32) -> f32 {
     let (a, b) = e.span();
-    let f = move |x: f32| 1.2 + wave * (x * 0.085).sin();
+    let mid = e.mid();
+    let f = move |x: f32| 1.2 + wave * ((x - mid) * 0.085).sin();
     c.line(&e.curve(a, b, f), width, col);
     f
 }
@@ -332,12 +354,11 @@ fn vine(c: &mut Canvas, e: &Edge, wave: f32, width: f32, col: Rgba) -> impl Fn(f
 /// Iki uc arasinda sarkan ip; `f(x)` = kenardan uzaklik.
 fn rope(c: &mut Canvas, e: &Edge, gap: f32, sag: f32, col: Rgba) -> (f32, impl Fn(f32) -> f32) {
     let (a, b) = e.span();
-    let n = ((b - a) / gap).round().max(1.0);
-    let w = (b - a) / n;
+    let (w, mid) = (gap, e.mid());
     // Adada asagi sarkar; dock'ta yercekimi iceri ceker, ip kenarin biraz ustunde baslar.
     let (top, k) = if e.dir > 0.0 { (0.5, sag) } else { (5.5, -sag) };
     let f = move |x: f32| {
-        let t = ((x - a) / w).fract();
+        let t = ((x - mid) / w + 0.5).rem_euclid(1.0);
         top + k * 4.0 * t * (1.0 - t)
     };
     c.line(&e.curve(a, b, f), 1.1, col);
@@ -360,14 +381,7 @@ fn draw(c: &mut Canvas, e: &Edge, kind: Kind) {
                 let t = r.of(-1.25, 1.25);
                 c.line(&[p, (p.0 + t.sin() * 6.0, p.1 - t.cos() * 5.0 * -e.dir.signum())], 1.3, g);
             }
-            let cols = [Rgba(255, 92, 92, 1.0), Rgba(255, 206, 92, 1.0), Rgba(110, 200, 255, 1.0), Rgba(140, 236, 150, 1.0), Rgba(238, 150, 255, 1.0)];
-            for (n, x) in e.steps(25.0, r).into_iter().enumerate() {
-                let p = e.at(x, r.of(3.5, 6.0));
-                let k = cols[n % cols.len()];
-                c.glow(p, 11.0, k.a(0.62));
-                put(c, Shape::Bulb, p, 8.0, if e.dir > 0.0 { 0.0 } else { PI } + r.of(-0.3, 0.3), k);
-                dot(c, (p.0 - 0.8, p.1 - 0.4), 0.9, WHITE.a(0.85));
-            }
+            // Ampuller sallanip yandigi icin her karede ayri cizilir (`Band::shine`).
         }
         Kind::Blossom => {
             let f = vine(c, e, 1.6, 1.5, Rgba(122, 92, 74, 1.0));
@@ -401,7 +415,7 @@ fn draw(c: &mut Canvas, e: &Edge, kind: Kind) {
                 (6.6, 0.094, 2.3, Rgba(122, 212, 236, 0.95), Rgba(52, 146, 208, 0.95)),
             ] {
                 // Sivri tepeli, dibi yuvarlak dalga
-                let f = |x: f32| ends(x) * tall * (0.42 + 0.58 * (1.0 - (x * len + at).sin().abs()));
+                let f = |x: f32| ends(x) * tall * (0.42 + 0.58 * (1.0 - ((x - e.mid()) * len + at).sin().abs()));
                 let line = e.curve(a, b, f);
                 let mut pts = line.clone();
                 let mut back = e.curve(a, b, |_| -1.0);
@@ -436,14 +450,12 @@ fn draw(c: &mut Canvas, e: &Edge, kind: Kind) {
         Kind::Ramadan => {
             let gold = Rgba(250, 206, 112, 1.0);
             let (w, f) = rope(c, e, 58.0, 4.0, gold.a(0.75));
-            let a = e.span().0;
-            let n = ((e.w - 2.0 * a) / w).round() as usize;
-            for i in 0..n {
-                for (k, t) in [0.0, 0.25, 0.5, 0.75].into_iter().enumerate() {
-                    let x = a + (i as f32 + t) * w;
-                    if i == 0 && k == 0 {
-                        continue;
-                    }
+            let (a, b) = e.span();
+            // Fenerler ipin tutturuldugu yerlerde, ay ve yildizlar aralarinda
+            let n = ((b - a) / 2.0 / (w / 4.0)).floor() as i32;
+            for j in -n..=n {
+                {
+                    let (k, x) = ((j + 2).rem_euclid(4), e.mid() + j as f32 * w / 4.0);
                     let p = e.at(x, f(x));
                     let hang = |d: f32| (p.0, p.1 + d);
                     match k {
@@ -460,10 +472,11 @@ fn draw(c: &mut Canvas, e: &Edge, kind: Kind) {
         }
         Kind::Flags => {
             let (_, f) = rope(c, e, 92.0, 3.0, WHITE.a(0.85));
-            for (n, x) in e.steps(13.0, &mut Rand::new(3)).into_iter().enumerate() {
+            for x in e.steps(13.0, &mut Rand::new(3)) {
+                let n = e.rank(x, 13.0);
                 let p = e.at(x, f(x));
                 let q = (p.0, p.1 + 4.6);
-                if n % 2 == 0 {
+                if n.rem_euclid(2) == 0 {
                     put(c, Shape::Flag, q, 10.0, 0.0, Rgba(227, 10, 23, 1.0));
                     put(c, Shape::Moon, (q.0 - 0.7, q.1 - 2.2), 3.8, 0.0, WHITE);
                     put(c, Shape::Star, (q.0 + 1.5, q.1 - 2.2), 1.9, 0.3, WHITE);
@@ -534,6 +547,43 @@ fn draw(c: &mut Canvas, e: &Edge, kind: Kind) {
 pub struct Band {
     key: Option<(Kind, u32, u32, u32, bool)>,
     map: Option<Pixmap>,
+    bulbs: Vec<Bulb>,
+    t: f32,
+    last: Option<f32>,
+}
+
+/// Ipten sarkan ampul: kendi agirligiyla sallanir.
+struct Bulb {
+    /// Ortadan kacinci
+    n: i32,
+    /// Seridin basindan uzakligi ve ipin boyu
+    x: f32,
+    len: f32,
+    col: Rgba,
+    /// Kendine ozgu yanip sonmesi
+    own: f32,
+    tilt: f32,
+    v: f32,
+    show: f32,
+}
+
+const LIGHTS: [Rgba; 5] = [Rgba(255, 74, 82, 1.0), Rgba(255, 200, 70, 1.0), Rgba(84, 186, 255, 1.0), Rgba(96, 230, 124, 1.0), Rgba(234, 120, 255, 1.0)];
+
+/// `n`. ampulun `t` anindaki parlakligi, 0..1. Dort duzen sirayla birbirine karisir.
+fn lit(n: i32, own: f32, t: f32) -> f32 {
+    let wave = |x: f32| 0.5 + 0.5 * x.sin();
+    let one = |k: usize| match k % 4 {
+        // Soldan saga kosan isik
+        0 => wave(t * 3.4 - n as f32 * 0.85).powi(2),
+        // Her biri kendi keyfince
+        1 => (wave(t * (1.7 + own * 1.9) + own * 40.0) * 1.25 - 0.1).clamp(0.0, 1.0),
+        // Bir tekler, bir ciftler
+        2 => wave(t * 2.6 + n.rem_euclid(2) as f32 * std::f32::consts::PI),
+        // Hep birlikte nefes alir
+        _ => 0.35 + 0.65 * wave(t * 1.5),
+    };
+    let (k, f) = ((t / 7.0) as usize, (t / 7.0).fract());
+    lerp(one(k), one(k + 1), ((f - 0.85) / 0.15).clamp(0.0, 1.0))
 }
 
 impl Band {
@@ -555,11 +605,78 @@ impl Band {
                     draw(&mut k, &e, kind);
                 }
             }
+            let radius = radius.min(r.w / 2.0).min(r.h / 2.0);
+            self.hang(&Edge { w: key.1 as f32, radius, dir: if under { 1.0 } else { -1.0 }, base: 0.0 }, kind);
         }
         if let Some(m) = &self.map {
             let y = if under { r.y + r.h - IN } else { r.y - OUT };
             let (w, h) = (m.width() as f32 / c.s, m.height() as f32 / c.s);
             c.image(m.as_ref(), Rect::new(r.cx() - w / 2.0, y, w, h), 0.0);
+        }
+    }
+
+    fn hang(&mut self, e: &Edge, kind: Kind) {
+        let old = std::mem::take(&mut self.bulbs);
+        if kind != Kind::NewYear {
+            return;
+        }
+        let mut r = Rand::new(e.dir.to_bits() as u64 + 5);
+        let (a, b) = e.span();
+        for (i, x) in e.steps(23.0, &mut r).into_iter().enumerate() {
+            // `steps` ortadan disari dogru verir: 0, 1, -1, 2, -2...
+            let n = if i % 2 == 1 { i.div_ceil(2) as i32 } else { -(i as i32 / 2) };
+            let (len, own) = (r.of(3.0, 5.5), r.f());
+            // Serit genisleyip daralirken sallanti kaybolmasin; uctaki ampul belirerek gelir.
+            let (tilt, v) = old.iter().find(|b| b.n == n).map_or((0.0, 0.0), |b| (b.tilt, b.v));
+            let show = ((x - a).min(b - x) / 9.0).clamp(0.0, 1.0);
+            self.bulbs.push(Bulb { n, x, len, col: LIGHTS[n.rem_euclid(LIGHTS.len() as i32) as usize], own, tilt, v, show });
+        }
+    }
+
+    /// Isiklari `dt` saniye ilerletir. `mouse`: farenin seridin basina ve kenarina gore yeri.
+    pub fn play(&mut self, dt: f32, mouse: Option<(f32, f32)>) {
+        let dt = dt.min(0.1);
+        self.t += dt;
+        let push = match (mouse, self.last) {
+            (Some(m), Some(l)) => ((m.0 - l) / dt.max(0.01)).clamp(-900.0, 900.0),
+            _ => 0.0,
+        };
+        self.last = mouse.map(|m| m.0);
+        for b in &mut self.bulbs {
+            let wind = 0.9 * (self.t * 0.9 + b.x * 0.013).sin() + 0.5 * (self.t * 2.3 + b.own * 9.0).sin();
+            let near = mouse.filter(|m| m.1.abs() < 18.0).map_or(0.0, |m| (1.0 - (m.0 - b.x).abs() / 22.0).max(0.0));
+            b.v += (-46.0 * b.tilt - 2.4 * b.v + wind + near * push * 0.13) * dt;
+            b.tilt = (b.tilt + b.v * dt).clamp(-1.2, 1.2);
+        }
+    }
+
+    pub fn lively(&self) -> bool {
+        !self.bulbs.is_empty()
+    }
+
+    /// Canli isiklar; seritten sonra cizilir.
+    pub fn shine(&self, c: &mut Canvas, r: Rect, radius: f32, under: bool) {
+        let Some((_, w, ..)) = self.key.filter(|_| self.lively()) else { return };
+        let e = Edge { w: w as f32, radius: radius.min(r.w / 2.0).min(r.h / 2.0), dir: if under { 1.0 } else { -1.0 }, base: 0.0 };
+        let o = (r.cx() - w as f32 / 2.0 - SIDE, if under { r.y + r.h } else { r.y });
+        for b in self.bulbs.iter().filter(|b| b.show > 0.02) {
+            let hang = e.at(b.x, 0.8);
+            let hang = (hang.0 + o.0, hang.1 + o.1);
+            // Dock'ta dalin ustunde durur, adada asagi sarkar.
+            let (sin, cos) = b.tilt.sin_cos();
+            let at = |d: f32| (hang.0 + sin * d, hang.1 + cos * d * e.dir);
+            c.with_alpha(b.show, |c| {
+                let k = lit(b.n, b.own, self.t);
+                let mid = at(b.len + 2.4);
+                c.line(&[hang, at(b.len - 0.6)], 0.9, Rgba(34, 74, 52, 1.0));
+                c.glow(mid, 8.0 + 8.0 * k, b.col.a(0.16 + 0.62 * k));
+                let turn = if under { -b.tilt } else { std::f32::consts::PI + b.tilt };
+                let dim = crate::theme::mix(Rgba(24, 24, 34, 1.0), b.col, 0.46);
+                put(c, Shape::Bulb, mid, 9.0, turn, crate::theme::mix(dim, b.col, k));
+                // Telin parlayan ici
+                c.glow(at(b.len + 3.0), 3.4, WHITE.a(0.95 * k * k));
+                dot(c, (mid.0 - 0.9, mid.1 - 0.5), 0.7, WHITE.a(0.45 + 0.4 * k));
+            });
         }
     }
 }
@@ -679,5 +796,46 @@ mod tests {
         }
         f.start(now, Rect::new(0.0, 0.0, 400.0, 10.0));
         assert!(!f.step(0.01), "hemen yeniden baslamaz");
+    }
+
+    #[test]
+    fn isiklar_yanip_soner_ve_sallanir() {
+        for n in -6..6 {
+            let v: Vec<f32> = (0..400).map(|i| lit(n, 0.37, i as f32 * 0.1)).collect();
+            assert!(v.iter().all(|k| (0.0..=1.0).contains(k)));
+            assert!(v.iter().cloned().fold(1.0, f32::min) < 0.2 && v.iter().cloned().fold(0.0, f32::max) > 0.8);
+            assert!(v.windows(2).all(|p| (p[0] - p[1]).abs() < 0.5), "isik ziplamaz");
+        }
+        let mut b = Band::default();
+        b.hang(&Edge { w: 400.0, radius: 20.0, dir: 1.0, base: 10.0 }, Kind::NewYear);
+        assert!(b.lively());
+        for x in 0..20 {
+            b.play(0.03, Some((100.0 + x as f32 * 10.0, 2.0)));
+        }
+        let most = b.bulbs.iter().map(|b| b.tilt.abs()).fold(0.0, f32::max);
+        assert!(most > 0.12, "fare gecince sallanir: {most}");
+        (0..400).for_each(|_| b.play(0.03, None));
+        assert!(b.bulbs.iter().all(|b| b.tilt.abs() < 0.12), "sonra durulur");
+        b.hang(&Edge { w: 400.0, radius: 20.0, dir: 1.0, base: 10.0 }, Kind::Snow);
+        assert!(!b.lively());
+    }
+
+    /// Dock buyurken ortadaki susler yerinden oynamaz.
+    #[test]
+    fn genisleyince_susler_yerinde_kalir() {
+        let edge = |w: f32| Edge { w, radius: 20.0, dir: -1.0, base: 20.0 };
+        let at = |w: f32, gap: f32| -> Vec<f32> { edge(w).steps(gap, &mut Rand::new(1)).into_iter().map(|x| x - w / 2.0).collect() };
+        for gap in [3.4, 13.0, 23.0] {
+            let (a, b) = (at(400.0, gap), at(441.0, gap));
+            assert!(b.len() > a.len() || gap > 20.0);
+            assert!(a.iter().all(|x| b.iter().any(|y| (x - y).abs() < 0.01)), "{gap}");
+        }
+        let mut b = Band::default();
+        let look = |b: &mut Band, w: f32| {
+            b.hang(&edge(w), Kind::NewYear);
+            b.bulbs.iter().map(|l| (l.n, (l.x - w / 2.0).round() as i32, l.col)).collect::<Vec<_>>()
+        };
+        let (small, big) = (look(&mut b, 400.0), look(&mut b, 460.0));
+        assert!(small.iter().all(|l| big.contains(l)) && big.len() > small.len());
     }
 }

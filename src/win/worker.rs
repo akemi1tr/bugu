@@ -19,6 +19,8 @@ pub enum Job {
     /// Dock simgesi: (anahtar, hedef, boyut)
     /// `true`: yuvarlak karenin icinde
     Icon(String, String, u32, bool),
+    /// Cop kutusunda bir sey var mi?
+    Bin,
     /// Pencerenin kendi simgesi: (anahtar, HICON)
     WindowIcon(String, isize, bool),
     /// Arama sonucu simgesi
@@ -35,6 +37,7 @@ pub enum Job {
 
 pub enum Done {
     Icon(String, Arc<Pixmap>),
+    Bin(bool),
     /// None: simgesi yok
     EntryIcon(String, Option<Arc<Pixmap>>),
     /// Hangi ekranin duvar kagidi oldugu ekranin yerinden anlasilir
@@ -58,6 +61,11 @@ pub fn start(ui: Target, msg: u32) -> (Sender<Job>, Receiver<Done>) {
             let r = match j {
                 Job::Icon(k, t, s, plate) => image::icon(&t, s).map(|p| Done::Icon(k, Arc::new(shaped(p, plate)))),
                 Job::WindowIcon(k, i, plate) => image::window_icon(i).map(|p| Done::Icon(k, Arc::new(shaped(p, plate)))),
+                Job::Bin => {
+                    let mut q = SHQUERYRBINFO { cbSize: size_of::<SHQUERYRBINFO>() as u32, ..Default::default() };
+                    let ok = unsafe { SHQueryRecycleBinW(PCWSTR::null(), &mut q) }.is_ok();
+                    Some(Done::Bin(ok && q.i64NumItems > 0))
+                }
                 Job::EntryIcon(t, s) => {
                     let i = image::icon(&t, s).map(Arc::new);
                     Some(Done::EntryIcon(t, i))

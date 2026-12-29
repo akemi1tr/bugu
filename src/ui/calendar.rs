@@ -274,7 +274,7 @@ impl Calendar {
                 (Some(k), Sky::Failed) => format!("{}: alınamadı, birazdan yine denerim", k.name),
                 (Some(k), _) => format!("{}: hava durumu alınıyor…", k.name),
             };
-            c.icon(Icon::CloudSun, (q.x + 22.0, q.cy()), 20.0, ctx.cfg.accent);
+            c.sky(Icon::CloudSun, (q.x + 22.0, q.cy()), 20.0, ctx.cfg.accent);
             c.label_fit(&t, q.x + 42.0, q.cy(), 13.0, Weight::SemiBold, WHITE.a(0.92), q.w - 54.0);
             return;
         };
@@ -282,7 +282,7 @@ impl Calendar {
             c.fill(Rect::new(q.x, q.y - 3.0, q.w, q.h + 6.0), 14.0, WHITE.a(0.08));
         }
         let (icon, col) = look(w.code, w.day);
-        c.icon(icon, (q.x + 24.0, q.cy()), 36.0, col);
+        c.sky(icon, (q.x + 24.0, q.cy()), 36.0, col);
         let t = c.text.line_tabular(&degrees(w.temp), 30.0 * c.s, Weight::Bold);
         c.draw(&t, q.x + 52.0, q.cy(), WHITE);
         let x = q.x + 52.0 + t.width / c.s + 12.0;
@@ -301,7 +301,7 @@ impl Calendar {
             let name = if i == 0 { "Bugün" } else { date::SHORT[d.weekday as usize % 7] };
             center(c, name, x, y + 8.0, 11.0, Weight::SemiBold, WHITE.a(if i == 0 { 0.95 } else { 0.62 }));
             let (icon, col) = look(d.code, true);
-            c.icon(icon, (x, y + 28.0), 21.0, col);
+            c.sky(icon, (x, y + 28.0), 21.0, col);
             // Yagmur ihtimali yalnizca kayda degerse yazilir.
             if let Some(p) = d.rain.filter(|p| *p >= 20) {
                 center(c, &format!("%{p}"), x, y + 45.0, 9.5, Weight::SemiBold, Rgba(140, 198, 255, 0.95));
@@ -360,6 +360,10 @@ impl Surface for Calendar {
         self.picking = false;
     }
     fn click(&mut self, ctx: &Ctx, p: (f32, f32), b: Button) -> Option<Action> {
+        let at = self.panel();
+        if super::backs(ctx, at, at.y + 25.0, p, b) {
+            return Some(Action::Back);
+        }
         if b != Button::Left || std::mem::take(&mut self.picking) {
             return None;
         }
@@ -391,7 +395,7 @@ impl Surface for Calendar {
         let n = self.found(ctx).len();
         let Some(text) = &mut self.edit else {
             match k {
-                Key::Esc => return Some(Action::ClosePanel),
+                Key::Esc => return Some(Action::Back),
                 Key::Left => self.go(-1),
                 Key::Right => self.go(1),
                 Key::Up => self.go(-12),
@@ -428,8 +432,9 @@ impl Surface for Calendar {
         let r = self.panel();
         let hot = self.mouse.and_then(|p| self.hit(ctx, p));
         c.glass(r, 22.0, &ctx.back, &panel_glass(ctx));
+        let back = super::back(ctx, c, r, r.y + 25.0, self.mouse);
         let s = self.slide.x.clamp(-1.0, 1.0);
-        let (x, sub) = (r.x + IN + 6.0, self.subtitle(ctx, hot));
+        let (x, sub) = (r.x + IN + 6.0 + back, self.subtitle(ctx, hot));
         // Eski ay kayip solar, yeni ay yerine gelir.
         for ((y, m), a, off) in [(self.old, s.abs(), s - s.signum()), (self.at, 1.0 - s.abs(), s)] {
             c.with_alpha(a, |c| {

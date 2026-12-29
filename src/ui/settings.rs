@@ -3,7 +3,7 @@
 
 use super::{center, corner, mark, panel_glass, squeeze, Button, Key, Spot, Surface, PAD};
 use crate::config::Config;
-use crate::gfx::{Canvas, Rect, Rgba, WHITE};
+use crate::gfx::{BLACK, Canvas, Rect, Rgba, WHITE};
 use crate::icons::Icon;
 use crate::state::{Action, Ctx, Panel};
 use crate::text::Weight;
@@ -14,7 +14,7 @@ const HEAD: f32 = 42.0;
 const TABS: f32 = 40.0;
 const ROW: f32 = 46.0;
 /// En kalabalik sekmenin satir sayisi; panel sekme degisince boy degistirmesin.
-const ROWS: f32 = 11.0;
+const ROWS: f32 = 12.0;
 const H: f32 = HEAD + TABS + ROWS * ROW + 12.0;
 /// Cam sekmesinin sirasi
 const GLASS: usize = 1;
@@ -73,7 +73,8 @@ const TAB: [(&str, &[Item]); 5] = [
         Item::Flag("Sağ alt köşe masaüstü", "Tıkla: pencereler iner, bir daha: gelir", |c| c.desk_corner, |c, v| c.desk_corner = v),
         Item::Flag("Üst bar", "Saat, ses, hava ve düğmeler", |c| c.bar, |c, v| c.bar = v),
         Item::Flag("Canlı ada", "Göz kırpar, selam verir", |c| c.face, |c, v| c.face = v),
-        Item::Flag("Süsler kıpırdasın", "Fare gelince kar, yaprak düşer", |c| c.flurry, |c, v| c.flurry = v),
+        Item::Flag("Süsler canlı olsun", "Işıklar yanıp söner, kar yağar", |c| c.flurry, |c, v| c.flurry = v),
+        Item::Flag("Dock'ta penguen", "Karla oynar, tıklayınca sevinir", |c| c.pal, |c, v| c.pal = v),
         Item::Flag("Pencere önizlemesi", "Dock simgesinde bekleyince", |c| c.peek, |c, v| c.peek = v),
         Item::Pick("Arka plan değişsin", "Favorilerinden ya da sahnelerden", &crate::config::TURNS, |c| c.turn, |c, v| c.turn = v),
         Item::Flag("24 saat", "Kapalıysa ÖÖ / ÖS yazar", |c| c.clock24, |c, v| c.clock24 = v),
@@ -85,7 +86,8 @@ const TAB: [(&str, &[Item]); 5] = [
         Item::Flag("Şarkı sözleri", "Şarkının adı lrclib.net'e sorulur", |c| c.lyrics, |c, v| c.lyrics = v),
         Item::Pick("Söz efekti", "Kelimeler nasıl gelsin?", &crate::config::VERSES, |c| c.verse, |c, v| c.verse = v),
         Item::Flag("Mikrofon ve kamera uyarısı", "Kim dinliyor, kim izliyor", |c| c.privacy, |c, v| c.privacy = v),
-        Item::Flag("Pano geçmişi", "Yalnızca bellekte, diske yazılmaz", |c| c.clips, |c, v| c.clips = v),
+        Item::Flag("Pano geçmişi", "Yazı, resim, dosya; diske yazılmaz", |c| c.clips, |c, v| c.clips = v),
+        Item::Flag("Kullanım geçmişi", "Görev yöneticisinde son 30 gün", |c| c.past, |c, v| c.past = v),
         Item::Flag("Oyun modu kendiliğinden", "Tam ekran oyun açılınca", |c| c.auto_game, |c, v| c.auto_game = v),
         Item::Slide("Odak süresi", 5.0, 90.0, " dk", |c| c.focus as f32, |c, v| c.focus = v as u32),
         Item::Slide("Mola süresi", 1.0, 30.0, " dk", |c| c.rest as f32, |c, v| c.rest = v as u32),
@@ -96,11 +98,11 @@ const TAB: [(&str, &[Item]); 5] = [
         Item::Boot,
         Item::Flag("Görev çubuğunu gizle", "Buğu kapanınca geri gelir", |c| c.hide_taskbar, |c, v| c.hide_taskbar = v),
         Item::Pick("Dock gizlensin", "Fareyi ekranın altına götür, gelsin", &crate::config::HIDES, |c| c.dock_hide, |c, v| c.dock_hide = v),
-        Item::Flag("Windows tuşları Buğu'da", "Win, Win+A, Win+S ve ses tuşları", |c| c.win_keys, |c, v| c.win_keys = v),
+        Item::Flag("Windows tuşları Buğu'da", "Win, Win+A, Win+S, Win+V ve ses", |c| c.win_keys, |c, v| c.win_keys = v),
         Item::Flag("Büyük uygulamada çekil", "Ada kalkar, saatli bar sağ alta iner", |c| c.tuck, |c, v| c.tuck = v),
         Item::Flag("Dock'a yer ayır", "Büyütülen pencere altına girmez", |c| c.reserve, |c, v| c.reserve = v),
         Item::Flag("Alt ile taşı", "Pencereyi neresinden tutarsan", |c| c.alt_move, |c, v| c.alt_move = v),
-        Item::Go(Icon::Lan, "Ekran ayarları", "Çözünürlük, ölçek; Windows'un sayfası", To::Open("ms-settings:display")),
+        Item::Go(Icon::Monitor, "Ekran ayarları", "Çözünürlük, ölçek; Windows'un sayfası", To::Open("ms-settings:display")),
         Item::Go(Icon::Bin, "Çöp kutusunu boşalt", "Windows önce sorar", To::Bin),
         Item::Go(Icon::File, "Ayar dosyası ve kısayollar", "ayarlar.ini, kaydedince uygulanır", To::File),
     ]),
@@ -123,6 +125,11 @@ enum Hit {
     Row(usize),
 }
 
+thread_local! {
+    /// Geri donunce ayni sekme acilsin.
+    static LAST: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub struct Settings {
     tab: usize,
     mouse: Option<(f32, f32)>,
@@ -132,7 +139,7 @@ pub struct Settings {
 
 impl Settings {
     pub fn new(_: &Ctx) -> Self {
-        Self { tab: 0, mouse: None, grab: None }
+        Self { tab: LAST.get(), mouse: None, grab: None }
     }
     fn panel() -> Rect {
         Rect::new(PAD, 6.0, W, H)
@@ -163,6 +170,21 @@ impl Settings {
     fn send(&self, n: usize, v: f32) -> Option<Action> {
         Some(Action::Setting(self.tab, n, v as i32))
     }
+}
+
+/// Satir simgesinin zemini: ust ve alt renk
+fn chip(i: Icon) -> (Rgba, Rgba) {
+    let (a, b) = match i {
+        Icon::Click => ((120, 134, 255), (72, 74, 226)),
+        Icon::Palette => ((255, 122, 178), (232, 44, 116)),
+        Icon::Image => ((82, 214, 255), (14, 142, 236)),
+        Icon::Widgets => ((255, 190, 74), (246, 130, 12)),
+        Icon::City => ((112, 226, 130), (34, 172, 74)),
+        Icon::Sparkle => ((206, 140, 255), (138, 62, 236)),
+        Icon::Monitor => ((96, 172, 255), (22, 104, 240)),
+        _ => ((174, 178, 188), (112, 116, 128)),
+    };
+    (Rgba(a.0, a.1, a.2, 1.0), Rgba(b.0, b.1, b.2, 1.0))
 }
 
 impl Surface for Settings {
@@ -240,6 +262,7 @@ impl Surface for Settings {
         match self.hit(p)? {
             Hit::Tab(n) => {
                 self.tab = n;
+                LAST.set(n);
                 None
             }
             Hit::Row(n) => match &self.items()[n] {
@@ -315,7 +338,15 @@ impl Surface for Settings {
                     c.draw(&l, q.x + q.w - 13.0 - l.width / c.s, q.cy(), WHITE.a(0.9));
                 }
                 Item::Go(icon, name, sub, _) => {
-                    c.icon(*icon, (q.x + 24.0, q.cy()), 17.0, accent);
+                    // macOS'taki gibi renkli kucuk zemin, ustunde beyaz isaret
+                    let k = Rect::new(q.x + 11.0, q.cy() - 13.0, 26.0, 26.0);
+                    let (top, low) = chip(*icon);
+                    c.fill_gradient(k, 7.0, top, low);
+                    c.outline(k.inset(0.5), 6.5, 1.0, WHITE.a(0.20));
+                    c.on_dark(|c| {
+                        c.icon(*icon, (k.cx(), k.cy() + 0.8), 16.0, BLACK.a(0.22));
+                        c.icon(*icon, (k.cx(), k.cy()), 16.0, WHITE);
+                    });
                     words(c, q, q.x + 46.0, name, sub, q.w - 80.0);
                     c.icon(Icon::CaretRight, (q.x + q.w - 18.0, q.cy()), 12.0, WHITE.a(0.6));
                 }

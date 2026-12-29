@@ -173,7 +173,7 @@ impl Surface for Walls {
     }
     fn key(&mut self, ctx: &Ctx, k: Key) -> Option<Action> {
         match k {
-            Key::Esc => return Some(Action::ClosePanel),
+            Key::Esc => return Some(Action::Back),
             Key::Enter if self.online => {
                 let q = Query { text: self.text.text().trim().into(), liked: false, ..ctx.state.online.query.clone() };
                 return Some(Action::Browse(q, 0));
@@ -203,6 +203,10 @@ impl Surface for Walls {
         (0..Scene::ALL.len()).map(Self::card).chain((0..Self::buttons(ctx).len()).map(Self::button)).map(Spot::button).collect()
     }
     fn click(&mut self, ctx: &Ctx, p: (f32, f32), b: Button) -> Option<Action> {
+        let at = self.panel(ctx);
+        if super::backs(ctx, at, at.y + 22.0, p, b) {
+            return Some(Action::Back);
+        }
         if b != Button::Left {
             return None;
         }
@@ -247,9 +251,10 @@ impl Surface for Walls {
         let hot = self.mouse.and_then(|p| self.hit(ctx, p));
         let accent = ctx.cfg.accent;
         c.glass(r, 22.0, &ctx.back, &panel_glass(ctx));
-        c.label("Arka planlar", r.x + IN + 4.0, r.y + 22.0, 15.0, Weight::Bold, WHITE);
+        let back = super::back(ctx, c, r, r.y + 22.0, self.mouse);
+        c.label("Arka planlar", r.x + IN + 4.0 + back, r.y + 22.0, 15.0, Weight::Bold, WHITE);
         if ctx.state.wall_busy {
-            c.label("Hazırlanıyor…", r.x + IN + 104.0, r.y + 22.5, 12.0, Weight::SemiBold, accent);
+            c.label("Hazırlanıyor…", r.x + IN + 104.0 + back, r.y + 22.5, 12.0, Weight::SemiBold, accent);
         }
         let (a, b) = (Self::tab(false), Self::tab(true));
         c.fill(Rect::new(a.x - 3.0, a.y - 2.0, a.w + b.w + 6.0, a.h + 4.0), 11.0, WHITE.a(0.08));

@@ -49,6 +49,51 @@ pub fn jpeg(px: &[u8], w: u32, h: u32, q: f32) -> Option<Vec<u8>> {
     }
 }
 
+/// BGRA pikselleri kayipsiz PNG yapar.
+pub fn png(px: &[u8], w: u32, h: u32) -> Option<Vec<u8>> {
+    unsafe {
+        let f = factory().ok()?;
+        let src = f.CreateBitmapFromMemory(w, h, &GUID_WICPixelFormat32bppBGR, w * 4, px).ok()?;
+        let out = SHCreateMemStream(None)?;
+        let e = f.CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null()).ok()?;
+        e.Initialize(&out, WICBitmapEncoderNoCache).ok()?;
+        let mut frame: Option<IWICBitmapFrameEncode> = None;
+        e.CreateNewFrame(&mut frame, std::ptr::null_mut()).ok()?;
+        let frame = frame?;
+        frame.Initialize(None).ok()?;
+        frame.SetSize(w, h).ok()?;
+        let mut format = GUID_WICPixelFormat24bppBGR;
+        frame.SetPixelFormat(&mut format).ok()?;
+        frame.WriteSource(&src, std::ptr::null()).ok()?;
+        frame.Commit().ok()?;
+        e.Commit().ok()?;
+        let mut size = 0u64;
+        out.Seek(0, STREAM_SEEK_END, Some(&mut size)).ok()?;
+        out.Seek(0, STREAM_SEEK_SET, None).ok()?;
+        let mut v = vec![0u8; size as usize];
+        let mut got = 0;
+        out.Read(v.as_mut_ptr() as *mut _, v.len() as u32, Some(&mut got)).ok().ok()?;
+        (got as u64 == size && size > 0).then_some(v)
+    }
+}
+
+/// Bellekteki resmi tam boyunda BGRA olarak acar.
+pub fn unpack(bytes: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
+    unsafe {
+        let f = factory().ok()?;
+        let stream = SHCreateMemStream(Some(bytes))?;
+        let d = f.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand).ok()?;
+        let frame = d.GetFrame(0).ok()?;
+        let (mut w, mut h) = (0, 0);
+        frame.GetSize(&mut w, &mut h).ok()?;
+        let c = f.CreateFormatConverter().ok()?;
+        c.Initialize(&frame, &GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom).ok()?;
+        let mut px = vec![0u8; w as usize * h as usize * 4];
+        c.CopyPixels(std::ptr::null(), w * 4, &mut px).ok()?;
+        Some((px, w, h))
+    }
+}
+
 /// Resmin ya da videonun kendi goruntusu (video ise bir karesi).
 pub fn picture(path: &str, size: u32) -> Option<Pixmap> {
     shell_image(path, size, &[SIIGBF_THUMBNAILONLY | SIIGBF_RESIZETOFIT, SIIGBF_THUMBNAILONLY])

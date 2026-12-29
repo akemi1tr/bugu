@@ -25,14 +25,38 @@ const MORE: i32 = 48;
 const FAST: Duration = Duration::from_millis(12);
 /// Okumaya ayrilan sure toplamin en cok bu kadarda biri
 const SHARE: u32 = 2;
-/// Buyutec pencerelerinin boyu bunun katidir; kaplam biraz oynayinca yenisi acilmasin
+/// Okunan alanin boyu bunun katidir; cam biraz oynayinca goruntunun boyu degismesin
 const STEP: i32 = 64;
-/// Ayni anda acik duran buyutec; her biri ~20 MB tutar. Fazlasinin en eskisi kapanir.
-const KEEP: usize = 2;
+/// Buyutecin boyu bu basamaklarla buyur. Yan yana duran camlar ayni buyutecten kesilir. Buyutec bir yerde
+/// sabit durur: gezdirilirse Windows bir sure onceki yerin goruntusunu verir ve cam titrer.
+const GROW: i32 = 256;
+/// Tek okumada alinan kusagin en cok yuksekligi
+const BAND: i32 = 360;
+/// Buyutec birinci ekrandan genis olunca kutuphane coker; okumalar bu eni gecmez.
+fn widest() -> i32 {
+    unsafe { GetSystemMetrics(SM_CXSCREEN) }.clamp(640, 1920) & !1
+}
+
+/// Duvar kagidinin tek okumada alinacak dikey dilimi, piksel
+pub fn slice() -> i32 {
+    widest() - 2 * MORE - 2 * STEP
+}
+
+/// Buyutec yer degistirince bu kadar goruntu atilir.
+const STALE: u32 = 3;
+/// Kutuphanenin goruntuden cikarabildigi pencere sayisi
+const MOST: usize = 24;
+/// Gereginden cok buyuk kalan buyutec bu kadar sure sonra kuculur.
+const SHRINK: Duration = Duration::from_secs(20);
 /// Cam bu kadar sure gorunmezse okuyucu butunuyle kapanir; gerekince yeniden acilir.
 const REST: Duration = Duration::from_secs(8);
 /// Kutuphane actigi her pencerede biraz bellek unutur: bu kadar pencereden sonra okuyucu tazelenir.
 const MANY: usize = 60;
+/// Arkada durmadan bir sey oynuyorsa (video) bu kadar suren ilk tepkiden sonra otuz kare yeter.
+/// Hareketli duvar kagidi bu arayla okunur.
+const CALM: Duration = Duration::from_millis(110);
+const RUSH: Duration = Duration::from_millis(1200);
+const STEADY: Duration = Duration::from_millis(33);
 const SLOW: Duration = Duration::from_millis(50);
 /// Pildeyken
 const SLOW_BATTERY: Duration = Duration::from_millis(150);
@@ -49,6 +73,8 @@ pub struct Want {
     pub id: isize,
     pub rect: RECT,
     pub screen: RECT,
+    /// Arkasinda yalnizca duvar kagidi var: seyrek okumak yeter.
+    pub slow: bool,
 }
 
 /// Ana programdan okuyucuya giden istek
@@ -64,7 +90,7 @@ impl Order {
         let ours: Vec<String> = self.ours.iter().map(|h| h.to_string()).collect();
         let mut s = ours.join(" ");
         for w in &self.want {
-            s += &format!("|{}", w.id);
+            s += &format!("|{} {}", w.id, w.slow as u8);
             for r in [w.rect, w.screen] {
                 s += &format!(" {} {} {} {}", r.left, r.top, r.right, r.bottom);
             }
@@ -77,7 +103,7 @@ impl Order {
         let want = p.filter_map(|w| {
             let v: Vec<isize> = w.split(' ').filter_map(|v| v.parse().ok()).collect();
             let r = |n: usize| RECT { left: v[n] as i32, top: v[n + 1] as i32, right: v[n + 2] as i32, bottom: v[n + 3] as i32 };
-            (v.len() == 9).then(|| Want { id: v[0], rect: r(1), screen: r(5) })
+            (v.len() == 10).then(|| Want { id: v[0], slow: v[1] != 0, rect: r(2), screen: r(6) })
         });
         Self { want: want.collect(), ours }
     }
@@ -210,7 +236,9 @@ pub fn main() {
 
 thread_local! {
     /// Buyutecin son verdigi goruntu
-    static SHOT: RefCell<Option<Pixmap>> = const { RefCell::new(None) };
+    static SHOT: RefCell<Vec<Option<Pixmap>>> = const { RefCell::new(Vec::new()) };
+    /// Buyutecin goruntusunden kesilecek yerler: sol, ust, en, boy
+    static CUT: RefCell<Vec<[usize; 4]>> = const { RefCell::new(Vec::new()) };
 }
 
 /// BGRX satirlarini `k` kat kucultur (1 ya da 2); her piksel altindakilerin ortalamasidir.
@@ -242,7 +270,10 @@ unsafe extern "system" fn came(
     let (w, h, stride) = (s.width as usize, s.height as usize, s.stride as usize);
     if !src.is_null() && stride >= w * 4 && s.cbSize >= stride * h {
         let px = std::slice::from_raw_parts(src as *const u8, stride * h);
-        SHOT.set(shrink(px, w, h, stride, Backdrop::cell_for(w as i32, h as i32) as usize));
+        let one = |[x, y, cw, ch]: &[usize; 4]| {
+            (x + cw <= w && y + ch <= h).then(|| shrink(&px[y * stride + x * 4..], *cw, *ch, stride, Backdrop::cell_for(*cw as i32, *ch as i32) as usize)).flatten()
+        };
+        SHOT.set(CUT.with_borrow(|c| c.iter().map(one).collect()));
     }
     true.into()
 }
@@ -296,10 +327,18 @@ fn size(w: &Want) -> ((i32, i32), (i32, i32)) {
     ((left.min((s.right - s.left - w) & !1), top.min((s.bottom - s.top - h) & !1)), (w, h))
 }
 
-/// Bir cam icin buyutec penceresi; hic gorunmez. Boyu degismez, baska boy icin yenisi acilir.
+/// Bir ekranin buyutec penceresi; hic gorunmez. Boyu degismez, daha buyugu gerekince yenisi acilir.
 struct Glass {
     hwnd: HWND,
+    size: (i32, i32),
+    /// Son okunan yer
+    at: Option<(i32, i32)>,
+    /// Atilacak goruntu sayisi
+    skip: u32,
     ours: Vec<isize>,
+    /// Son okuma
+    done: Option<Instant>,
+    /// Bu boya en son ne zaman gerek vardi?
     used: Instant,
 }
 
@@ -308,46 +347,134 @@ impl Glass {
         unsafe {
             let inst = GetModuleHandleW(None).ok()?.into();
             let hwnd = CreateWindowExW(WINDOW_EX_STYLE(0), WC_MAGNIFIERW, w!(""), WS_CHILD | WS_VISIBLE, 0, 0, size.0, size.1, Some(host), None, Some(inst), None).ok()?;
-            let g = Self { hwnd, ours: Vec::new(), used: Instant::now() };
+            let g = Self { hwnd, size, at: None, skip: 0, ours: Vec::new(), done: None, used: Instant::now() };
             MagSetImageScalingCallback(hwnd, Some(came)).as_bool().then_some(g)
         }
     }
 
-    /// `last`: bu camin onceki goruntusu. Ondan farkliysa yenisi doner.
-    fn read(&mut self, w: &Want, ours: &[isize], last: &mut (Vec<u8>, (i32, i32))) -> Option<Shot> {
-        let (s, ((left, top), (wide, high))) = (w.screen, size(w));
-        if wide < 4 || high < 4 {
-            return None;
-        }
+    /// Ayni kusaktaki camlari tek okumada alir; onceki goruntusunden farkli olanlar doner.
+    fn read(&mut self, band: &[Want], ours: &[isize], last: &mut HashMap<isize, (Vec<u8>, (i32, i32))>) -> Vec<(isize, Shot)> {
+        let s = band[0].screen;
+        let at: Vec<_> = band.iter().map(size).collect();
+        // Buyutec camlardan buyuktur; ekrandan tasmayacak sekilde kaydirilir, istenen yerler icinden kesilir.
+        let (need, low) = (reach(band), corner(band));
+        let holds = |p: (i32, i32)| p.0 <= low.0 && p.1 <= low.1 && low.0 + need.0 <= p.0 + self.size.0 && low.1 + need.1 <= p.1 + self.size.1;
+        let (x, y) = match self.at.filter(|p| holds(*p)) {
+            Some(p) => p,
+            None => {
+                // Cam biraz genisleyince yeniden kaymasin diye iki yanda esit pay kalir.
+                let mid = |a: i32, n: i32, all: i32, max: i32| ((a - (all - n) / 2) & !1).min(max - all).max(0);
+                let p = (mid(low.0, need.0, self.size.0, s.right - s.left), mid(low.1, need.1, self.size.1, s.bottom - s.top));
+                // Yeni yerin ilk goruntuleri hala eskisinindir.
+                (self.at, self.skip) = (Some(p), STALE);
+                p
+            }
+        };
+        CUT.set(at.iter().map(|((l, t), (w, h))| [(l - x) as usize, (t - y) as usize, *w as usize, *h as usize]).collect());
         unsafe {
+            // Duvar kagidi okunurken butun pencereler goruntuden cikarilir: ustu ortulu widget da dogru arkayi gorur.
+            let area = RECT { left: s.left + low.0, top: s.top + low.1, right: s.left + low.0 + need.0, bottom: s.top + low.1 + need.1 };
+            let ours = if band[0].slow { others(area) } else { ours.to_vec() };
+            if ours.len() > MOST {
+                return Vec::new();
+            }
             if ours != self.ours {
-                self.ours = ours.to_vec();
-                let mut v: Vec<HWND> = ours.iter().map(|h| HWND(*h as *mut _)).collect();
+                self.ours = ours;
+                let mut v: Vec<HWND> = self.ours.iter().map(|h| HWND(*h as *mut _)).collect();
                 if !MagSetWindowFilterList(self.hwnd, MW_FILTERMODE_EXCLUDE, v.len() as i32, v.as_mut_ptr()).as_bool() {
                     // Kendi camimizi kendi icinde gostermektense hic okuma.
                     self.ours.clear();
-                    return None;
+                    return Vec::new();
                 }
             }
-            SHOT.set(None);
-            let r = RECT { left: s.left + left, top: s.top + top, right: s.left + left + wide, bottom: s.top + top + high };
+            let r = RECT { left: s.left + x, top: s.top + y, right: s.left + x + self.size.0, bottom: s.top + y + self.size.1 };
+            SHOT.set(Vec::new());
             let _ = MagSetWindowSource(self.hwnd, r);
         }
-        let m = SHOT.take()?;
-        // Ayni ust serit iki yoldan okunur. Gercekten siyah bir sayfada ikisi de siyahtir.
-        let strip = (STRIP / Backdrop::cell_for(wide, high) as i32) as usize * m.width() as usize * 4;
-        if hollow(&m.data()[..strip.min(m.data().len())]) && !dark_screen(s.left + left, s.top + top, wide) {
-            // Kutuphane arada bos (simsiyah) goruntu verir: cam eski goruntusuyle kalsin.
-            return None;
+        if self.skip > 0 {
+            self.skip -= 1;
+            return Vec::new();
         }
-        if last.1 == (left, top) && last.0 == m.data() {
-            return None;
+        let mut out = Vec::new();
+        for ((w, m), ((left, top), (wide, high))) in band.iter().zip(SHOT.take()).zip(at) {
+            let Some(m) = m.filter(|_| wide >= 4 && high >= 4) else { continue };
+            let cell = Backdrop::cell_for(wide, high);
+            // Ayni ust serit iki yoldan okunur. Gercekten siyah bir sayfada ikisi de siyahtir.
+            let strip = (STRIP / cell as i32) as usize * m.width() as usize * 4;
+            if hollow(&m.data()[..strip.min(m.data().len())]) && !dark_screen(s.left + left, s.top + top, wide) {
+                // Kutuphane arada bos (simsiyah) goruntu verir: cam eski goruntusuyle kalsin.
+                continue;
+            }
+            let last = last.entry(w.id).or_default();
+            if last.1 == (left, top) && last.0 == m.data() {
+                continue;
+            }
+            last.1 = (left, top);
+            last.0.clear();
+            last.0.extend_from_slice(m.data());
+            out.push((w.id, (m, cell, (left as f32, top as f32))));
         }
-        last.1 = (left, top);
-        last.0.clear();
-        last.0.extend_from_slice(m.data());
-        Some((m, Backdrop::cell_for(wide, high), (left as f32, top as f32)))
+        out
     }
+}
+
+/// Bir ekrandaki camlari yatay kusaklara ayirir: ust bardakiler birlikte, dock ayri. Her kusak tek okumadir.
+fn bands(mut v: Vec<Want>, wide: i32) -> Vec<Vec<Want>> {
+    v.sort_by_key(|w| size(w).0 .1);
+    let mut out: Vec<Vec<Want>> = Vec::new();
+    for w in v {
+        let ((_, t), (_, h)) = size(&w);
+        let joins = |b: &&mut Vec<Want>| t + h - size(&b[0]).0 .1 <= BAND && reach(&[&b[..], &[w]].concat()).0 <= wide;
+        match out.iter_mut().find(joins) {
+            Some(b) => b.push(w),
+            None => out.push(vec![w]),
+        }
+    }
+    out
+}
+
+/// `area` uzerine dusen, masaustu disindaki gorunen pencereler (bizimkiler de). Kutuphane en cok `MOST`
+/// pencere cikarabildigi icin gorunmeyenler ve baska yerdekiler verilmez.
+fn others(area: RECT) -> Vec<isize> {
+    use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+    unsafe extern "system" fn each(h: HWND, l: LPARAM) -> BOOL {
+        let (a, v) = &mut *(l.0 as *mut (RECT, Vec<isize>));
+        let mut r = RECT::default();
+        if !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() || GetWindowRect(h, &mut r).is_err() {
+            return true.into();
+        }
+        if r.right - r.left < 2 || r.bottom - r.top < 2 || r.left >= a.right || r.right <= a.left || r.top >= a.bottom || r.bottom <= a.top {
+            return true.into();
+        }
+        let mut cloaked = 0u32;
+        let _ = DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut cloaked as *mut _ as *mut _, 4);
+        let mut b = [0u16; 32];
+        let n = GetClassNameW(h, &mut b) as usize;
+        if cloaked == 0 && !matches!(String::from_utf16_lossy(&b[..n]).as_str(), "Progman" | "WorkerW") {
+            v.push(h.0 as isize);
+        }
+        true.into()
+    }
+    let mut v: (RECT, Vec<isize>) = (area, Vec::new());
+    unsafe {
+        let _ = EnumWindows(Some(each), LPARAM(&mut v as *mut _ as isize));
+    }
+    // One arkaya gecince liste degismis sayilmasin.
+    v.1.sort_unstable();
+    v.1
+}
+
+/// Kusagin sol ust kosesi
+fn corner(b: &[Want]) -> (i32, i32) {
+    let at = || b.iter().map(|w| size(w).0);
+    (at().map(|a| a.0).min().unwrap_or(0), at().map(|a| a.1).min().unwrap_or(0))
+}
+
+/// Kusagi okumak icin gereken boy
+fn reach(b: &[Want]) -> (i32, i32) {
+    let (l, t) = corner(b);
+    let at = || b.iter().map(size);
+    (at().map(|a| a.0 .0 + a.1 .0).max().unwrap_or(0) - l, at().map(|a| a.0 .1 + a.1 .1).max().unwrap_or(0) - t)
 }
 
 impl Drop for Glass {
@@ -365,11 +492,13 @@ fn run(link: &Link) -> Option<()> {
         let ex = WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT;
         let host = CreateWindowExW(ex, w!("STATIC"), w!(""), WS_POPUP, 0, 0, 8, 8, None, None, Some(inst), None).ok()?;
         let _ = SetLayeredWindowAttributes(host, COLORREF(0), 255, LWA_ALPHA);
-        // Ayni ekranda ayni boydaki camlar ayni buyuteci sirayla kullanir. Ekran degistiren buyutec
-        // ilk seferde siyah verir.
-        let mut all: HashMap<((i32, i32), (i32, i32)), Glass> = HashMap::new();
+        // Ekranin kosesi, kusagin dikey yeri ve oradaki sirasi. Her kusagin buyuteci kendi yerinde durur.
+        let mut all: HashMap<(i32, i32, i32, u8), Glass> = HashMap::new();
+        let (mut trimmed, mut slim) = (None::<Instant>, false);
         let mut last: HashMap<isize, (Vec<u8>, (i32, i32))> = HashMap::new();
-        let (mut wait, mut made) = (FAST, 0);
+        let (mut wait, mut made, mut walls) = (FAST, 0, false);
+        // Araliksiz degisim ne zaman basladi?
+        let mut since: Option<Instant> = None;
         let (mut battery, mut checked) = (super::status::battery().is_some_and(|b| !b.charging), Instant::now());
         let mut to = std::io::stdout().lock();
         loop {
@@ -385,49 +514,96 @@ fn run(link: &Link) -> Option<()> {
                 }
                 s.order.clone()
             };
+            // Butun duvar kagidini okumak cok yer tutar; is bitince okuyucu tazelenir, bellek geri verilir.
+            let whole = o.want.iter().any(|w| w.id < 0);
+            if std::mem::replace(&mut walls, whole) && !whole {
+                std::process::exit(FRESH);
+            }
             let start = Instant::now();
             if checked.elapsed() > Duration::from_secs(10) {
                 (battery, checked) = (super::status::battery().is_some_and(|b| !b.charging), start);
             }
             last.retain(|k, _| o.want.iter().any(|w| w.id == *k));
             let mut any = false;
-            for w in &o.want {
-                let boy = size(w).1;
-                let key = (boy, (w.screen.left, w.screen.top));
-                if !all.contains_key(&key) {
+            let mut screens: Vec<(i32, i32)> = o.want.iter().map(|w| (w.screen.left, w.screen.top)).collect();
+            screens.sort_unstable();
+            screens.dedup();
+            let widest = widest();
+            let mut groups: Vec<((i32, i32, i32, u8), Vec<Want>)> = Vec::new();
+            for (l, t) in screens {
+                let mine = |slow: bool| bands(o.want.iter().filter(|w| (w.screen.left, w.screen.top) == (l, t) && w.slow == slow).copied().collect(), widest);
+                for b in mine(false).into_iter().chain(mine(true)) {
+                    // Seyrek okunanlarin buyuteci ayridir.
+                    let slot = corner(&b).1 / BAND + if b[0].slow { 100 } else { 0 };
+                    let n = groups.iter().filter(|g| (g.0 .0, g.0 .1, g.0 .2) == (l, t, slot)).count() as u8;
+                    groups.push(((l, t, slot, n), b));
+                }
+            }
+            // Cami kalmayan yerin buyuteci bir sure sonra kapanir; dock gizlenip ciktikca yenisi acilmasin.
+            all.retain(|k, g| groups.iter().any(|x| x.0 == *k) || g.used.elapsed() < SHRINK);
+            for (key, b) in &groups {
+                let (s, need) = (b[0].screen, reach(b));
+                // Okunamayacak kadar genis cam duvar kagidiyla kalir.
+                if need.0 > widest {
+                    continue;
+                }
+                let fit = |n: i32, max: i32| ((n + 64 + GROW - 1) / GROW * GROW).min(max & !1);
+                let boy = (fit(need.0, (s.right - s.left).min(widest)), fit(need.1, s.bottom - s.top));
+                let small = all.get(key).is_none_or(|g| g.size.0 < need.0 || g.size.1 < need.1);
+                if let Some(g) = all.get_mut(key).filter(|g| g.size.0 * g.size.1 <= boy.0 * boy.1 * 2) {
+                    g.used = start;
+                }
+                if small || all.get(key).is_some_and(|g| g.used.elapsed() > SHRINK) {
                     made += 1;
                     if made > MANY {
                         std::process::exit(FRESH);
                     }
-                    // Su an okunanlara dokunulmaz.
-                    let busy: Vec<_> = o.want.iter().map(|w| (size(w).1, (w.screen.left, w.screen.top))).collect();
-                    while all.len() >= KEEP.max(busy.len()) {
-                        let Some(k) = all.iter().filter(|(k, _)| !busy.contains(k)).min_by_key(|(_, g)| g.used).map(|(k, _)| *k) else { break };
-                        all.remove(&k);
-                    }
-                    all.insert(key, Glass::new(host, boy)?);
+                    // Once eskisi kapanir ki ikisi birden yer tutmasin.
+                    all.remove(key);
+                    all.insert(*key, Glass::new(host, boy)?);
+                    (trimmed, slim) = (None, false);
                 }
-                if let Some(m) = all.get_mut(&key).and_then(|g| {
-                    g.used = start;
-                    g.read(w, &o.ours, last.entry(w.id).or_default())
-                }) {
-                    any = true;
-                    write_shot(&mut to, w.id, &m).ok()?;
+                let Some(g) = all.get_mut(key) else { continue };
+                let slow = b[0].slow;
+                if slow && g.skip == 0 && g.done.is_some_and(|t| start - t < CALM) {
+                    continue;
                 }
+                // Bir sure okunmamis buyutec once eski goruntusunu verir.
+                if g.done.is_some_and(|t| start - t > Duration::from_millis(400)) {
+                    g.skip = STALE;
+                }
+                g.done = Some(start);
+                for (id, m) in g.read(b, &o.ours, &mut last) {
+                    // Duvar kagidinin kipirtisi oteki camlari hizlandirmaz.
+                    any |= !slow;
+                    write_shot(&mut to, id, &m).ok()?;
+                }
+                // Atilan goruntuler varken yavaslama: dogrusu hemen gelsin.
+                any |= g.skip > 0;
             }
             let mut m = MSG::default();
             while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
                 DispatchMessageW(&m);
             }
+            // Kutuphane acilirken bir suru sayfaya bir kez dokunur; onlar RAM'de beklemesin.
+            if trimmed.get_or_insert(start).elapsed() > Duration::from_secs(4) && !std::mem::replace(&mut slim, true) {
+                super::util::slim();
+            }
             // Hareket yoksa giderek seyrekles; okumak uzun suruyorsa bilgisayari yorma.
-            wait = if any { FAST } else { (wait * 5 / 4).min(if battery { SLOW_BATTERY } else { SLOW }) };
+            if any {
+                since.get_or_insert(start);
+            } else if wait > STEADY {
+                since = None;
+            }
+            let long = since.is_some_and(|t| t.elapsed() > RUSH);
+            wait = if any { if long { STEADY } else { FAST } } else { (wait * 5 / 4).min(if battery { SLOW_BATTERY } else { SLOW }) };
             let left = wait.max(start.elapsed() * SHARE).saturating_sub(start.elapsed());
             let s = link.0.lock().unwrap();
             if s.order == o {
                 let (s, late) = link.1.wait_timeout(s, left).unwrap();
                 drop(s);
                 if !late.timed_out() {
-                    wait = FAST;
+                    (wait, since) = (FAST, None);
                 }
             }
         }
@@ -447,7 +623,7 @@ mod tests {
     #[test]
     fn istek_ve_goruntu_yolda_bozulmaz() {
         let r = |a, b, c, d| RECT { left: a, top: b, right: c, bottom: d };
-        let w = Want { id: 77, rect: r(-1500, 20, -900, 70), screen: r(-2560, -551, 0, 889) };
+        let w = Want { id: 77, rect: r(-1500, 20, -900, 70), screen: r(-2560, -551, 0, 889), slow: true };
         let o = Order { want: vec![w, Want { id: 5, ..w }], ours: vec![1, 77] };
         assert!(Order::read(&o.line()) == o && Order::read(&Order::default().line()) == Order::default());
         assert_eq!(size(&w), ((1012, 522), (704, 192)), "ekrana gore, basamakli boy");
@@ -474,5 +650,18 @@ mod tests {
         let full = shrink(&v, 4, 2, 24, 1).unwrap();
         assert!(full.width() == 4 && full.data()[8..12] == [200, 0, 0, 255], "tam boy oldugu gibi kalir");
         assert_eq!((&m.data()[..4], &m.data()[4..]), (&[100, 0, 0, 255][..], &[200, 0, 0, 255][..]));
+    }
+
+    #[test]
+    fn camlar_kusaklara_ayrilir() {
+        let r = |a, b, c, d| RECT { left: a, top: b, right: c, bottom: d };
+        let w = |id, rect| Want { id, rect, screen: r(0, 0, 1920, 1080), slow: false };
+        let v = || vec![w(3, r(420, 960, 1500, 1070)), w(1, r(12, 4, 120, 36)), w(2, r(1400, 4, 1900, 36))];
+        assert_eq!(bands(v(), 1200).len(), 3, "cok genis kusak bolunur");
+        let b = bands(v(), 1920);
+        let ids: Vec<Vec<isize>> = b.iter().map(|b| b.iter().map(|w| w.id).collect()).collect();
+        assert_eq!(ids, [vec![1, 2], vec![3]], "ust bardakiler birlikte, dock ayri");
+        let (wide, high) = reach(&b[0]);
+        assert!(wide > 1800 && high <= BAND);
     }
 }

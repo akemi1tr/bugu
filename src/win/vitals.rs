@@ -33,7 +33,7 @@ fn cpu() -> Option<(u64, u64)> {
     Some((n(idle), n(kernel) + n(user)))
 }
 
-fn cards() -> Vec<u32> {
+pub fn cards() -> Vec<u32> {
     unsafe {
         let mut t = std::ptr::null_mut();
         if GetIfTable2(&mut t).0 != 0 || t.is_null() {
@@ -49,7 +49,7 @@ fn cards() -> Vec<u32> {
 }
 
 /// Bu kartlardan gecen toplam bayt.
-fn net(cards: &[u32]) -> (u64, u64) {
+pub fn net(cards: &[u32]) -> (u64, u64) {
     let mut sum = (0, 0);
     for i in cards {
         let mut r = MIB_IF_ROW2 { InterfaceIndex: *i, ..Default::default() };

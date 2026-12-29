@@ -121,6 +121,8 @@ pub struct Config {
     pub decor: Style,
     /// Fare gelince birkac parca dussun.
     pub flurry: bool,
+    /// Dock'un ustunde gezen penguen
+    pub pal: bool,
     pub bar: bool,
     pub hide_taskbar: bool,
     pub reserve: bool,
@@ -148,6 +150,8 @@ pub struct Config {
     pub alt_move: bool,
     /// Son kopyalananlar hatirlansin (yalnizca bellekte)
     pub clips: bool,
+    /// Kullanim gecmisi yazilsin mi?
+    pub past: bool,
     pub clip_key: String,
     pub ask_key: String,
     pub color_key: String,
@@ -206,6 +210,7 @@ impl Default for Config {
             face: true,
             decor: Style::Auto,
             flurry: true,
+            pal: true,
             bar: true,
             hide_taskbar: true,
             reserve: true,
@@ -222,6 +227,7 @@ impl Default for Config {
             privacy: true,
             alt_move: true,
             clips: true,
+            past: true,
             clip_key: "win+alt+v".into(),
             ask_key: "win+alt+a".into(),
             color_key: "win+alt+c".into(),
@@ -361,6 +367,7 @@ impl Config {
                 "canli_ada" => c.face = yes(true),
                 "sus" => c.decor = Style::parse(v),
                 "sus_hareketi" => c.flurry = yes(true),
+                "penguen" => c.pal = yes(true),
                 "ust_bar" => c.bar = yes(true),
                 "gorev_cubugunu_gizle" => c.hide_taskbar = yes(true),
                 "yer_ayir" => c.reserve = yes(true),
@@ -373,6 +380,7 @@ impl Config {
                 "soz_efekti" => c.verse = VERSES.iter().position(|h| h.0 == v.to_lowercase()).unwrap_or(0),
                 "mikrofon_uyarisi" => c.privacy = yes(true),
                 "pano_gecmisi" => c.clips = yes(true),
+                "kullanim_gecmisi" => c.past = yes(true),
                 "pano_tusu" => c.clip_key = shortcut(v),
                 "sor_tusu" => c.ask_key = shortcut(v),
                 "renk_tusu" => c.color_key = shortcut(v),
@@ -440,6 +448,7 @@ impl Config {
             face: true,
             decor: Style::Auto,
             flurry: true,
+            pal: true,
             clock24: true,
             peek: true,
             city: None,
@@ -452,6 +461,7 @@ impl Config {
             privacy: true,
             alt_move: true,
             clips: true,
+            past: true,
             clip_key: String::new(),
             ask_key: String::new(),
             color_key: String::new(),
@@ -547,6 +557,8 @@ impl Config {
              sus = {}\n\
              # sus_hareketi: fare gelince birkaç kar, yaprak düşsün\n\
              sus_hareketi = {}\n\
+             # penguen: dock'un üstünde gezer, karla oynar; tıklarsan sevinir\n\
+             penguen = {}\n\
              ust_bar = {}\nsaat_24 = {}\n\
              pencere_onizleme = {}\n\
              # sehir: hava durumu için, örnek: sehir = Ankara. Boşsa hava durumu kapalıdır.\n\
@@ -564,6 +576,8 @@ impl Config {
              mikrofon_uyarisi = {}\n\
              # pano_gecmisi: son kopyaladıkların hatırlansın; yalnızca bellekte durur, diske yazılmaz\n\
              pano_gecmisi = {}\n\n\
+             # kullanim_gecmisi: görev yöneticisindeki 30 günlük geçmiş; gecmis.txt, yalnızca bu bilgisayarda\n\
+             kullanim_gecmisi = {}\n\n\
              [yapay_zeka]\n\
              # {} ya da kendi. Anahtarını Buğu'nun içinden gir, buraya yazma.\n\
              yapay_zeka = {}\n\
@@ -575,7 +589,7 @@ impl Config {
              oyun_otomatik = {}\n\n\
              [windows]\n\
              gorev_cubugunu_gizle = {}\n\
-             # windows_tuslari: Win, Win+A, Win+S ve ses tuşları Windows'unkini değil Buğu'nunkini açsın\n\
+             # windows_tuslari: Win, Win+A, Win+S, Win+V ve ses tuşları Windows'unkini değil Buğu'nunkini açsın\n\
              windows_tuslari = {}\n\
              # uygulamada_gizlen: bir uygulama büyütülünce üst taraf ona kalır: ada kalkar, saatli bar\n\
              # dock'un hizasına, sağ alta iner. Uygulama küçülünce yerlerine dönerler.\n\
@@ -639,6 +653,7 @@ impl Config {
             crate::ui::decor::Kind::ALL.map(|k| k.1).join(", "),
             self.decor.key(),
             yn(self.flurry),
+            yn(self.pal),
             yn(self.bar),
             yn(self.clock24),
             yn(self.peek),
@@ -650,6 +665,7 @@ impl Config {
             VERSES[self.verse.min(3)].0,
             yn(self.privacy),
             yn(self.clips),
+            yn(self.past),
             crate::ask::ALL.map(|p| p.key).into_iter().filter(|k| *k != "kendi").collect::<Vec<_>>().join(", "),
             self.ai,
             self.ai_model,

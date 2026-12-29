@@ -172,7 +172,7 @@ pub struct PeekWin {
 }
 
 /// Sistem panelindeki bir satir: ayni programin butun islemleri tek satirda toplanir.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Proc {
     /// exe adi, kucuk harf
     pub key: String,
@@ -187,9 +187,70 @@ pub struct Proc {
     pub system: bool,
     /// Daha once kapanmasi istendi ama hala acik.
     pub asked: bool,
+    /// Ekran kartinin yuzdesi
+    pub gpu: f32,
+    /// Gorunen bir penceresi var mi?
+    pub open: bool,
+    /// Saniyede okudugu ve yazdigi bayt
+    pub io: u64,
+    pub path: Option<String>,
 }
 
 pub const HISTORY: usize = 60;
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Card {
+    pub name: String,
+    pub load: f32,
+    /// Kullanilan ve toplam bellek, bayt
+    pub used: u64,
+    pub total: u64,
+}
+
+/// Gorev yoneticisinde bakilan zaman araligi
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Span {
+    #[default]
+    Live,
+    Hour,
+    Day,
+    Week,
+    Month,
+}
+
+/// Gecmisteki bir araligin ozeti
+#[derive(Clone, Debug, Default)]
+pub struct Hist {
+    pub span: Span,
+    /// Ilk dilimin baslangici (yerel saatle 1970'ten beri saniye) ve bir dilimin suresi
+    pub from: u64,
+    pub step: u32,
+    /// Islemci, RAM, ekran karti yuzdesi; o sirada bilgisayar kapaliysa ya da kayit yoksa None
+    pub loads: Vec<[Option<f32>; 3]>,
+    /// Inen ve cikan bayt
+    pub net: Vec<(u64, u64)>,
+    pub apps: Vec<HistApp>,
+    /// Buğu ne zamandan beri kaydediyor?
+    pub since: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct HistApp {
+    pub key: String,
+    pub name: String,
+    pub path: String,
+    pub icon: Option<Arc<Pixmap>>,
+    /// Islemcide gecen sure, saniye
+    pub cpu: f32,
+    /// Ortalama RAM, MB
+    pub mem: f32,
+    /// Acik kaldigi sure
+    pub minutes: u32,
+    /// Penceresi olan bir uygulama mi?
+    pub open: bool,
+    pub down: u64,
+    pub up: u64,
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct Sys {
@@ -201,6 +262,24 @@ pub struct Sys {
     pub rows: Vec<Proc>,
     pub cpu_hist: Vec<f32>,
     pub mem_hist: Vec<f32>,
+    /// Her cekirdegin yuzdesi
+    pub cores: Vec<f32>,
+    pub gpu: Option<f32>,
+    /// Ekran kartlari; ilki en guclusu
+    pub cards: Vec<Card>,
+    pub gpu_hist: Vec<f32>,
+    /// Saniyede bayt: disk, inen, cikan
+    pub disk: u64,
+    pub down: u64,
+    pub up: u64,
+    /// Inen ve cikan toplam
+    pub net_hist: Vec<f32>,
+    pub procs: u32,
+    pub threads: u32,
+    /// Bilgisayar acilali kac saniye oldu
+    pub uptime: u64,
+    /// Kacinci olcum; grafik yenisi gelince kayar.
+    pub tick: u64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -451,6 +530,44 @@ pub struct Headset {
     pub percent: u8,
 }
 
+/// Pano gecmisinin bir satiri: ne, ne zaman, hangi uygulamadan
+#[derive(Clone)]
+pub struct Kept {
+    pub what: Clip,
+    pub at: Instant,
+    /// Uygulamanin adi ve simgesi; bilinmiyorsa bos
+    pub app: String,
+    pub icon: Option<Arc<Pixmap>>,
+}
+
+/// Kopyalanan sey
+#[derive(Clone)]
+pub enum Clip {
+    Text(String),
+    Files(Vec<String>),
+    Image(Arc<Shot>),
+}
+
+/// Kopyalanan resim; asli sikistirilmis durur.
+pub struct Shot {
+    pub png: Vec<u8>,
+    pub small: Arc<Pixmap>,
+    pub size: (u32, u32),
+    /// Piksellerin ozeti: ayni resim listede bir kez durur.
+    pub mark: u64,
+}
+
+impl PartialEq for Clip {
+    fn eq(&self, o: &Self) -> bool {
+        match (self, o) {
+            (Clip::Text(a), Clip::Text(b)) => a == b,
+            (Clip::Files(a), Clip::Files(b)) => a == b,
+            (Clip::Image(a), Clip::Image(b)) => (a.mark, a.size) == (b.mark, b.size),
+            _ => false,
+        }
+    }
+}
+
 /// Calan sarkinin sozleri.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub enum Words {
@@ -502,6 +619,9 @@ pub struct State {
     pub auto_bar: bool,
     /// Acik panel ve ekrani
     pub panel: Option<(Panel, usize)>,
+    /// Acik panele Ayarlar'dan mi gelindi?
+    pub back: bool,
+    pub hist: Option<Arc<Hist>>,
     /// Sag tik menusu hangi ekranda acik?
     pub menu: Option<usize>,
     /// Uygulama anahtari -> bildirim sayisi ve ilerleme
@@ -522,7 +642,9 @@ pub struct State {
     pub dark: bool,
     pub notes: Notes,
     /// Son kopyalananlar, yenisi basta
-    pub clips: Vec<String>,
+    pub clips: Vec<Kept>,
+    /// Panoda secili resmin buyugu: ozeti ve resim
+    pub clip_big: Option<(u64, Arc<Pixmap>)>,
     /// Windows ile basliyor mu?
     pub boot: bool,
     pub talk: crate::ask::Talk,
@@ -604,6 +726,8 @@ impl Default for State {
             radios: Radios::default(),
             auto_bar: false,
             panel: None,
+            back: false,
+            hist: None,
             menu: None,
             marks: Default::default(),
             genie: None,
@@ -617,6 +741,7 @@ impl Default for State {
             dark: true,
             notes: Notes::default(),
             clips: Vec::new(),
+            clip_big: None,
             boot: false,
             talk: Default::default(),
             walls: Vec::new(),
@@ -759,6 +884,12 @@ pub enum Action {
     /// Paneli ac; zaten aciksa kapat.
     Panel(Panel),
     ClosePanel,
+    /// Bu araligin gecmisini hazirla
+    History(Span),
+    /// Dosyayi klasorunde gosterir
+    Reveal(String),
+    /// Ayarlar'dan gelindiyse oraya doner, degilse kapatir
+    Back,
     /// Programi kapat. Once kibarca ister; `Proc::asked` ise zorla.
     EndApp(String),
     /// Aramadan uygulama ac.
@@ -890,6 +1021,8 @@ pub enum Action {
     EmptyBin,
     /// Bu kaydi calisilan pencereye yapistir
     PasteClip(usize),
+    /// Bu resmin buyugunu hazirla: kayit, en ve boy (piksel)
+    BigClip(usize, u32, u32),
     /// None = hepsini sil
     DropClip(Option<usize>),
     /// Ekrandan renk al
