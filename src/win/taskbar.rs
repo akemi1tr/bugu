@@ -153,6 +153,20 @@ pub fn spawn_guard() {
 /// Buyutulen pencerelerin altina girmeyecegi serit.
 pub struct AppBar {
     hwnd: HWND,
+    /// Istenen yer: ekran, ustte mi, kalinlik
+    want: Option<(RECT, bool, i32)>,
+    /// En son istenen yer
+    at: RECT,
+}
+
+/// `free`: ekranin bos kalan kismi. Serit onun kenarina yaslanir.
+fn strip(mut free: RECT, top: bool, size: i32) -> RECT {
+    if top {
+        free.bottom = free.top + size;
+    } else {
+        free.top = free.bottom - size;
+    }
+    free
 }
 
 impl AppBar {
@@ -164,10 +178,18 @@ impl AppBar {
             ..Default::default()
         };
         unsafe { SHAppBarMessage(ABM_NEW, &mut d) };
-        Self { hwnd }
+        Self { hwnd, want: None, at: RECT::default() }
     }
 
-    pub fn reserve(&self, screen: RECT, top: bool, size: i32) {
+    pub fn reserve(&mut self, screen: RECT, top: bool, size: i32) {
+        self.want = Some((screen, top, size));
+        self.fit();
+    }
+
+    /// Seridi kenara yaslar. Gizlenen gorev cubugu yerini gec birakir; o birakmadan istenen
+    /// serit onun ustunde asili kalir, altinda bosluk olur. Yer degistikce yeniden cagrilir.
+    pub fn fit(&mut self) {
+        let Some((screen, top, size)) = self.want else { return };
         let mut d = APPBARDATA {
             cbSize: size_of::<APPBARDATA>() as u32,
             hWnd: self.hwnd,
@@ -177,12 +199,12 @@ impl AppBar {
         };
         unsafe {
             SHAppBarMessage(ABM_QUERYPOS, &mut d);
-            if top {
-                d.rc.bottom = d.rc.top + size;
-            } else {
-                d.rc.top = d.rc.bottom - size;
+            d.rc = strip(d.rc, top, size);
+            // Ayni yer yeniden istenmez: her istek butun cubuklara haber yollar, sonu gelmezdi.
+            if d.rc != self.at {
+                self.at = d.rc;
+                SHAppBarMessage(ABM_SETPOS, &mut d);
             }
-            SHAppBarMessage(ABM_SETPOS, &mut d);
         }
     }
 }
@@ -191,5 +213,19 @@ impl Drop for AppBar {
     fn drop(&mut self) {
         let mut d = APPBARDATA { cbSize: size_of::<APPBARDATA>() as u32, hWnd: self.hwnd, ..Default::default() };
         unsafe { SHAppBarMessage(ABM_REMOVE, &mut d) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Gorev cubugu cekilince serit ekranin dibine iner, altinda bosluk kalmaz.
+    #[test]
+    fn serit_bos_kalan_kenara_yaslanir() {
+        let free = |top, bottom| RECT { left: 1920, top, right: 3840, bottom };
+        assert_eq!(strip(free(129, 1161), false, 70), free(1091, 1161), "cubuk dururken ustunde");
+        assert_eq!(strip(free(129, 1209), false, 70), free(1139, 1209), "cubuk gidince dipte");
+        assert_eq!(strip(free(129, 1209), true, 50), free(129, 179));
     }
 }

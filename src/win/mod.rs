@@ -104,6 +104,11 @@ const T_GEAR: usize = 12;
 const T_TUCK: usize = 13;
 const T_WARM: usize = 14;
 const T_LIFT: usize = 15;
+const T_FIT: usize = 16;
+
+/// Dock icin ayrilan yere bu araliklarla yeniden bakilir (ms). Oturum yeni acildiysa
+/// Windows'un cubugu yerini saniyeler sonra birakabilir.
+const FIT_MS: [u32; 3] = [1500, 5000, 20_000];
 
 /// Dosya dock'ta bir uygulamanin ustunde bu kadar durunca penceresi one gelir (ms).
 const LIFT_MS: u32 = 500;
@@ -181,6 +186,8 @@ struct App {
     /// Kibarca kapanmasi istenen programlar.
     asked: HashSet<String>,
     bars: Vec<taskbar::AppBar>,
+    /// `FIT_MS` sirasinda gelinen yer
+    fits: usize,
     config_file: PathBuf,
     /// Ayar dosyasi okunamadi: uzerine yazip kullanicinin ayarlarini silme.
     config_lost: bool,
@@ -430,6 +437,7 @@ fn run() -> windows::core::Result<()> {
         bright: None,
         asked: HashSet::new(),
         bars: Vec::new(),
+        fits: 0,
         config_file,
         config_lost,
         bad_keys: Vec::new(),
@@ -700,7 +708,7 @@ impl App {
         }
         want.extend(self.wins.iter().filter(part).filter(|w| w.low).map(|w| (w.hwnd, w.scr, false, bottom)));
         for (h, n, is_top, size) in want {
-            let b = taskbar::AppBar::new(h, M_APPBAR);
+            let mut b = taskbar::AppBar::new(h, M_APPBAR);
             // Uste yer ayrilirsa Windows buyuk pencereyi oraya cikarmaz, masaustu simgelerini de
             // ikinci ekrana tasiyabilir. Bar zaten kalkacaksa yalnizca dock'a yer ayrilir.
             if self.ctx.cfg.reserve && !(is_top && self.ctx.cfg.tuck) {
@@ -708,6 +716,17 @@ impl App {
                 b.reserve(s.rect, is_top, (size * s.scale).ceil() as i32);
             }
             self.bars.push(b);
+        }
+        if self.ctx.cfg.reserve {
+            self.fits = 0;
+            self.fit_later();
+        }
+    }
+
+    fn fit_later(&mut self) {
+        if let Some(ms) = FIT_MS.get(self.fits) {
+            self.fits += 1;
+            self.later(T_FIT, *ms);
         }
     }
 
@@ -1826,7 +1845,8 @@ impl App {
             M_APPBAR => {
                 match e.w as u32 {
                     ABN_FULLSCREENAPP => self.check_fullscreen(),
-                    ABN_POSCHANGED => {}
+                    // Gorev cubugu ya da baska bir serit yer degistirdi; ust uste gelenler tek is olur.
+                    ABN_POSCHANGED if self.ctx.cfg.reserve => self.later(T_FIT, 300),
                     _ => {}
                 }
                 return;
@@ -2123,6 +2143,11 @@ impl App {
                 }
                 T_SONG => self.song_ask(),
                 // Baslat menusu ilk basista dolu acilsin diye liste ve ilk simgeler onceden okunur.
+                T_FIT => {
+                    self.stop_timer(T_FIT);
+                    self.bars.iter_mut().for_each(|b| b.fit());
+                    self.fit_later();
+                }
                 T_WARM => {
                     self.stop_timer(T_WARM);
                     let _ = self.jobs.send(worker::Job::Index);
