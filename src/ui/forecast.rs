@@ -287,7 +287,7 @@ impl Surface for Forecast {
         Rect::new((ctx.screen.0 - w) / 2.0, ((ctx.screen.1 - h) / 2.0).max(0.0), w, h)
     }
     fn shrink(&self, ctx: &Ctx) -> f32 {
-        ((ctx.screen.1 - 120.0) / (H + 2.0 * PAD)).min(ctx.screen.0 / (W + 2.0 * PAD)).clamp(0.6, 1.0)
+        ((ctx.screen.1 - 120.0) / (H + 2.0 * PAD)).min(ctx.screen.0 / (W + 2.0 * PAD)).min(super::compact(ctx)).clamp(0.6, 1.0)
     }
     fn changed(&mut self, _: &Ctx) -> bool {
         true

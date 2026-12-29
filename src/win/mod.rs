@@ -3057,7 +3057,7 @@ impl App {
                 );
                 if steps != 0 {
                     act = w.surf.wheel(&self.ctx, p, steps);
-                    w.dirty |= w.floating || w.panel.is_some();
+                    w.dirty |= w.floating || w.panel.is_some() || w.surf.shows_news();
                 }
             }
             // Ctrl+V: pano yazisini tek tek yazilmis gibi aktar.

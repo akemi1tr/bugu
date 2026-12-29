@@ -70,6 +70,9 @@ impl Page for Count {
         })
     }
 
+    fn rolls(&self, ctx: &Ctx) -> bool {
+        ctx.state.timer.is_some()
+    }
     fn wheel(&mut self, ctx: &Ctx, steps: i32) -> Option<Action> {
         ctx.state.timer.map(|_| Action::TimerAdd(steps))
     }

@@ -50,6 +50,7 @@ mod tests {
             ("Someone Like You", "Adele", 285.0), ("Say Something", "A Great Big World", 0.0), ("Unutamadım", "Müslüm Gürses", 0.0), ("Seni Dert Etmeler", "Madrigal", 0.0),
             ("Levitating", "Dua Lipa", 0.0), ("SALINA SALINA", "M Lisa", 0.0), ("Uptown Funk", "Bruno Mars", 0.0), ("Rap God", "Eminem", 0.0), ("HUMBLE.", "Kendrick Lamar", 0.0), ("Suspus", "Ceza", 0.0), ("Numb", "Linkin Park", 0.0),
             ("Holocaust", "Ceza", 0.0), ("Fix You", "Coldplay", 0.0), ("Şımarık", "Tarkan", 0.0), ("Geççek", "Tarkan", 0.0), ("Lose Yourself", "Eminem", 0.0), ("Hello", "Adele", 0.0), ("Neyim Var Ki", "Ceza", 0.0),
+            ("Zehir", "manifest", 178.6), ("Zamansızdık", "manifest", 170.0), ("Arıyo", "manifest", 133.0), ("Snap", "manifest", 150.0), ("KTS", "manifest", 147.0),
             ("Uzaklara Savrulalım", "Perdenin Ardındakiler", 0.0),
             ("Kuzu Kuzu", "Tarkan", 233.0),
             ("Tarkan - Kuzu Kuzu (Official Video)", "Netd Müzik", 236.0),

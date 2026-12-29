@@ -91,8 +91,12 @@ trait Page {
     fn release(&mut self) -> Option<Action> {
         None
     }
-    fn wheel(&mut self, _: &Ctx, steps: i32) -> Option<Action> {
-        Some(Action::VolumeStep(steps))
+    /// Tekerlek bu sayfada bir ise yariyor mu? Yaramiyorsa sekme degistirir.
+    fn rolls(&self, _: &Ctx) -> bool {
+        false
+    }
+    fn wheel(&mut self, _: &Ctx, _: i32) -> Option<Action> {
+        None
     }
     fn paint(&mut self, ctx: &Ctx, c: &mut Canvas, r: Rect, hot: Option<usize>);
 }
@@ -119,6 +123,8 @@ pub struct Island {
     pages: Vec<Box<dyn Page>>,
     page: usize,
     open: bool,
+    /// Sekme en son ne zaman tekerlekle degisti?
+    rolled: Option<std::time::Instant>,
     /// Icerik `from`dan `to`ya geciyor.
     from: Stage,
     to: Stage,
@@ -213,6 +219,7 @@ impl Island {
             pages: vec![Box::new(music::Music::new()), Box::new(count::Count), Box::new(shelf::Shelf::new()), Box::new(live::Live), Box::new(glance::Glance), Box::new(control::Control::new())],
             page: MUSIC,
             open: false,
+            rolled: None,
             from: Stage::Small,
             to: Stage::Small,
             mix: Spring::new(1.0, 0.22, 0.0),
@@ -733,11 +740,22 @@ impl Surface for Island {
         self.pages[n].drag(ctx, r, p)
     }
 
-    fn wheel(&mut self, ctx: &Ctx, _: (f32, f32), steps: i32) -> Option<Action> {
-        match self.to {
-            Stage::Page(n) => self.pages[n].wheel(ctx, steps),
-            _ => Some(Action::VolumeStep(steps)),
+    /// Kapali adada ses, acik adada sekmeler. Sayac ve dolu raf tekerlegi kendisi kullanir; ama sekmeler
+    /// arasinda gecerken oraya takilinmasin diye ancak kisa bir duraklamadan sonra.
+    fn wheel(&mut self, ctx: &Ctx, p: (f32, f32), steps: i32) -> Option<Action> {
+        let Stage::Page(n) = self.to else { return Some(Action::VolumeStep(steps)) };
+        self.linger = 0.0;
+        let r = self.inner(ctx, self.to);
+        let rolling = self.rolled.is_some_and(|t| ctx.now.saturating_duration_since(t).as_secs_f32() < 0.7);
+        if self.pages[n].rolls(ctx) && !rolling && p.0 < r.x + r.w - TABS {
+            return self.pages[n].wheel(ctx, steps);
         }
+        let all: Vec<usize> = self.tabs(ctx, r).into_iter().map(|t| t.0).collect();
+        let at = all.iter().position(|m| *m == n)? as i32;
+        self.page = all[(at - steps.signum()).rem_euclid(all.len() as i32) as usize];
+        self.rolled = Some(ctx.now);
+        self.settle(ctx);
+        None
     }
 
     fn each_second(&self) -> bool {
@@ -838,5 +856,29 @@ mod tests {
         };
         let free = white(false);
         assert!(free > 50 && white(true) == free, "{free}");
+    }
+
+    #[test]
+    fn tekerlek_sekmeleri_gezer() {
+        let mut c = Ctx::empty((1920.0, 1080.0));
+        let mut i = Island::new(&c);
+        assert_eq!(i.wheel(&c, (100.0, 20.0), 1), Some(Action::VolumeStep(1)), "kapaliyken ses");
+        i.force_open(&c, MUSIC);
+        let all: Vec<usize> = i.tabs(&c, i.inner(&c, i.to)).into_iter().map(|t| t.0).collect();
+        let from = all.iter().position(|n| *n == MUSIC).unwrap();
+        for k in 1..=all.len() {
+            assert_eq!(i.wheel(&c, (100.0, 60.0), -1), None);
+            assert!(i.to == Stage::Page(all[(from + k) % all.len()]), "{k}");
+        }
+        i.wheel(&c, (100.0, 60.0), 1);
+        assert!(i.to == Stage::Page(all[(from + all.len() - 1) % all.len()]), "yukari cevirince geri");
+        // Sayac calisirken: durup cevirince dakika, sekmelerin ustunde ya da gezerken sekme.
+        c.state.timer = Some(crate::timer::Timer::new(crate::timer::Kind::Count, 10, c.now));
+        i.force_open(&c, COUNT);
+        i.rolled = None;
+        assert_eq!(i.wheel(&c, (100.0, 60.0), 1), Some(Action::TimerAdd(1)));
+        i.rolled = Some(c.now);
+        assert_eq!(i.wheel(&c, (100.0, 60.0), -1), None);
+        assert!(i.to != Stage::Page(COUNT));
     }
 }

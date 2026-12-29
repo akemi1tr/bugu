@@ -3,7 +3,7 @@
 
 use super::launcher::{fold, Launcher, HEAD, ROW};
 use super::quick::{POWERS, RED};
-use super::{center, dock, mark, panel_glass, foot, Button, Confirm, Key, Surface, PAD};
+use super::{center, compact, dock, mark, panel_glass, foot, Button, Confirm, Key, Surface, PAD};
 use crate::anim::Spring;
 use crate::gfx::{Canvas, Rect, Rgba, WHITE};
 use crate::icons::Icon;
@@ -96,6 +96,8 @@ impl Start {
     /// Menunun toplam satir sayisi; kucuk ekranda azalir.
     fn lines(ctx: &Ctx) -> usize {
         let room = ctx.screen.1 - foot(ctx) - 2.0 * GAP - Self::fixed();
+        // Ekranin ucte ikisinden cogunu kaplamasin; fazlasi kaydirilir.
+        let room = room.min(ctx.screen.1 * 0.66 - Self::fixed());
         ((room / CELL.1) as usize).clamp(3, 6)
     }
     fn fixed() -> f32 {
@@ -272,6 +274,9 @@ impl Surface for Start {
         let (w, h) = (r.w + 2.0 * PAD, r.h + 2.0 * PAD);
         let low = if ctx.cfg.dock { dock::height(ctx) + dock::MARGIN } else { 0.0 };
         Rect::new((ctx.screen.0 - w) / 2.0, (ctx.screen.1 - low - GAP + PAD - h).max(0.0), w, h)
+    }
+    fn shrink(&self, ctx: &Ctx) -> f32 {
+        compact(ctx)
     }
     fn changed(&mut self, ctx: &Ctx) -> bool {
         self.fill(ctx);
@@ -506,5 +511,23 @@ mod tests {
             assert!(s.key(&c, k).is_none());
         }
         assert!(s.wheel(&c, (0.0, 0.0), -3).is_none());
+    }
+
+    /// Menu her ekranda yaklasik ayni orani kaplar; yazi da pikselde cok kuculmez.
+    #[test]
+    fn kucuk_ekranda_orantili_durur() {
+        // (en, boy, olcek): 1080p, 1080p %125 ve %150, 768 laptop, 1440p, 4K %150
+        for (w, h, s) in [(1920.0, 1080.0, 1.0), (1536.0, 864.0, 1.25), (1280.0, 720.0, 1.5), (1366.0, 768.0, 1.0), (2560.0, 1440.0, 1.0), (2560.0, 1440.0, 1.5)] {
+            let mut c = Ctx::empty((w, h));
+            c.scale = s;
+            let k = Start::new(&c).shrink(&c);
+            (c.screen, c.scale, c.fit) = ((w / k, h / k), s * k, k);
+            let p = Start::panel(&c);
+            let part = p.h * k / h;
+            println!("{w}x{h} x{s}: kuculme {k:.2} oran {part:.2} satir {}", Start::lines(&c));
+            assert!((0.40..=0.67).contains(&part), "{w}x{h}: {part}");
+            assert!(s * k >= 0.89);
+            assert!(Start::new(&c).bounds(&c).y >= 0.0);
+        }
     }
 }

@@ -42,6 +42,7 @@ FARE
                    Önizlemeye tıkla, o pencere gelsin; çarpıya bas, kapansın.
   Ada              üstüne gel, büyüsün; çekilince kapanır. Sağındaki düğmeler: özet, müzik, sayaç,
                    dosya rafı, kontrol (ses, mikrofon ve sık kullanılanlar)
+                   Açıkken tekerleği çevir: sekmeler arasında geç. Kapalıyken: ses.
   Üst bar, sağdan  zil bildirimler, saat takvim ve hava durumu,
                    ekran simgesi hızlı ayarlar, hoparlör ses ve mikrofon,
                    gösterge sistem paneli,

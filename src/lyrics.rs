@@ -208,7 +208,10 @@ pub fn guesses(title: &str, artist: &str, dur: f64) -> Vec<Song> {
     if dur > 1.0 {
         v.push(Song { title: bare(&first.title), artist: String::new(), dur });
     }
+    // Baslik remix diyorsa, onu ikiye bolunce kalan yalin adla asil sarki aranmasin.
+    let remix = other(&t);
     let mut seen = Vec::new();
+    v.retain(|s| other(&s.title) == remix);
     v.retain(|s| {
         let k = (plain(&s.title), plain(&s.artist));
         !k.0.is_empty() && !seen.contains(&k) && { seen.push(k); true }
@@ -228,6 +231,13 @@ pub fn exact_path(s: &Song) -> Option<String> {
 
 pub fn search_path(s: &Song) -> String {
     format!("/api/search?q={}", encode(format!("{} {}", s.title, s.artist).trim()))
+}
+
+/// Bunlardan biri gecen kaydin sozleri asil sarkininkinden baskadir ya da hic yoktur.
+const OTHER: [&str; 8] = ["remix", "rmx", "mashup", "instrumental", "enstrumantal", "karaoke", "cover", "medley"];
+
+fn other(name: &str) -> bool {
+    fold(name).split(|c: char| !c.is_alphanumeric()).any(|w| OTHER.contains(&w))
 }
 
 fn synced(j: &Json) -> Option<Vec<Line>> {
@@ -250,7 +260,12 @@ pub fn read_search(src: &str, s: &Song) -> Option<Vec<Line>> {
     }
     let mut best: Option<(f64, Vec<Line>)> = None;
     for r in j.list() {
-        let name = plain(r.get("trackName").text().unwrap_or(""));
+        let raw = r.get("trackName").text().unwrap_or("");
+        // Suresi tutsa da remix asil sarkinin, asil sarki da remix'in yerine gecmez.
+        if other(raw) != other(&s.title) {
+            continue;
+        }
+        let name = plain(&trim(raw));
         let who = plain(r.get("artistName").text().unwrap_or(""));
         // Sanatci bilinmiyorsa ad birebir tutmali; yoksa her videoya bir sarki uyar.
         if name.is_empty() || !(name.contains(&want) || want.contains(&name)) || by.is_empty() && name != want {
@@ -262,7 +277,13 @@ pub fn read_search(src: &str, s: &Song) -> Option<Vec<Line>> {
         if gap > if same { 10.0 } else { 2.0 } || !same && s.dur <= 1.0 {
             continue;
         }
-        let far = gap + if same { 0.0 } else { 20.0 } + if name == want { 0.0 } else { 1.0 };
+        // Adinda fazladan bir sey yazan kayit baska bir surum olabilir: suresi tam tutmali ve adi birebir
+        // tutan varken secilmez.
+        let more = name.len() > want.len();
+        if more && gap > 2.0 {
+            continue;
+        }
+        let far = gap + if same { 0.0 } else { 20.0 } + if name == want { 0.0 } else if more { 15.0 } else { 1.0 };
         if best.as_ref().is_some_and(|b| b.0 <= far - 0.5) {
             continue;
         }
@@ -579,5 +600,20 @@ mod tests {
         assert_eq!(read_search("bozuk", &s), None);
         assert_eq!(read_exact(r#"{"syncedLyrics":null,"plainLyrics":"x"}"#), None);
         assert_eq!(read_exact(r#"{"syncedLyrics":"[00:01.00] a"}"#).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn remix_asil_sarkinin_yerine_gecmez() {
+        let row = |name: &str, dur: f64, text: &str| format!(r#"{{"trackName":"{name}","artistName":"manifest","duration":{dur},"syncedLyrics":"[00:01.00] {text}"}}"#);
+        let find = |title: &str, dur: f64, rows: &[String]| read_search(&format!("[{}]", rows.join(",")), &clean(title, "manifest", dur)).map(|l| l[0].text.clone());
+        // Uygulama sureyi kisa bildirmis: remix'in suresi asil sarkidan daha yakin.
+        let all = [row("Zehir (Arem & Arman Remix)", 179.0, "remix"), row("Zehir (Arem", 181.0, "kesik"), row("Zehir", 185.0, "asil"), row("Zehir (feat. Pango)", 184.0, "konuklu")];
+        assert_eq!(find("Zehir", 178.6, &all).as_deref(), Some("konuklu"), "konuk adi baska surum demek degildir");
+        assert_eq!(find("Zehir", 178.6, &all[..3]).as_deref(), Some("asil"));
+        assert_eq!(find("Zehir - Arem & Arman Remix", 179.0, &all).as_deref(), Some("remix"));
+        assert_eq!(find("Zehir", 179.0, &all[..1]), None, "yanlis soz gostermektense hic gosterme");
+        assert_eq!(find("Zehir", 178.6, &all[1..2]), None);
+        let v = guesses("Zehir - Arem & Arman Remix", "manifest", 173.0);
+        assert!(!v.is_empty() && v.iter().all(|s| s.title.contains("Remix")), "{v:?}");
     }
 }

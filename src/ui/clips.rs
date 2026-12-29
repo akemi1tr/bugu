@@ -138,6 +138,9 @@ impl Surface for Clips {
         // Ortada durur, iki yana birden genisler.
         Rect::new((ctx.screen.0 - w) / 2.0, (ctx.screen.1 * 0.18).min((ctx.screen.1 - h).max(0.0)), w, h)
     }
+    fn shrink(&self, ctx: &Ctx) -> f32 {
+        super::compact(ctx)
+    }
     fn changed(&mut self, ctx: &Ctx) -> bool {
         self.refresh(ctx);
         true

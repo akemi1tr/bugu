@@ -431,6 +431,13 @@ pub fn squeeze(ctx: &Ctx, h: f32) -> f32 {
     ((room - 6.0) / h).clamp(0.6, 1.0)
 }
 
+/// Ortada acilan buyuk paneller her ekranda ayni orani kaplasin: 1080'den alcak ekranda (laptop, %125
+/// olcek) o kadar kuculur. Yazi okunmaz olmasin diye pikselde bir sinirin altina inmez.
+pub fn compact(ctx: &Ctx) -> f32 {
+    let least = (0.9 / ctx.scale).min(1.0);
+    (ctx.screen.1 / 1080.0).clamp(least, 1.0)
+}
+
 pub fn panel(which: Panel, ctx: &Ctx) -> Box<dyn Surface> {
     match which {
         Panel::System => Box::new(system::System::new(ctx)),

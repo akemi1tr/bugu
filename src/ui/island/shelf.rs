@@ -135,6 +135,9 @@ impl Page for Shelf {
         }
     }
 
+    fn rolls(&self, ctx: &Ctx) -> bool {
+        ctx.state.shelf.len() > SEEN
+    }
     fn wheel(&mut self, ctx: &Ctx, steps: i32) -> Option<Action> {
         let end = ctx.state.shelf.len().saturating_sub(SEEN) as f32;
         self.scroll.to((self.scroll.target - steps as f32).clamp(0.0, end));

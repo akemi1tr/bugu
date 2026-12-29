@@ -177,6 +177,9 @@ impl Surface for Launcher {
         let h = HEAD + (MAX + 1) as f32 * ROW + 10.0 + 2.0 * PAD;
         Rect::new((ctx.screen.0 - w) / 2.0, (ctx.screen.1 * 0.2).min((ctx.screen.1 - h).max(0.0)), w, h)
     }
+    fn shrink(&self, ctx: &Ctx) -> f32 {
+        super::compact(ctx)
+    }
     fn changed(&mut self, ctx: &Ctx) -> bool {
         self.refresh(ctx);
         true
