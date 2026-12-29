@@ -1,16 +1,20 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod anim;
+mod ask;
 mod calc;
 mod config;
 mod date;
+mod gallery;
 mod gfx;
 mod icons;
 mod json;
 mod lyrics;
 #[cfg(not(windows))]
 mod preview;
+mod pointer;
 mod remind;
+mod scene;
 mod sound;
 mod state;
 mod text;

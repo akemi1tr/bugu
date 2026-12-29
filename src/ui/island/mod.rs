@@ -3,12 +3,15 @@
 //!
 //! Yeni sayfa eklemek icin: `Page` arayuzunu uygulayan bir dosya yaz, `Island::new` icindeki listeye ekle.
 
+mod control;
 mod count;
+mod glance;
 mod live;
-mod music;
+pub(in crate::ui) mod music;
 mod shelf;
 
 use super::bar::{CAM, MIC, MIC_OFF};
+use super::decor::{Band, Fall};
 use super::{center, edge, mark, Button, Surface, PAD, PILL, TOP};
 use crate::anim::{lerp, Spring};
 use crate::gfx::{Canvas, Rect, WHITE};
@@ -19,8 +22,8 @@ use crate::text::Weight;
 use crate::timer::Kind;
 
 /// Acik sayfanin boyu; sagdaki `TABS` kadari sayfa dugmelerine ayrilir.
-const BIG: (f32, f32) = (432.0, 128.0);
-const TABS: f32 = 44.0;
+const BIG: (f32, f32) = (456.0, 128.0);
+const TABS: f32 = 62.0;
 const TOAST: (f32, f32) = (384.0, 76.0);
 /// Bildirimin ikinci satiri
 const LINE: f32 = 18.0;
@@ -41,8 +44,9 @@ const MUSIC: usize = 0;
 const COUNT: usize = 1;
 const SHELF: usize = 2;
 const LIVE: usize = 3;
+const GLANCE: usize = 4;
 /// Sarki sozleri acikken muzik sayfasi bu kadar uzar.
-const WORDS: f32 = 50.0;
+const WORDS: f32 = 76.0;
 
 /// Acik adanin bir sayfasi. `r`: sayfanin alani. `spot`: farenin altindaki dugmenin numarasi.
 trait Page {
@@ -58,6 +62,10 @@ trait Page {
     /// Sayfanin altina eklenecek yukseklik
     fn extra(&self, _: &Ctx) -> f32 {
         0.0
+    }
+    /// Acikken islemci ve RAM olculsun mu?
+    fn vitals(&self) -> bool {
+        false
     }
     /// Icerik tamamen degistiyse true: yumusak gecis yapilir.
     fn changed(&mut self, _: &Ctx) -> bool {
@@ -137,12 +145,73 @@ pub struct Island {
     /// En son gosterilen ses degisimi ve seridin kalan suresi
     loud: u32,
     level: f32,
+    face: Face,
+    band: Band,
+    fall: Fall,
+}
+
+/// Bostaki adanin yuzu.
+struct Face {
+    /// 0 = normal, 1 = guler yuz
+    glad: Spring,
+}
+
+/// Goz hareketi kac saniye surer?
+pub fn wink_time(kind: u32) -> f32 {
+    [0.28, 0.62, 1.1, 0.5, 0.28][kind as usize % 5]
+}
+/// Yuzun kapladigi en
+const EYES: f32 = 27.0;
+
+impl Face {
+    /// Iki gozun acikligi (0..1) ve bakis kaymasi.
+    fn look(ctx: &Ctx) -> (f32, f32, f32) {
+        let Some((kind, from)) = ctx.state.wink else { return (1.0, 1.0, 0.0) };
+        let age = ctx.now.saturating_duration_since(from).as_secs_f32();
+        let shut = |from: f32| {
+            // Hizli kapanir, biraz yavas acilir.
+            let t = age - from;
+            if !(0.0..0.26).contains(&t) { 1.0 } else if t < 0.09 { 1.0 - t / 0.09 } else { (t - 0.09) / 0.17 }
+        };
+        match kind % 5 {
+            // Iki kez
+            1 => (shut(0.0).min(shut(0.34)), shut(0.0).min(shut(0.34)), 0.0),
+            // Saga sola bakar
+            2 => {
+                let t = (age / wink_time(kind)).min(1.0);
+                (1.0, 1.0, (t * std::f32::consts::TAU).sin() * 3.0)
+            }
+            // Tek goz
+            3 => (1.0, if (0.09..0.33).contains(&age) { 0.0 } else { shut(0.0).min(shut(0.24)) }, 0.0),
+            _ => (shut(0.0), shut(0.0), 0.0),
+        }
+    }
+
+    fn paint(&self, ctx: &Ctx, c: &mut Canvas, x: f32, cy: f32) {
+        // Gece yarisindan sonra gozler yarim acik durur.
+        let sleepy = matches!(ctx.state.clock.hour, 0..=4);
+        let (l, r, dx) = Self::look(ctx);
+        let glad = self.glad.x.clamp(0.0, 1.0);
+        for (n, open) in [l, r].into_iter().enumerate() {
+            let cx = x + 5.0 + n as f32 * 13.0 + dx;
+            if glad > 0.5 {
+                let k = (glad - 0.5) * 2.0;
+                let (w, h) = (4.2, 4.0 * k);
+                c.line(&[(cx - w, cy + h * 0.5), (cx - w * 0.55, cy - h * 0.28), (cx, cy - h * 0.55), (cx + w * 0.55, cy - h * 0.28), (cx + w, cy + h * 0.5)], 2.3, WHITE);
+                continue;
+            }
+            let open = open * if sleepy { 0.42 } else { 1.0 } * (1.0 - glad * 1.6);
+            let h = (12.0 * open).max(2.2);
+            let y = cy + if sleepy { 2.0 } else { 0.0 };
+            c.fill(Rect::new(cx - 3.6, y - h / 2.0, 7.2, h), 3.6, WHITE.a(0.95));
+        }
+    }
 }
 
 impl Island {
     pub fn new(ctx: &Ctx) -> Self {
         let mut i = Self {
-            pages: vec![Box::new(music::Music::new()), Box::new(count::Count), Box::new(shelf::Shelf::new()), Box::new(live::Live)],
+            pages: vec![Box::new(music::Music::new()), Box::new(count::Count), Box::new(shelf::Shelf::new()), Box::new(live::Live), Box::new(glance::Glance), Box::new(control::Control::new())],
             page: MUSIC,
             open: false,
             from: Stage::Small,
@@ -166,6 +235,9 @@ impl Island {
             files: ctx.state.shelf.len(),
             loud: ctx.state.loud,
             level: 0.0,
+            face: Face { glad: Spring::new(0.0, 0.26, 0.1) },
+            band: Band::default(),
+            fall: Fall::default(),
         };
         i.changed(ctx);
         i.h.jump(i.h.target);
@@ -249,11 +321,12 @@ impl Island {
 
     /// Gorunen sayfa dugmeleri ve yerleri.
     fn tabs(&self, ctx: &Ctx, r: Rect) -> Vec<(usize, (f32, f32))> {
-        let v: Vec<usize> = (0..self.pages.len()).filter(|n| *n == self.page || self.pages[*n].shown(ctx)).collect();
-        let mid = (v.len() - 1) as f32 / 2.0;
-        let step = if v.len() > 3 { 29.5 } else { 35.0 };
-        let x = r.x + r.w - TABS / 2.0 - 3.0;
-        v.into_iter().enumerate().map(|(k, n)| (n, (x, r.y + BIG.1 / 2.0 + (k as f32 - mid) * step))).collect()
+        // Ozet en basta durur. Iki sutun, son sira tek kalabilir.
+        let v = [GLANCE, MUSIC, COUNT, SHELF, GLANCE + 1, LIVE].into_iter().filter(|n| *n == self.page || self.pages[*n].shown(ctx));
+        let v: Vec<usize> = v.collect();
+        let rows = v.len().div_ceil(2) as f32;
+        let x = r.x + r.w - TABS / 2.0 - 5.0;
+        v.into_iter().enumerate().map(|(k, n)| (n, (x + if k % 2 == 0 { -13.5 } else { 13.5 }, r.y + BIG.1 / 2.0 + ((k / 2) as f32 - (rows - 1.0) / 2.0) * 34.0))).collect()
     }
 
     fn toast_extra(&self, r: Rect) -> Option<Rect> {
@@ -269,7 +342,7 @@ impl Island {
         let near = |k: (f32, f32), d: f32| (p.0 - k.0).abs() < d && (p.1 - k.1).abs() < d;
         match self.to {
             Stage::Page(n) => (self.tabs(ctx, r).into_iter())
-                .find(|t| near(t.1, 15.0))
+                .find(|t| near(t.1, 13.4))
                 .map(|t| Hot::Tab(t.0))
                 .or_else(|| self.pages[n].spot(ctx, Self::sheet(r), p).map(Hot::Spot)),
             Stage::Toast if self.toast_extra(r).is_some_and(|q| q.has(p)) => Some(Hot::Extra),
@@ -288,8 +361,9 @@ impl Island {
         }
         match &ctx.state {
             s if s.media.is_some() => MUSIC,
-            s if s.timer.is_none() && !s.shelf.is_empty() => SHELF,
-            _ => COUNT,
+            s if s.timer.is_some() => COUNT,
+            s if !s.shelf.is_empty() => SHELF,
+            _ => GLANCE,
         }
     }
 
@@ -333,7 +407,12 @@ impl Island {
             None if s.timer.is_some() => x = 4.0,
             None => {
                 x = 18.0;
-                x += c.label(&s.clock.date(), r.x + x, cy, 13.5, Weight::SemiBold, WHITE.a(0.92));
+                if ctx.cfg.face {
+                    self.face.paint(ctx, c, r.x + x, cy);
+                    x += EYES + 3.0;
+                }
+                let date = s.clock.date();
+                x += c.label(s.hello.as_deref().unwrap_or(&date), r.x + x, cy, 13.5, Weight::SemiBold, WHITE.a(0.92));
             }
         }
         if let Some(t) = &s.timer {
@@ -486,10 +565,10 @@ impl Island {
         for (m, k) in self.tabs(ctx, r) {
             let p = &self.pages[m];
             let a = if m == n { 0.18 } else if self.hot == Some(Hot::Tab(m)) { 0.1 } else { 0.0 };
-            c.fill(Rect::new(k.0 - 14.0, k.1 - 14.0, 28.0, 28.0), 14.0, WHITE.a(a));
-            c.icon(p.icon(), k, 15.5, WHITE.a(if m == n { 1.0 } else { 0.55 }));
+            c.fill(Rect::new(k.0 - 12.5, k.1 - 12.5, 25.0, 25.0), 12.5, WHITE.a(a));
+            c.icon(p.icon(), k, 14.5, WHITE.a(if m == n { 1.0 } else { 0.55 }));
             if m != n && p.badge(ctx) {
-                c.fill(Rect::new(k.0 + 7.0, k.1 - 11.0, 6.0, 6.0), 3.0, ctx.cfg.accent);
+                c.fill(Rect::new(k.0 + 5.5, k.1 - 10.0, 6.0, 6.0), 3.0, ctx.cfg.accent);
             }
         }
     }
@@ -543,6 +622,7 @@ impl Surface for Island {
             self.fade.jump(0.0);
             self.fade.to(1.0);
         }
+        self.face.glad.to((ctx.state.hello.is_some() || self.inside) as u8 as f32);
         if ctx.state.loud != self.loud {
             (self.loud, self.level) = (ctx.state.loud, SHOW_LEVEL);
         }
@@ -574,7 +654,9 @@ impl Surface for Island {
             }
             m = true;
         }
+        m |= self.fall.step(dt);
         let dt = dt * ctx.cfg.speed;
+        m |= self.face.glad.step(dt);
         for p in &mut self.pages {
             m |= p.tick(dt);
         }
@@ -587,8 +669,15 @@ impl Surface for Island {
         if self.inside && was {
             self.linger = 0.0;
         }
+        if self.inside != was {
+            self.face.glad.to((ctx.state.hello.is_some() || self.inside) as u8 as f32);
+            if self.inside && ctx.cfg.flurry && ctx.decor().is_some() {
+                let r = self.panel(ctx);
+                self.fall.start(ctx.now, Rect::new(r.x + 8.0, r.y + r.h, r.w - 16.0, 6.0));
+            }
+        }
         let hot = p.and_then(|p| self.hit(ctx, p));
-        let redraw = hot != self.hot || (was != self.inside && self.to == Stage::Toast);
+        let redraw = hot != self.hot || (was != self.inside && matches!(self.to, Stage::Toast | Stage::Small));
         self.hot = hot;
         redraw || (!self.inside && self.open)
     }
@@ -676,6 +765,10 @@ impl Surface for Island {
         true
     }
 
+    fn vitals(&self) -> bool {
+        matches!(self.to, Stage::Page(n) if self.pages[n].vitals())
+    }
+
     fn takes_files(&self) -> Option<super::Drops> {
         Some(super::Drops::Shelf)
     }
@@ -701,6 +794,11 @@ impl Surface for Island {
         } else {
             c.glass(r, lerp(PILL / 2.0, 26.0, t), &ctx.back, &g);
             edge(c, Rect::new(r.x, 0.0, r.w, TOP));
+        }
+        if let Some(k) = ctx.decor() {
+            self.fall.paint(c, k);
+            let round = if ctx.cfg.mac_island { lerp(15.0, 30.0, t) } else { lerp(PILL / 2.0, 26.0, t) };
+            self.band.paint(c, k, r, round, true);
         }
         let (from, to, m, f) = (self.from, self.to, self.mix.x, self.fade.x);
         if m < 0.45 {

@@ -427,6 +427,7 @@ mod tests {
             scale: 1.0,
             fit: 1.0,
             low: false,
+            at: 0,
             now: std::time::Instant::now(),
         }
     }

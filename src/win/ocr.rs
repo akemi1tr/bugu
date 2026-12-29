@@ -1,5 +1,5 @@
-//! Ekrandaki yaziyi kopyalama: ekran dondurulur, alan secilir, yaziyi Windows'un kendi okuyucusu okur.
-//! Goruntu bilgisayardan cikmaz ve hicbir yere kaydedilmez.
+//! Ekrandan secme: ekran dondurulur, bir alan ya da nokta secilir. Yaziyi Windows'un kendi okuyucusu
+//! okur; goruntu hicbir yere kaydedilmez ve kullanici ayrica yollamadikca bilgisayardan cikmaz.
 
 use super::util::Target;
 use crate::gfx::Rgba;
@@ -19,8 +19,20 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+/// Secilen yerle ne yapilsin?
+#[derive(Clone, Copy, PartialEq)]
+pub enum Want {
+    Text,
+    /// Resmin kendisi (yapay zekaya sormak icin)
+    Shot,
+    /// Tek noktanin rengi; fare buyutecle gezer
+    Color,
+}
+
 pub enum Out {
     Text(String),
+    Shot(Pixmap),
+    Color(u8, u8, u8),
     /// Secilen yerde yazi yok.
     Empty,
     /// Windows'ta okuyucu dili kurulu degil.
@@ -93,7 +105,13 @@ struct Pick {
     sel: RECT,
     active: bool,
     done: Option<RECT>,
+    /// Renk aliniyor: farenin yeri
+    dot: Option<POINT>,
 }
+
+/// Buyutecin boyu ve kac pikseli gosterdigi
+const LENS: i32 = 132;
+const ZOOM: i32 = 11;
 
 thread_local! {
     static PICK: RefCell<Option<Pick>> = const { RefCell::new(None) };
@@ -108,7 +126,46 @@ fn grow(r: RECT, n: i32) -> RECT {
 }
 
 impl Pick {
+    /// Buyutecin yeri: farenin sag altinda, ekrana sigmiyorsa obur yanda.
+    fn lens(&self, p: POINT) -> RECT {
+        let side = |v: i32, max: i32| if v + 24 + LENS + 8 > max { v - 24 - LENS } else { v + 24 };
+        let (x, y) = (side(p.x, self.bright.w), side(p.y, self.bright.h));
+        RECT { left: x, top: y, right: x + LENS, bottom: y + LENS }
+    }
+    fn color(&self, p: POINT) -> (u8, u8, u8) {
+        let i = ((p.y.clamp(0, self.bright.h - 1) * self.bright.w + p.x.clamp(0, self.bright.w - 1)) * 4) as usize;
+        let b = &self.bright.px()[i..i + 3];
+        (b[2], b[1], b[0])
+    }
+    fn paint_lens(&self, dc: HDC, p: POINT) {
+        let q = self.lens(p);
+        let (r, g, b) = self.color(p);
+        let half = ZOOM / 2;
+        unsafe {
+            // Cerceve o anki rengin kendisidir.
+            let edge = CreateSolidBrush(COLORREF(r as u32 | (g as u32) << 8 | (b as u32) << 16));
+            let line = CreateSolidBrush(COLORREF(0x00ff_ffff));
+            FillRect(dc, &grow(q, 9), line);
+            FillRect(dc, &grow(q, 8), edge);
+            SetStretchBltMode(dc, COLORONCOLOR);
+            let _ = StretchBlt(dc, q.left, q.top, LENS, LENS, Some(self.bright.dc), p.x - half, p.y - half, ZOOM, ZOOM, SRCCOPY);
+            let cell = LENS / ZOOM;
+            let mid = RECT { left: q.left + half * cell, top: q.top + half * cell, right: q.left + (half + 1) * cell, bottom: q.top + (half + 1) * cell };
+            FrameRect(dc, &grow(mid, 1), line);
+            let dark = CreateSolidBrush(COLORREF(0));
+            FrameRect(dc, &mid, dark);
+            let _ = DeleteObject(dark.into());
+            let _ = DeleteObject(edge.into());
+            let _ = DeleteObject(line.into());
+            let o = grow(q, 9);
+            ExcludeClipRect(dc, o.left, o.top, o.right, o.bottom);
+        }
+    }
+
     fn paint(&self, dc: HDC, r: RECT) {
+        if let Some(p) = self.dot {
+            self.paint_lens(dc, p);
+        }
         let copy = |from: &Shot, r: RECT| unsafe {
             let _ = BitBlt(dc, r.left, r.top, r.right - r.left, r.bottom - r.top, Some(from.dc), r.left, r.top, SRCCOPY);
         };
@@ -157,6 +214,13 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
             let redraw = PICK.with(|k| {
                 let Ok(mut k) = k.try_borrow_mut() else { return None };
                 let k = k.as_mut()?;
+                if let Some(old) = k.dot {
+                    k.dot = Some(at);
+                    if msg == WM_LBUTTONUP {
+                        k.done = Some(RECT { left: at.x, top: at.y, right: at.x + 1, bottom: at.y + 1 });
+                    }
+                    return Some((k.lens(old), k.lens(at), 10, k.done.is_some()));
+                }
                 let old = k.sel;
                 if msg == WM_LBUTTONDOWN {
                     k.from = Some(at);
@@ -210,7 +274,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
 }
 
 /// Kullaniciya alan sectirir. Vazgecerse None.
-fn pick(hint: &Pixmap, place: POINT, accent: Rgba, line: i32) -> Option<Pixmap> {
+fn pick(hint: &Pixmap, place: POINT, accent: Rgba, line: i32, want: Want) -> Option<Pixmap> {
     unsafe {
         let [x, y, w, h] = [SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN].map(|m| GetSystemMetrics(m));
         let mut bright = Shot::new(w, h)?;
@@ -222,10 +286,12 @@ fn pick(hint: &Pixmap, place: POINT, accent: Rgba, line: i32) -> Option<Pixmap> 
             return None;
         }
         let _ = GdiFlush();
+        // Renk alirken ekran karartilmaz: goz gordugu rengi secsin.
+        let shade = if want == Want::Color { 256 } else { DIM };
         for (d, s) in dim.px_mut().chunks_exact_mut(4).zip(bright.px_mut().chunks_exact_mut(4)) {
             s[3] = 255;
             for i in 0..3 {
-                d[i] = (s[i] as u32 * DIM >> 8) as u8;
+                d[i] = (s[i] as u32 * shade >> 8) as u8;
             }
             d[3] = 255;
         }
@@ -241,8 +307,11 @@ fn pick(hint: &Pixmap, place: POINT, accent: Rgba, line: i32) -> Option<Pixmap> 
             ..Default::default()
         };
         RegisterClassExW(&c);
+        let mut m = POINT::default();
+        let _ = GetCursorPos(&mut m);
+        let dot = (want == Want::Color).then_some(POINT { x: m.x - x, y: m.y - y });
         let edge = COLORREF(accent.0 as u32 | (accent.1 as u32) << 8 | (accent.2 as u32) << 16);
-        PICK.set(Some(Pick { bright, dim, edge, line, from: None, sel: RECT::default(), active: false, done: None }));
+        PICK.set(Some(Pick { bright, dim, edge, line, from: None, sel: RECT::default(), active: false, done: None, dot }));
         let ex = WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
         if let Ok(h) = CreateWindowExW(ex, w!("BuguSecim"), w!("Yazı seç"), WS_POPUP, x, y, w, h, None, None, Some(inst), None) {
             let _ = ShowWindow(h, SW_SHOW);
@@ -339,7 +408,8 @@ fn read(e: &OcrEngine, p: &Pixmap) -> Result<String> {
 }
 
 /// `hint`: ekranda `place`e konacak ipucu balonu. `wait`: acik panel kapansin diye beklenecek sure.
-pub fn start(ui: Target, msg: u32, tx: Sender<Out>, hint: Pixmap, place: (i32, i32), accent: Rgba, scale: f32, wait: Duration) {
+#[allow(clippy::too_many_arguments)]
+pub fn start(want: Want, ui: Target, msg: u32, tx: Sender<Out>, hint: Pixmap, place: (i32, i32), accent: Rgba, scale: f32, wait: Duration) {
     if BUSY.swap(true, SeqCst) {
         return;
     }
@@ -349,11 +419,16 @@ pub fn start(ui: Target, msg: u32, tx: Sender<Out>, hint: Pixmap, place: (i32, i
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         }
         let line = (2.0 * scale).round().max(1.0) as i32;
-        let got = pick(&hint, POINT { x: place.0, y: place.1 }, accent, line);
+        let got = pick(&hint, POINT { x: place.0, y: place.1 }, accent, line, want);
         // Okuma surerken yeni secim yapilabilsin.
         BUSY.store(false, SeqCst);
         let Some(p) = got else { return };
-        let out = match engine() {
+        let out = match engine().filter(|_| want == Want::Text) {
+            _ if want == Want::Color => {
+                let k = p.data();
+                Out::Color(k[2], k[1], k[0])
+            }
+            _ if want == Want::Shot => Out::Shot(p),
             None => Out::NoEngine,
             Some(e) => match read(&e, &p) {
                 Ok(s) if !s.trim().is_empty() => Out::Text(s),

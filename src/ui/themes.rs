@@ -1,5 +1,6 @@
 //! Hazir temalar: bir karta bas, butun ekran yumusakca o renge gecsin.
 
+use super::decor::{Kind, Style};
 use super::{center, corner, mark, panel_glass, quick, squeeze, Button, Key, Spot, Surface, PAD};
 use crate::gfx::{Canvas, Rect, Rgba, WHITE};
 use crate::icons::Icon;
@@ -14,13 +15,22 @@ const CARD: f32 = 92.0;
 const GAP: f32 = 10.0;
 const COUNT: usize = ALL.len() + 1;
 const ROWS: f32 = 4.0;
-const H: f32 = HEAD + ROWS * (CARD + GAP) + 40.0 + GAP + 40.0 + IN;
+const H: f32 = HEAD + ROWS * (CARD + GAP) + 3.0 * 40.0 + 2.0 * GAP + IN;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Hit {
     Card(usize),
     Clear(f32),
     Island,
+    /// Sus: onceki (-1) ya da sonraki (1)
+    Decor(i32),
+}
+
+/// Suslerin sirasi: mevsim, tek tek hepsi, yok.
+fn turn(now: Style, by: i32) -> Style {
+    let all: Vec<Style> = [Style::Auto].into_iter().chain(Kind::ALL.iter().map(|k| Style::Only(k.0))).chain([Style::Off]).collect();
+    let n = all.iter().position(|s| *s == now).unwrap_or(0) as i32;
+    all[(n + by).rem_euclid(all.len() as i32) as usize]
 }
 
 pub struct Themes {
@@ -53,6 +63,10 @@ impl Themes {
         }
         if Self::line(r, 0).has(p) {
             return Some(Hit::Clear(Self::clear_at(r, p.0)));
+        }
+        let q = Self::line(r, 2);
+        if q.has(p) {
+            return Some(Hit::Decor(if p.0 < q.x + 44.0 { -1 } else { 1 }));
         }
         Self::line(r, 1).has(p).then_some(Hit::Island)
     }
@@ -111,10 +125,15 @@ impl Surface for Themes {
     fn spots(&self, _: &Ctx) -> Vec<Spot> {
         let r = Self::panel();
         let mut v: Vec<Spot> = (0..COUNT).map(|n| Spot::button(Self::card(r, n))).collect();
-        v.extend([Spot::slide(Self::line(r, 0)), Spot::button(Self::line(r, 1))]);
+        let q = Self::line(r, 2);
+        let end = |x: f32| Spot::button(Rect::new(x, q.y, 40.0, q.h));
+        v.extend([Spot::slide(Self::line(r, 0)), Spot::button(Self::line(r, 1)), end(q.x), end(q.x + q.w - 40.0)]);
         v
     }
     fn wheel(&mut self, ctx: &Ctx, p: (f32, f32), steps: i32) -> Option<Action> {
+        if let Some(Hit::Decor(_)) = Self::hit(p) {
+            return Some(Action::SetDecor(turn(ctx.cfg.decor, -steps.signum())));
+        }
         matches!(Self::hit(p), Some(Hit::Clear(_)))
             .then(|| Action::SetClear((ctx.cfg.clear + steps as f32 * 0.03).clamp(0.0, 0.9), true))
     }
@@ -142,6 +161,7 @@ impl Surface for Themes {
             Hit::Card(n) if n < ALL.len() => Some(Action::SetLook(Self::look(ctx, n).1)),
             Hit::Card(_) => Some(Action::WallpaperColors),
             Hit::Island => Some(Action::ToggleIsland),
+            Hit::Decor(n) => Some(Action::SetDecor(turn(ctx.cfg.decor, n))),
             Hit::Clear(_) => None,
         }
     }
@@ -178,6 +198,20 @@ impl Surface for Themes {
         c.fill(Rect::new(q.x + 3.0 + if mac { 0.0 } else { half }, q.y + 3.0, half, q.h - 6.0), 11.5, WHITE.a(0.16));
         center(c, "Siyah ada", q.x + 3.0 + half * 0.5, q.cy(), 12.5, Weight::SemiBold, WHITE.a(if mac { 1.0 } else { 0.6 }));
         center(c, "Cam ada", q.x + 3.0 + half * 1.5, q.cy(), 12.5, Weight::SemiBold, WHITE.a(if mac { 0.6 } else { 1.0 }));
+        let q = Self::line(r, 2);
+        c.fill(q, 14.0, WHITE.a(0.08));
+        for (n, i, x) in [(-1, Icon::CaretLeft, q.x + 20.0), (1, Icon::CaretRight, q.x + q.w - 20.0)] {
+            if hot == Some(Hit::Decor(n)) {
+                c.fill(Rect::new(x - 15.0, q.cy() - 15.0, 30.0, 30.0), 11.0, WHITE.a(0.14));
+            }
+            c.icon(i, (x, q.cy()), 13.0, WHITE.a(0.9));
+        }
+        let name = match (ctx.cfg.decor, ctx.decor()) {
+            (Style::Off, _) => "Süs yok".to_string(),
+            (Style::Auto, Some(k)) => format!("Süs: mevsime göre ({})", k.name()),
+            (_, k) => format!("Süs: {}", k.map_or("", |k| k.name())),
+        };
+        center(c, &name, q.cx(), q.cy(), 12.5, Weight::SemiBold, WHITE);
     }
 }
 
@@ -194,6 +228,9 @@ mod tests {
         assert_eq!(t.click(&c, at(Themes::card(r, 1)), Button::Left), Some(Action::SetLook(ALL[1].look)));
         assert_eq!(t.click(&c, at(Themes::card(r, 7)), Button::Left), Some(Action::WallpaperColors));
         assert_eq!(t.click(&c, at(Themes::line(r, 1)), Button::Left), Some(Action::ToggleIsland));
+        let q = Themes::line(r, 2);
+        assert_eq!(t.click(&c, (q.x + q.w - 9.0, q.cy()), Button::Left), Some(Action::SetDecor(Style::Only(Kind::Snow))));
+        assert_eq!(t.click(&c, (q.x + 9.0, q.cy()), Button::Left), Some(Action::SetDecor(Style::Off)));
         // Kaydirici: surukle, disari tasir, birak.
         let q = Themes::line(r, 0);
         assert!(matches!(t.press(&c, at(q)), Some(Action::SetClear(v, false)) if (v - 0.45).abs() < 0.01));

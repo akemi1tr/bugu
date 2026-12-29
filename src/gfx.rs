@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use tiny_skia::{BlendMode, 
     Color, FillRule, FilterQuality, GradientStop, LinearGradient, Paint, Path, PathBuilder, Pattern,
-    Pixmap, PixmapMut, PixmapRef, Point, Shader, SpreadMode, Stroke, Transform,
+    Pixmap, PixmapMut, PixmapRef, Point, RadialGradient, Shader, SpreadMode, Stroke, Transform,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
@@ -46,7 +46,7 @@ impl Rgba {
     pub fn a(self, alpha: f32) -> Self {
         Rgba(self.0, self.1, self.2, (self.3 * alpha).clamp(0.0, 1.0))
     }
-    fn sk(self) -> Color {
+    pub fn sk(self) -> Color {
         // Kirmizi ve mavi bilerek yer degistirir (BGRA).
         Color::from_rgba8(self.2, self.1, self.0, (self.3.clamp(0.0, 1.0) * 255.0).round() as u8)
     }
@@ -392,6 +392,74 @@ impl<'a> Canvas<'a> {
                 let sh = Shader::SolidColor(col.a(self.alpha).sk());
                 self.px.stroke_path(&p, &Self::paint(sh), &st, Transform::identity(), None);
             }
+        }
+    }
+
+    /// Yuvarlak uclu cizgi.
+    pub fn line(&mut self, pts: &[(f32, f32)], width: f32, c: Rgba) {
+        if self.alpha <= 0.0 || pts.len() < 2 {
+            return;
+        }
+        self.touch();
+        let mut b = PathBuilder::new();
+        for (n, p) in pts.iter().enumerate() {
+            let (x, y) = (p.0 * self.s, p.1 * self.s);
+            if n == 0 { b.move_to(x, y) } else { b.line_to(x, y) }
+        }
+        if let Some(p) = b.finish() {
+            let st = Stroke { width: width * self.s, line_cap: tiny_skia::LineCap::Round, line_join: tiny_skia::LineJoin::Round, ..Default::default() };
+            self.px.stroke_path(&p, &Self::paint(Shader::SolidColor(c.a(self.alpha).sk())), &st, Transform::identity(), None);
+        }
+    }
+
+    /// Koseleri verilen kapali alan, yukaridan asagi renk gecisli.
+    pub fn area(&mut self, pts: &[(f32, f32)], top: Rgba, bottom: Rgba) {
+        let mut b = PathBuilder::new();
+        for (n, p) in pts.iter().enumerate() {
+            let (x, y) = (p.0 * self.s, p.1 * self.s);
+            if n == 0 { b.move_to(x, y) } else { b.line_to(x, y) }
+        }
+        b.close();
+        let Some(p) = b.finish().filter(|_| self.alpha > 0.0) else { return };
+        let k = p.bounds();
+        let q = Rect::new(k.x(), k.y(), k.width(), k.height().max(0.5));
+        if let Some(g) = gradient(q, top.a(self.alpha), bottom.a(self.alpha)) {
+            self.fill_path(&p, g, Transform::identity());
+        }
+    }
+
+    /// Birim boydaki (-0.5..0.5) sekli `at` ortasina, `size` boyunda ve `turn` radyan donuk cizer.
+    pub fn shape(&mut self, p: &Path, at: (f32, f32), size: f32, turn: f32, c: Rgba) {
+        if self.alpha <= 0.0 {
+            return;
+        }
+        let k = size * self.s;
+        let t = Transform::from_rotate(turn.to_degrees()).post_scale(k, k).post_translate(at.0 * self.s, at.1 * self.s);
+        self.fill_path(p, Shader::SolidColor(c.a(self.alpha).sk()), t);
+    }
+
+    /// Ortasi parlak, kenarina dogru sonen isik.
+    pub fn glow(&mut self, at: (f32, f32), radius: f32, c: Rgba) {
+        let c = c.a(self.alpha);
+        if c.3 <= 0.002 {
+            return;
+        }
+        let (p, r) = (Point::from_xy(at.0 * self.s, at.1 * self.s), radius * self.s);
+        let stops = vec![GradientStop::new(0.0, c.sk()), GradientStop::new(0.45, c.a(0.36).sk()), GradientStop::new(1.0, c.a(0.0).sk())];
+        let g = RadialGradient::new(p, 0.0, p, r, stops, SpreadMode::Pad, Transform::identity());
+        if let (Some(g), Some(k)) = (g, PathBuilder::from_circle(p.x, p.y, r)) {
+            self.fill_path(&k, g, Transform::identity());
+        }
+    }
+
+    /// Cizilenleri verilen yuvarlak koseli alanla sinirlar: isik gibi tasan seyler icin.
+    pub fn glow_in(&mut self, r: Rect, corner: f32, at: (f32, f32), radius: f32, c: Rgba) {
+        let c = c.a(self.alpha);
+        let (p, q) = (Point::from_xy(at.0 * self.s, at.1 * self.s), self.phys(r));
+        let stops = vec![GradientStop::new(0.0, c.sk()), GradientStop::new(0.45, c.a(0.36).sk()), GradientStop::new(1.0, c.a(0.0).sk())];
+        let g = RadialGradient::new(p, 0.0, p, radius * self.s, stops, SpreadMode::Pad, Transform::identity());
+        if let (Some(g), Some(k)) = (g.filter(|_| c.3 > 0.002), rounded(q, corner * self.s)) {
+            self.fill_path(&k, g, Transform::identity());
         }
     }
 

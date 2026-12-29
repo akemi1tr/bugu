@@ -2,8 +2,9 @@ BUĞU
 ====
 Windows'un üstüne giydirilen hafif bir arayüz: dock, dinamik ada, üst bar,
 hızlı arama, sistem paneli, hızlı ayarlar, takvim, hava durumu, temalar,
-yapılacaklar kutusu, hatırlatma, sayaç, dosya rafı, oyun modu, uygulama
-sesleri, şarkı sözleri, mikrofon uyarısı ve ekrandan yazı kopyalama.
+arka planlar, masaüstü widget'ları, yapılacaklar kutusu, hatırlatma, sayaç,
+dosya rafı, pano geçmişi, yapay zeka, oyun modu, uygulama sesleri, şarkı
+sözleri, mikrofon uyarısı, ekrandan yazı ve renk alma.
 Windows dosyalarına dokunmaz. Kapatınca eski görünüm geri gelir.
 
 BAŞLATMA
@@ -21,6 +22,9 @@ KISAYOLLAR
   Ctrl + Boşluk           Hızlı arama
   Ctrl + Shift + Boşluk   Sistem paneli (ne ne kadar kullanıyor)
   Win + Ctrl + Y          Ekrandaki yazıyı kopyala
+  Win + Alt + V           Pano geçmişi
+  Win + Alt + A           Ekrandan yer seç, yapay zekaya sor
+  Win + Alt + C           Ekrandan renk al
   Win + Ctrl + T          Öndeki pencereyi hep üstte tut / bırak
   Alt basılı + sürükle    Pencereyi neresinden tutarsan oradan taşı
   Ctrl + Boşluk'u VS Code gibi programlar da kullanıyor. Çakışırsa ayardan değiştir.
@@ -29,7 +33,8 @@ FARE
   Dock simgesi     sol tık aç / küçült, orta tık yeni pencere, sağ tık menü
                    üstünde biraz bekle: açık pencerelerin önizlemesi çıkar.
                    Önizlemeye tıkla, o pencere gelsin; çarpıya bas, kapansın.
-  Ada              tıkla, büyüsün. Sağındaki üç düğme: müzik, sayaç, dosya rafı
+  Ada              tıkla, büyüsün. Sağındaki düğmeler: özet, müzik, sayaç,
+                   dosya rafı, kontrol (ses, mikrofon ve sık kullanılanlar)
   Üst bar, sağdan  zil bildirimler, saat takvim ve hava durumu,
                    ekran simgesi hızlı ayarlar, hoparlör ses ve mikrofon,
                    gösterge sistem paneli,
@@ -68,7 +73,7 @@ UYGULAMADA TAM EKRAN
   Elle büyütüp ekranın üstüne dayadığın ya da yarıya yasladığın pencere de sayılır.
   Hiçbir ekranda yer yoksa bildirimleri dönünce ada söyler; kurduğun hatırlatma
   ya da sayaç dolarsa ada yalnızca onun için çıkar.
-  İstemezsen: dock'ta boş yere sağ tık > Uygulama büyüyünce üst bar sağ alta insin.
+  İstemezsen: Ayarlar > Windows > Büyük uygulamada çekil.
 
 İKİ EKRAN
   Dock ve saatli bar her ekranda durur; panel, düğmesine bastığın ekranda açılır.
@@ -86,10 +91,12 @@ SAYAÇ VE ODAK
 HESAP MAKİNESİ
   Arama kutusuna (Ctrl + Boşluk) işlemi yaz: 250*18, 1.200/3, 450 + %20.
   Sonuç altında çıkar, Enter'a basınca kopyalanır.
+  Birim de çevirir: 5 inç cm, 10 mil km, 100 f c, 3 lb kg, 1500 mb gb.
 
 ŞARKI SÖZLERİ
   Adayı aç, müzik sayfasında sağ üstteki tırnak düğmesine bas.
-  Sözler şarkıyla birlikte adada akar; bir daha basınca kapanır.
+  Sözler şarkıyla birlikte adada akar, açık adada önceki ve sonraki satır da
+  görünür; bir daha basınca kapanır.
   Açıkken çalan şarkının adı, sanatçısı ve süresi lrclib.net'e sorulur.
   Kapalıyken hiçbir şey gitmez. Az bilinen şarkılarda söz çıkmayabilir.
 
@@ -120,6 +127,65 @@ ALT İLE TAŞIMA VE HEP ÜSTTE TUTMA
   Windows 11'de o pencerenin kenarı renkli olur.
   Yönetici olarak açılmış programlarda bu ikisi çalışmaz.
 
+AYARLAR
+  Hızlı ayarlar > Ayarlar, ya da dock'ta boş yere sağ tık > Ayarlar.
+  Dosya açmadan her şey buradan değişir: boyutlar, saydamlık, hangi parçalar
+  dursun, bildirimler, odak süresi, Windows ile başlatma.
+
+ARKA PLANLAR
+  Hızlı ayarlar > Arka plan.
+  Sahneler: Buğu'nun kendi çizdiği arka planlar, ekranının tam boyunda olur.
+  Galeri: wallhaven.cc'de arar; yalnızca herkese uygun resimler gelir. Galeri'yi
+  açmazsan oraya hiç bağlanmaz. Alttaki renk noktaları o renkteki resimleri
+  süzer. Resmin köşesindeki kalp onu favorilere ekler, üstteki kalp yalnızca
+  favorilerini gösterir.
+  Kendiliğinden değişsin: Ayarlar > Parçalar > Arka plan değişsin. Saatte
+  bir, her gün ya da gündüz ve gece. Favorin varsa onlardan, yoksa sahnelerden
+  seçer; gündüz ve gecede ilk favorin gündüzün, ikincisi gecenin olur.
+  İki ekranın varsa panelin altından "Yalnızca bu ekrana koy" diyebilirsin.
+  Kendi resmim / Video seç: bilgisayarındaki dosya. Video ayrı bir işlemde
+  çalışır ve ayrıca RAM ister (videonun boyuna göre); üstü kapalı ekranda,
+  oyunda, pilde ve ekran kilitliyken durur. En sorunsuz tür mp4'tür.
+  "Eskisine dön": Buğu'dan önceki arka planın geri gelir.
+
+YAPAY ZEKA
+  Hızlı ayarlar > Yapay zeka. İlk seferde bir servis seç, "Anahtar al"a bas,
+  aldığın anahtarı kutuya yapıştır. Gemini'nin ücretsiz anahtarı yeter.
+  Çerçeve düğmesi ya da Win + Alt + A: ekrandan bir yer seç, onun hakkında sor.
+  Yalnızca yazdığın soru ve seçtiğin parça, yalnızca seçtiğin servise gider; sen
+  yollamadan hiçbir şey gitmez. Anahtarın bu bilgisayarda şifreli saklanır.
+  "Kendi": Ollama gibi bilgisayarında çalışan bir servis; dışarı bir şey gitmez.
+
+PANO GEÇMİŞİ
+  Win + Alt + V. Son 50 kopyaladığın yazı durur; yazarak ara, Enter'a bas,
+  çalıştığın yere yapışır. Yalnızca bellektedir, Buğu kapanınca silinir. Parola
+  yöneticilerinin gizli işaretlediği yazılar alınmaz.
+  İstemezsen: Ayarlar > Ada ve araçlar > Pano geçmişi.
+
+EKRANDAN RENK ALMA
+  Win + Alt + C. Büyüteçle gez, tıkla; rengin kodu (#C4A0FF gibi) kopyalanır.
+
+UYANIK KAL
+  Hızlı ayarlar > Uyanık kal. Sen kapatana kadar ekran kararmaz, bilgisayar uyumaz.
+
+MASAÜSTÜ WIDGET'LARI
+  Hızlı ayarlar > Widget'lar. Bastığın masaüstüne gelir, bir daha basınca gider:
+  saat, hava durumu, sistem, müzik, takvim, odak, su, gün yazısı ve
+  şarkı sözü. Son ikisi kutusuzdur, doğrudan duvar kâğıdına yazılır.
+  Tutup sürükle; diğerlerinin kenarına kendiliğinden hizalanır.
+  Sağ tık: küçük, normal, büyük, yerini kilitle, kaldır.
+  Pencerelerin altında durur, üstü kapalıyken çalışmaz.
+  Su: içtikçe artıya bas, gece yarısı sıfırlanır.
+  Hazır düzen: Sade, Günlük, Dolu. Tek tıkla hepsini yerleştirir; beğenmezsen
+  adada çıkan "Geri al"a bas, eskisi gelir.
+
+SÜSLER VE CANLI ADA
+  Dock'un üstünde ve adanın altında mevsimin süsü durur: kar, yılbaşı ışıkları,
+  bahar dalı, papatya, deniz, sonbahar yaprağı, ramazan, bayram...
+  Değiştirmek ya da kapatmak için: Temalar'ın en altındaki oklar.
+  Ada boşken arada göz kırpar; bilgisayarı ya da kilidi açınca selam verir.
+  İstemezsen: Ayarlar > Parçalar > Canlı ada.
+
 DOSYA RAFI
   Dosyayı adanın üstüne sürükleyip bırak, orada beklesin.
   Sonra adadan tutup istediğin yere sürükle; "Hepsini sürükle" hepsini taşır.
@@ -137,8 +203,7 @@ WINDOWS BİLDİRİMLERİ
 OYUN MODU
   Hızlı ayarlar > Oyun modu. Windows'u en yüksek güce alır, ekran kararmaz,
   bildirimler susar. Kapatınca güç ayarın eski haline döner.
-  Oyun açılınca kendiliğinden açılsın istersen: dock'ta boş yere sağ tık >
-  Oyun açılınca kendiliğinden açılsın.
+  Oyun açılınca kendiliğinden açılsın istersen: Ayarlar > Ada ve araçlar.
 
 SES VE MİKROFON
   Üst bardaki hoparlöre bas. Üstte ana ses ve mikrofonun, altta uygulamalar.
@@ -155,13 +220,19 @@ TAKVİM VE HAVA DURUMU
   Bir güne bas: o gün için not yazmaya başla.
   Hava durumu için alttaki satıra bas, şehrini yaz, Enter'a bas, listeden seç.
   Şehir seçersen yarım saatte bir Open-Meteo.com'dan bakar; oraya yalnızca
-  şehrin adı ve konumu gider. Şehir seçmez, şarkı sözlerini de açmazsan
-  program internete hiç bağlanmaz.
+  şehrin adı ve konumu gider. Şehir seçmez, şarkı sözlerini, galeriyi ve yapay
+  zekayı da kullanmazsan program internete hiç bağlanmaz.
 
 TEMALAR
   Hızlı ayarlar > Temalar, ya da dock'ta boş yere sağ tık > Temalar.
   "Duvar kâğıdı" teması rengini duvar kâğıdından alır, o değişince uyar.
   Saydamlık ve ada biçimi de aynı yerden ayarlanır.
+
+DOCK STİLİ VE FARE OKU
+  Ayarlar > Dock stili ve fare oku, ya da dock'ta boş yere sağ tık.
+  Dock: cam, siyah, adalar, baloncuk, neon, yalın.
+  Fare oku: yedi renk; "Tema" ve "Neon" rengini temadan alır. Boyu altındaki
+  çubukta. Buğu kapanınca Windows'un kendi oku geri gelir.
 
 MASAÜSTÜ SİMGELERİ
   Üst bardaki dört kareli düğme simgeleri tek tıkla gizler, bir daha basınca
@@ -187,7 +258,7 @@ YAPILACAKLAR
   kadar her gün aynı saatte tekrar gelir. Bilgisayar kapalıyken saati geçerse
   açılınca söyler.
 
-AYARLAR
+AYAR DOSYASI
   Dock'ta boş yere sağ tık > Ayar dosyasını aç. Kaydettiğin an uygulanır.
   saydamlik = 45      0 buzlu cam, 90 neredeyse tamamen saydam
   vurgu_rengi         tiklerin ve çizgilerin rengi
@@ -204,7 +275,9 @@ AYARLAR
   alt_tasima          hayir yaparsan Alt ile taşıma kapanır
   ustte_tut_tusu      yazi_oku_tusu   kısayolları değiştirir, yok: kapalı
   Eski ayarların durur, yeni satırlar dosyana kendiliğinden eklenir.
-  Dosyalar: %APPDATA%\Bugu  (ayarlar.ini, notlar.txt, raf.txt;
+  canli_ada           hayir yaparsan ada göz kırpmaz, selam vermez
+  sus                 mevsim, yok ya da süsün adı
+  Dosyalar: %APPDATA%\Bugu  (ayarlar.ini, notlar.txt, widgetlar.txt, raf.txt;
   hata olursa hata.txt). ayarlar.yedek bir önceki ayarların: dosya bozulursa
   Buğu ondan devam eder. Dosyaya # ile yazdığın notlar silinmez.
 

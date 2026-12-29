@@ -52,6 +52,13 @@ pub fn grid(y: i32, m: u8) -> [(u8, i8); 42] {
 /// Dini bayramlarin ilk gunu: (yil, Ramazan, Kurban). Diyanet yeni yilin takvimini acikladikca eklenir.
 const FEASTS: [(i32, (u8, u8), (u8, u8)); 2] = [(2026, (3, 20), (5, 27)), (2027, (3, 9), (5, 16))];
 
+/// Ramazan ayi ve bayrami mi?
+pub fn ramadan(y: i32, m: u8, d: u8) -> bool {
+    let Some((_, (fm, fd), _)) = FEASTS.iter().find(|f| f.0 == y) else { return false };
+    let day = |m: u8, d: u8| (1..m).map(|m| days_in(y, m) as i32).sum::<i32>() + d as i32;
+    (-29..=2).contains(&(day(m, d) - day(*fm, *fd)))
+}
+
 /// Resmi tatiller.
 pub fn holiday(y: i32, m: u8, d: u8) -> Option<&'static str> {
     if let Some((_, r, k)) = FEASTS.iter().find(|f| f.0 == y) {

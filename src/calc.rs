@@ -18,7 +18,74 @@ enum Tok {
     Root,
 }
 
+/// Birimler: (yazilislari, gorunen kisa ad, tur, temel birime carpan)
+const UNITS: [(&[&str], &str, u8, f64); 33] = [
+    (&["mm", "milimetre"], "mm", 0, 0.001),
+    (&["cm", "santim", "santimetre"], "cm", 0, 0.01),
+    (&["m", "metre"], "m", 0, 1.0),
+    (&["km", "kilometre"], "km", 0, 1000.0),
+    (&["inç", "inc", "inch", "in"], "inç", 0, 0.0254),
+    (&["ft", "fit", "feet", "ayak"], "ft", 0, 0.3048),
+    (&["yd", "yarda", "yard"], "yd", 0, 0.9144),
+    (&["mil", "mile", "mi"], "mil", 0, 1609.344),
+    (&["g", "gr", "gram"], "g", 1, 1.0),
+    (&["kg", "kilo", "kilogram"], "kg", 1, 1000.0),
+    (&["ton"], "ton", 1, 1_000_000.0),
+    (&["lb", "libre", "pound"], "lb", 1, 453.592_37),
+    (&["oz", "ons"], "oz", 1, 28.349_523_125),
+    (&["ml", "mililitre"], "ml", 2, 0.001),
+    (&["l", "lt", "litre"], "litre", 2, 1.0),
+    (&["galon", "gal"], "galon", 2, 3.785_411_784),
+    (&["bayt", "byte", "b"], "bayt", 3, 1.0),
+    (&["kb"], "KB", 3, 1024.0),
+    (&["mb"], "MB", 3, 1_048_576.0),
+    (&["gb"], "GB", 3, 1_073_741_824.0),
+    (&["tb"], "TB", 3, 1_099_511_627_776.0),
+    (&["sn", "saniye"], "sn", 4, 1.0),
+    (&["dk", "dakika"], "dk", 4, 60.0),
+    (&["sa", "saat"], "saat", 4, 3600.0),
+    (&["gün", "gun"], "gün", 4, 86_400.0),
+    (&["hafta"], "hafta", 4, 604_800.0),
+    (&["km/s", "km/sa", "kmh", "km/h"], "km/sa", 5, 1.0),
+    (&["mph"], "mph", 5, 1.609_344),
+    (&["m/s", "m/sn"], "m/sn", 5, 3.6),
+    (&["c", "°c", "santigrat", "derece"], "°C", 6, 1.0),
+    (&["f", "°f", "fahrenhayt", "fahrenheit"], "°F", 6, 1.0),
+    (&["m2", "m²", "metrekare"], "m²", 7, 1.0),
+    (&["dönüm", "donum"], "dönüm", 7, 1000.0),
+];
+
+/// "5 inç cm", "10 mil kaç km", "100 f = c"
+fn convert(src: &str) -> Option<Answer> {
+    let low: String = src.chars().map(|c| match c { 'İ' => 'i', 'I' => 'ı', c => c.to_lowercase().next().unwrap_or(c) }).collect();
+    let low = low.trim();
+    let cut = low.char_indices().find(|(_, c)| !(c.is_ascii_digit() || matches!(c, ',' | '.' | '-' | ' ')))?.0;
+    let (n, rest) = (low[..cut].trim(), &low[cut..]);
+    let minus = n.starts_with('-');
+    let v = number(n.trim_start_matches('-').trim())? * if minus { -1.0 } else { 1.0 };
+    let w: Vec<&str> = rest.split(|c: char| c.is_whitespace() || c == '=').filter(|w| !matches!(*w, "" | "kaç" | "kac" | "to" | "eder" | "->" | "?")).collect();
+    let [a, b] = w.as_slice() else { return None };
+    let find = |s: &str| UNITS.iter().find(|u| u.0.contains(&s.trim_end_matches('?')));
+    let (a, b) = (find(a)?, find(b)?);
+    if a.2 != b.2 || a.1 == b.1 {
+        return None;
+    }
+    let r = match (a.1, b.1) {
+        ("°C", _) => v * 1.8 + 32.0,
+        ("°F", _) => (v - 32.0) / 1.8,
+        _ => v * a.3 / b.3,
+    };
+    // Olcude dort anlamli basamaktan fazlasi gurultudur.
+    let digits = (4 - r.abs().max(1e-9).log10().floor() as i32).clamp(0, 8);
+    let k = 10f64.powi(digits);
+    let r = (r * k).round() / k;
+    Some(Answer { shown: format!("{} {}", write(r, true), b.1), plain: write(r, false) })
+}
+
 pub fn answer(src: &str) -> Option<Answer> {
+    if let Some(a) = convert(src) {
+        return Some(a);
+    }
     let v = eval(src)?;
     Some(Answer { shown: write(v, true), plain: write(v, false) })
 }
@@ -251,6 +318,18 @@ fn write(v: f64, group: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn birim_cevirir() {
+        let f = |s: &str| answer(s).map(|a| a.shown);
+        assert_eq!(f("5 inç cm").as_deref(), Some("12,7 cm"));
+        assert_eq!(f("10 mil kaç km").as_deref(), Some("16,093 km"));
+        assert_eq!(f("100 F C").as_deref(), Some("37,778 °C"));
+        assert_eq!(f("-40 c = f").as_deref(), Some("-40 °F"));
+        assert_eq!(f("1.500 mb gb").as_deref(), Some("1,4648 GB"));
+        assert_eq!(f("90 dk saat").as_deref(), Some("1,5 saat"));
+        assert_eq!((f("5 kg cm"), f("5 kg"), f("steam"), f("7 zip")), (None, None, None, None));
+    }
 
     fn s(q: &str) -> String {
         answer(q).map(|a| a.shown).unwrap_or_else(|| "yok".into())

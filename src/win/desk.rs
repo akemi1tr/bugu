@@ -27,6 +27,27 @@ fn view() -> Option<HWND> {
     }
 }
 
+/// Masaustunun kendi penceresi mi?
+pub fn is(h: HWND) -> bool {
+    let mut b = [0u16; 16];
+    let n = unsafe { GetClassNameW(h, &mut b) } as usize;
+    matches!(String::from_utf16_lossy(&b[..n]).as_str(), "Progman" | "WorkerW")
+}
+
+/// "Masaustunu goster" acik mi: masaustu, en altta durmasi gereken `h` penceresinin onune mi gecti?
+pub fn above(h: HWND) -> bool {
+    let Some(d) = view().map(|v| unsafe { GetAncestor(v, GA_ROOT) }) else { return false };
+    let mut at = h;
+    for _ in 0..4000 {
+        match unsafe { GetWindow(at, GW_HWNDPREV) } {
+            Ok(p) if p == d => return true,
+            Ok(p) => at = p,
+            Err(_) => return false,
+        }
+    }
+    false
+}
+
 pub fn shown() -> bool {
     let (mut v, mut n) = (0u32, 4u32);
     unsafe {

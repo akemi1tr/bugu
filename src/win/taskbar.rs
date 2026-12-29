@@ -132,6 +132,7 @@ pub fn guard(pid: u32) {
         restore();
     }
     super::game::restore();
+    super::pointer::restore();
 }
 
 pub fn spawn_guard() {

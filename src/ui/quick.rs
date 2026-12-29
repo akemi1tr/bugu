@@ -8,8 +8,8 @@ use crate::text::Weight;
 
 const W: f32 = 340.0;
 const IN: f32 = 14.0;
-const TILE: f32 = 58.0;
-const ROWS: f32 = 4.0;
+const TILE: f32 = 50.0;
+const ROWS: f32 = 7.0;
 const SLIDE: f32 = 40.0;
 const POWER: f32 = 44.0;
 pub const RED: Rgba = Rgba(255, 105, 115, 1.0);
@@ -20,10 +20,16 @@ enum Hit {
     Net,
     Shot,
     Themes,
-    Desk,
     Game,
     Read,
-    Display,
+    Widgets,
+    Walls,
+    Awake,
+    Ask,
+    Clips,
+    Settings,
+    Color,
+    Notes,
     Bright(f32),
     Pow(Power),
 }
@@ -68,7 +74,9 @@ impl Quick {
     }
     fn hit(&self, ctx: &Ctx, p: (f32, f32)) -> Option<Hit> {
         let r = self.panel(ctx);
-        for (n, h) in [Hit::Dark, Hit::Display, Hit::Shot, Hit::Read, Hit::Themes, Hit::Desk, Hit::Game, Hit::Net].into_iter().enumerate() {
+        for (n, h) in [
+            Hit::Dark, Hit::Net, Hit::Shot, Hit::Read, Hit::Ask, Hit::Clips, Hit::Color, Hit::Awake, Hit::Themes, Hit::Walls, Hit::Widgets, Hit::Notes, Hit::Game, Hit::Settings,
+        ].into_iter().enumerate() {
             if Self::tile(r, n).has(p) {
                 return Some(h);
             }
@@ -106,7 +114,7 @@ impl Surface for Quick {
     }
     fn spots(&self, ctx: &Ctx) -> Vec<Spot> {
         let r = self.panel(ctx);
-        let mut v: Vec<Spot> = (0..8).map(|n| Spot::button(Self::tile(r, n))).collect();
+        let mut v: Vec<Spot> = (0..2 * ROWS as usize).map(|n| Spot::button(Self::tile(r, n))).collect();
         v.extend(ctx.state.brightness.map(|_| Spot::slide(Self::slider(r))));
         v.extend((0..4).map(|n| Spot::button(Self::power(r, n))));
         v
@@ -137,9 +145,15 @@ impl Surface for Quick {
             Hit::Net => Action::WindowsQuick,
             Hit::Shot => Action::Screenshot,
             Hit::Themes => Action::Panel(Panel::Themes),
-            Hit::Desk => Action::ToggleDesk,
+            Hit::Widgets => Action::Panel(Panel::Widgets),
+            Hit::Notes => Action::ToggleNotes,
+            Hit::Walls => Action::Panel(Panel::Walls),
+            Hit::Awake => Action::ToggleAwake,
             Hit::Game => Action::ToggleGame,
-            Hit::Display => Action::Open("ms-settings:display".into()),
+            Hit::Ask => Action::Panel(Panel::Ask),
+            Hit::Clips => Action::Panel(Panel::Clips),
+            Hit::Settings => Action::Panel(Panel::Settings),
+            Hit::Color => Action::PickColor,
             Hit::Read => Action::ReadScreen,
             Hit::Bright(_) => return None,
             // Kapatma ve yeniden baslatma yanlislikla basilmasin diye iki tiklama ister.
@@ -159,15 +173,35 @@ impl Surface for Quick {
         let hot = self.mouse.and_then(|p| self.hit(ctx, p));
         {
             c.glass(r, 22.0, &ctx.back, &panel_glass(ctx));
+            let widgets = match s.board.items.len() {
+                0 => "Kapalı".to_string(),
+                n => format!("{n} tane"),
+            };
+            let clips = match s.clips.len() {
+                _ if !ctx.cfg.clips => "Kapalı".to_string(),
+                0 => "Boş".to_string(),
+                n => format!("{n} kayıt"),
+            };
+            let wall = match (&ctx.cfg.video, &ctx.cfg.scene) {
+                (v, _) if !v.is_empty() => "Hareketli",
+                (_, s) if !s.is_empty() => s.as_str(),
+                _ => "Kendi resmin",
+            };
             let tiles = [
                 (Icon::Moon, "Karanlık mod", if s.dark { "Açık" } else { "Kapalı" }, s.dark, Hit::Dark),
-                (Icon::Lan, "Ekran", "Windows ayarı", false, Hit::Display),
+                (Icon::Wifi, "Ağ ve Bluetooth", "Windows ayarı", false, Hit::Net),
                 (Icon::Shot, "Ekran görüntüsü", "Alan seç", false, Hit::Shot),
                 (Icon::Scan, "Yazı kopyala", "Ekrandan seç", false, Hit::Read),
+                (Icon::Sparkle, "Yapay zeka", "Sor, ekranı göster", false, Hit::Ask),
+                (Icon::Clipboard, "Pano geçmişi", &clips, false, Hit::Clips),
+                (Icon::Picker, "Renk al", "Ekrandan seç", false, Hit::Color),
+                (Icon::Coffee, "Uyanık kal", if s.awake { "Ekran kapanmaz" } else { "Kapalı" }, s.awake, Hit::Awake),
                 (Icon::Palette, "Temalar", crate::theme::current(&ctx.cfg), false, Hit::Themes),
-                (Icon::Grid, "Simgeler", if s.desk_icons { "Masaüstünde açık" } else { "Gizli" }, s.desk_icons, Hit::Desk),
+                (Icon::Image, "Arka plan", wall, false, Hit::Walls),
+                (Icon::Widgets, "Widget'lar", &widgets, !s.board.items.is_empty(), Hit::Widgets),
+                (Icon::Notes, "Yapılacaklar", if s.notes.open { "Açık" } else { "Kapalı" }, s.notes.open, Hit::Notes),
                 (Icon::Gamepad, "Oyun modu", if s.game { "Açık" } else if ctx.cfg.auto_game { "Kendiliğinden" } else { "Kapalı" }, s.game, Hit::Game),
-                (Icon::Wifi, "Ağ ve Bluetooth", "Windows ayarı", false, Hit::Net),
+                (Icon::Gear, "Ayarlar", "Hepsi burada", false, Hit::Settings),
             ];
             for (n, (icon, name, sub, on, h)) in tiles.into_iter().enumerate() {
                 let q = Self::tile(r, n);

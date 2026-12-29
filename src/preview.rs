@@ -140,6 +140,7 @@ pub fn demo(screen: (u32, u32), scale: f32, text: &mut Text) -> (Ctx, Pixmap) {
         scale,
         fit: 1.0,
         low: false,
+        at: 0,
         now: Instant::now(),
     };
     (ctx, wp)
@@ -231,8 +232,23 @@ pub fn save(mut m: Pixmap, path: &str) {
     m.save_png(path).unwrap();
 }
 
+/// `cargo run -- klasor sahne`: yalnizca arka planlar
+fn scenes(out: &str) {
+    let d = Config::default();
+    let tone = crate::scene::Tone { dark: d.tint, accent: d.accent };
+    for (n, (s, name)) in crate::scene::Scene::ALL.into_iter().enumerate() {
+        let t = Instant::now();
+        let v = s.render(1920, 1080, &tone);
+        println!("sahne {name}: {:.0} ms", t.elapsed().as_secs_f32() * 1000.0);
+        save(Pixmap::from_vec(v, IntSize::from_wh(1920, 1080).unwrap()).unwrap(), &format!("{out}/sahne-{n}.png"));
+    }
+}
+
 pub fn main() {
     let out = std::env::args().nth(1).unwrap_or_else(|| ".".into());
+    if std::env::args().nth(2).as_deref() == Some("sahne") {
+        return scenes(&out);
+    }
     let mut text = Text::new(&["/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"], |p| {
         std::fs::read(p).ok().map(|v| &*v.leak())
     });
@@ -278,7 +294,7 @@ pub fn main() {
                 Panel::System => drop(p.hover(&ctx, Some((b.w - 60.0, 118.0 + 36.0 * 2.0 + 20.0)))),
                 Panel::Launcher if name == "hesap" => "250*18 + %20".chars().for_each(|c| drop(p.key(&ctx, ui::Key::Char(c)))),
                 Panel::Launcher => "st".chars().for_each(|c| drop(p.key(&ctx, ui::Key::Char(c)))),
-                Panel::Quick | Panel::Themes | Panel::Start => {}
+                Panel::Quick | Panel::Themes | Panel::Start | Panel::Widgets | Panel::Walls | Panel::Settings | Panel::Clips | Panel::Ask | Panel::Style => {}
                 Panel::Calendar if name == "sehir" => {
                     let place = |n: &str, a: &str| Place { city: City { name: n.into(), at: None }, area: a.into() };
                     ctx.state.places =
@@ -292,6 +308,134 @@ pub fn main() {
             println!("{file} panel {name}: {:.2} ms  {}x{}", r.ms, r.px.0, r.px.1);
             save(m, &format!("{out}/{file}-{name}.png"));
         }
+        if scale == 1.0 {
+            let mut m = wp.clone();
+            let (mut c, _) = demo(size, scale, &mut text);
+            c.state.notes.open = false;
+            c.state.timer = Some(Timer::new(Kind::Focus, 25, Instant::now() - std::time::Duration::from_secs(400)));
+            c.state.vitals = Vitals { cpu: 0.27, mem: 0.62, disk: Some(189), down: 3_600_000, up: 146_000 };
+            c.cfg.city = Some(City { name: "Ankara".into(), at: Some((39.93, 32.86)) });
+            c.state.board.water = 3;
+            c.state.clock.hour = 14;
+            c.state.words = Words::Lines(Arc::new(crate::lyrics::lrc("[00:01.00] Yollar uzar gece boyu\n[02:00.00] Bir ışık yanar uzakta\n[03:00.00] Bekler beni sabaha kadar")));
+            c.cfg.lyrics = true;
+            for (k, ..) in ui::widgets::Kind::ALL {
+                let pos = match k {
+                    ui::widgets::Kind::Day => (670.0, 120.0),
+                    ui::widgets::Kind::Lyrics => (670.0, 800.0),
+                    _ => ui::widgets::free_spot(&c.state.board, k, 0, c.screen),
+                };
+                c.state.board.items.push(Widget { kind: k, pos, screen: 0, size: 1 });
+            }
+            for s in ui::all(&c).iter_mut() {
+                stamp(&mut m, &c, s.as_mut(), &mut text);
+            }
+            for w in c.state.board.items.clone() {
+                let r = stamp(&mut m, &c, &mut ui::widgets::Card::new(&w), &mut text);
+                println!("{file} widget {}: {:.2} ms", w.kind.name(), r.ms);
+            }
+            c.state.timer = None;
+            let mut w = c.state.board.items[5];
+            w.pos = (620.0, 300.0);
+            stamp(&mut m, &c, &mut ui::widgets::Card::new(&w), &mut text);
+            stamp(&mut m, &c, &mut ui::widgets::Gallery::new(&c), &mut text);
+            save(m, &format!("{out}/{file}-widget.png"));
+            // Vitrin: kendi sahnemiz, widget'lar, ada ve dock
+            let (mut c, _) = demo(size, scale, &mut text);
+            let tone = crate::scene::Tone { dark: c.cfg.tint, accent: c.cfg.accent };
+            let mut m = Pixmap::from_vec(crate::scene::Scene::Aurora.render(size.0, size.1, &tone), IntSize::from_wh(size.0, size.1).unwrap()).unwrap();
+            c.back = Backdrop::new(shrink(&m, Backdrop::CELL));
+            crate::theme::ALL[2].look.put(&mut c.cfg);
+            (c.state.notes.open, c.state.clock.hour) = (false, 21);
+            c.state.vitals = Vitals { cpu: 0.12, mem: 0.41, disk: Some(189), down: 3_600_000, up: 146_000 };
+            c.cfg.city = Some(City { name: "Ankara".into(), at: Some((39.93, 32.86)) });
+            c.cfg.decor = ui::decor::Style::Only(ui::decor::Kind::Snow);
+            use ui::widgets::Kind as W;
+            for (kind, pos) in [(W::Day, (670.0, 150.0)), (W::Weather, (24.0, 64.0)), (W::System, (24.0, 234.0)), (W::Clock, (1636.0, 64.0)), (W::Music, (1636.0, 192.0))] {
+                c.state.board.items.push(Widget { kind, pos, screen: 0, size: 1 });
+            }
+            for s in ui::all(&c).iter_mut() {
+                stamp(&mut m, &c, s.as_mut(), &mut text);
+            }
+            for w in c.state.board.items.clone() {
+                stamp(&mut m, &c, &mut ui::widgets::Card::new(&w), &mut text);
+            }
+            save(m, &format!("{out}/{file}-vitrin.png"));
+            // Dock stilleri, stil paneli ve buyuk oklar
+            let mut m = wp.clone();
+            for (n, s) in crate::config::Shape::ALL.into_iter().enumerate() {
+                let (mut c, _) = demo(size, scale, &mut text);
+                c.cfg.dock_shape = s.0;
+                c.cfg.decor = ui::decor::Style::Only(ui::decor::Kind::Snow);
+                let mut d = ui::dock::Dock::new(&c);
+                let b = d.bounds(&c);
+                d.hover(&c, Some((b.w / 2.0 + 30.0, b.h - 30.0)));
+                let mut one = Pixmap::new(size.0, size.1).unwrap();
+                let r = stamp(&mut one, &c, &mut d, &mut text);
+                println!("{file} dock {}: {:.2} ms", s.2, r.ms);
+                m.draw_pixmap(-620, -(5 - n as i32) * 150, one.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+            }
+            let (mut c, _) = demo(size, scale, &mut text);
+            (c.cfg.arrow, c.cfg.dock_shape) = ("tema".into(), crate::config::Shape::Neon);
+            stamp(&mut m, &c, ui::panel(Panel::Style, &c).as_mut(), &mut text);
+            for (y, a) in crate::pointer::ALL[1..].iter().enumerate() {
+                let k = crate::pointer::paint(a.0, c.cfg.accent).unwrap();
+                for (x, r) in crate::pointer::Role::ALL.iter().enumerate() {
+                    let (p, _) = crate::pointer::draw(r.0, &k, 48, 0.2).unwrap();
+                    m.draw_pixmap(700 + x as i32 * 58, 60 + y as i32 * 62, p.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+                }
+            }
+            save(m, &format!("{out}/{file}-stil.png"));
+            // Yeni paneller yan yana
+            let mut m = wp.clone();
+            let (mut c, _) = demo(size, scale, &mut text);
+            c.state.notes.open = false;
+            c.cfg.scene = "Kutup Işığı".into();
+            let tone = crate::scene::Tone { dark: c.cfg.tint, accent: c.cfg.accent };
+            c.state.walls = crate::scene::Scene::ALL.iter().map(|s| Arc::new(Pixmap::from_vec(s.0.render(167, 94, &tone), IntSize::from_wh(167, 94).unwrap()).unwrap())).collect();
+            c.state.clips = ["#C4A0FF", "https://github.com", "Akşam yedide kapıda ol", "fn main() {\n    println!(\"selam\");\n}", "Toplantı notları: bütçe, takvim, sorumlular"].map(String::from).to_vec();
+            c.state.talk.has_key = true;
+            let say = |me, t: &str| crate::ask::Turn { me, text: t.into() };
+            c.state.talk.turns = vec![say(true, "Kutup ışığı nasıl oluşur?"), say(false, "Güneş'ten gelen yüklü parçacıklar Dünya'nın manyetik alanına takılıp kutuplara yönelir.\n\n•  Oksijen yeşil ve kırmızı\n•  Azot mavi ve mor ışır"), say(true, "En iyi nerede görülür?")];
+            c.state.talk.busy = true;
+            for (which, dx) in [(Panel::Walls, 0.0), (Panel::Settings, -400.0), (Panel::Ask, -850.0), (Panel::Quick, -1320.0)] {
+                let mut p = ui::panel(which, &c);
+                let mut one = Pixmap::new(size.0, size.1).unwrap();
+                let r = stamp(&mut one, &c, p.as_mut(), &mut text);
+                println!("{file} yeni panel {which:?}: {:.2} ms", r.ms);
+                m.draw_pixmap(dx as i32, 0, one.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+            }
+            save(m, &format!("{out}/{file}-paneller.png"));
+            let mut m = wp.clone();
+            stamp(&mut m, &c, ui::panel(Panel::Clips, &c).as_mut(), &mut text);
+            c.state.talk.has_key = false;
+            stamp(&mut m, &c, ui::panel(Panel::Ask, &c).as_mut(), &mut text);
+            save(m, &format!("{out}/{file}-pano.png"));
+            // Susler: her satirda uc sus, ustte ada altta dock
+            let mut m = Pixmap::new(1920, 1080).unwrap();
+            m.draw_pixmap(0, 0, wp.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+            for (n, k) in ui::decor::Kind::ALL.iter().enumerate() {
+                let (mut c, _) = demo((640, 270), 1.0, &mut text);
+                c.back = Backdrop::plain(640, 270, Rgba(70, 60, 110, 1.0));
+                c.cfg.decor = ui::decor::Style::Only(k.0);
+                c.state.media = None;
+                c.state.hello = (n % 3 == 1).then(|| k.2.to_string());
+                let mut p = Pixmap::new(640, 270).unwrap();
+                p.fill(Color::from_rgba8(58, 44, 40, 255));
+                let mut i = ui::island::Island::new(&c);
+                if n % 3 == 0 {
+                    c.state.media = ctx.state.media.clone();
+                    i.changed(&c);
+                }
+                stamp(&mut p, &c, &mut i, &mut text);
+                let mut d = ui::dock::Dock::new(&c);
+                d.hover(&c, Some((400.0, 4.0)));
+                (0..60).for_each(|_| drop(d.tick(&c, 1.0 / 60.0)));
+                stamp(&mut p, &c, &mut d, &mut text);
+                m.draw_pixmap((n % 3) as i32 * 640, (n / 3) as i32 * 270, p.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+            }
+            save(m, &format!("{out}/{file}-sus.png"));
+        }
         // Adanin halleri
         let ago = |s| Instant::now() - std::time::Duration::from_secs(s);
         let files = ["C:\\B\\Tatil planı 2027.docx", "C:\\B\\fatura.pdf", "C:\\B\\kedi.jpg", "C:\\B\\Proje", "C:\\B\\ses kaydı.mp3", "C:\\B\\not.txt", "C:\\B\\arsiv.zip"];
@@ -302,7 +446,7 @@ pub fn main() {
             c.cfg.mac_island = mac;
             let song = c.state.media.take();
             let step = 142.0 * scale;
-            for n in 0..14 {
+            for n in 0..16 {
                 c.state.media = None;
                 c.state.timer = None;
                 c.state.shelf = Vec::new();
@@ -321,6 +465,8 @@ pub fn main() {
                     9 => (c.state.timer, open) = (Some(Timer::new(Kind::Focus, 25, ago(400))), Some(1)),
                     10 => (c.state.timer, open) = (Some(Timer::new(Kind::Count, 90, ago(137))), Some(1)),
                     11 => open = Some(2),
+                    14 => (c.state.vitals, open) = (Vitals { cpu: 0.27, mem: 0.62, ..Default::default() }, Some(4)),
+                    15 => (c.state.mic, open) = (Some(0.8), Some(5)),
                     12 => (c.state.shelf, open) = (shelf.clone(), Some(2)),
                     _ => (c.state.media, c.state.timer, c.state.shelf, open) = (song.clone(), Some(Timer::new(Kind::Count, 5, ago(20))), shelf[..1].to_vec(), Some(0)),
                 }
@@ -337,8 +483,8 @@ pub fn main() {
                 if mac {
                     println!("{file} ada {n}: {:.2} ms", r.ms);
                 }
-                let dx = if n < 7 { -0.25 } else { 0.25 } * wp.width() as f32;
-                m.draw_pixmap(dx as i32, ((n % 7) as f32 * step) as i32, one.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+                let dx = if n < 8 { -0.25 } else { 0.25 } * wp.width() as f32;
+                m.draw_pixmap(dx as i32, ((n % 8) as f32 * step * 0.94) as i32, one.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
             }
             save(m, &format!("{out}/{file}-{name}.png"));
         }

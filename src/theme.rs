@@ -80,6 +80,11 @@ pub fn vivid(c: Rgba) -> Rgba {
     Rgba(f(c.0), f(c.1), f(c.2), c.3)
 }
 
+/// Bu tonun parlak ve doygun hali.
+pub fn bright(hue: f32) -> Rgba {
+    hsl(hue, 0.72, 0.5)
+}
+
 /// `h` 0..1
 fn hsl(h: f32, s: f32, l: f32) -> Rgba {
     let a = s * l.min(1.0 - l);

@@ -12,8 +12,46 @@ use windows::Win32::System::Environment::ExpandEnvironmentStringsW;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-fn pixmap(data: Vec<u8>, w: u32, h: u32) -> Option<Pixmap> {
+pub fn pixmap(data: Vec<u8>, w: u32, h: u32) -> Option<Pixmap> {
     Pixmap::from_vec(data, IntSize::from_wh(w, h)?)
+}
+
+/// BGRA pikselleri JPEG yapar. `q` 0..1
+pub fn jpeg(px: &[u8], w: u32, h: u32, q: f32) -> Option<Vec<u8>> {
+    use windows::Win32::System::Com::StructuredStorage::{IPropertyBag2, PROPBAG2};
+    use windows::Win32::System::Variant::VARIANT;
+    unsafe {
+        let f = factory().ok()?;
+        let src = f.CreateBitmapFromMemory(w, h, &GUID_WICPixelFormat32bppBGR, w * 4, px).ok()?;
+        let out = SHCreateMemStream(None)?;
+        let e = f.CreateEncoder(&GUID_ContainerFormatJpeg, std::ptr::null()).ok()?;
+        e.Initialize(&out, WICBitmapEncoderNoCache).ok()?;
+        let (mut frame, mut bag): (Option<IWICBitmapFrameEncode>, Option<IPropertyBag2>) = (None, None);
+        e.CreateNewFrame(&mut frame, &mut bag).ok()?;
+        let frame = frame?;
+        if let Some(b) = &bag {
+            let mut name: Vec<u16> = "ImageQuality".encode_utf16().chain([0]).collect();
+            let p = PROPBAG2 { pstrName: windows::core::PWSTR(name.as_mut_ptr()), ..Default::default() };
+            let _ = b.Write(1, &p, &VARIANT::from(q));
+        }
+        frame.Initialize(bag.as_ref()).ok()?;
+        frame.SetSize(w, h).ok()?;
+        frame.WriteSource(&src, std::ptr::null()).ok()?;
+        frame.Commit().ok()?;
+        e.Commit().ok()?;
+        let mut size = 0u64;
+        out.Seek(0, STREAM_SEEK_END, Some(&mut size)).ok()?;
+        out.Seek(0, STREAM_SEEK_SET, None).ok()?;
+        let mut v = vec![0u8; size as usize];
+        let mut got = 0;
+        out.Read(v.as_mut_ptr() as *mut _, v.len() as u32, Some(&mut got)).ok().ok()?;
+        (got as u64 == size && size > 0).then_some(v)
+    }
+}
+
+/// Resmin ya da videonun kendi goruntusu (video ise bir karesi).
+pub fn picture(path: &str, size: u32) -> Option<Pixmap> {
+    shell_image(path, size, &[SIIGBF_THUMBNAILONLY | SIIGBF_RESIZETOFIT, SIIGBF_THUMBNAILONLY])
 }
 
 fn factory() -> windows::core::Result<IWICImagingFactory> {
@@ -40,6 +78,17 @@ pub fn cover(bytes: &[u8], size: u32) -> Option<Pixmap> {
         let d = f.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand).ok()?;
         let frame: IWICBitmapSource = d.GetFrame(0).ok()?.cast().ok()?;
         fill(&f, &frame, size, size, 1.0, Fit::Cover, 0)
+    }
+}
+
+/// Bellekteki resmi verilen boyu dolduracak sekilde kirpip kucultur.
+pub fn fitted(bytes: &[u8], w: u32, h: u32) -> Option<Pixmap> {
+    unsafe {
+        let f = factory().ok()?;
+        let stream = SHCreateMemStream(Some(bytes))?;
+        let d = f.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand).ok()?;
+        let frame: IWICBitmapSource = d.GetFrame(0).ok()?.cast().ok()?;
+        fill(&f, &frame, w, h, 1.0, Fit::Cover, 0)
     }
 }
 

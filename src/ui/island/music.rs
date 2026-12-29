@@ -2,7 +2,7 @@
 
 use super::{Page, TABS, WORDS};
 use crate::anim::Spring;
-use crate::gfx::{Canvas, Rect, WHITE};
+use crate::gfx::{Canvas, Rect, Rgba, WHITE};
 use crate::icons::Icon;
 use crate::state::{Action, Ctx, Media, Words};
 use crate::text::Weight;
@@ -25,13 +25,24 @@ pub struct Music {
     turn: Spring,
     /// Fareyle tutulan yer, 0..1; birakinca oraya atlanir.
     seek: Option<f32>,
+    /// Kapagin baskin rengi ve hangi kapaktan alindigi
+    tone: Option<Rgba>,
+    from: usize,
+}
+
+/// Kapagin adada yayilan isigi. Renksiz kapakta isik olmaz.
+fn tone(m: &Option<Media>) -> (Option<Rgba>, usize) {
+    let Some(a) = m.as_ref().and_then(|m| m.art.as_ref()) else { return (None, 0) };
+    // Pikseller BGRA durur.
+    let hue = crate::theme::dominant(a.pixels().iter().step_by(7).map(|p| (p.blue(), p.green(), p.red())));
+    (hue.map(crate::theme::bright), std::sync::Arc::as_ptr(a) as usize)
 }
 
 fn key(m: &Option<Media>) -> String {
     m.as_ref().map(|m| format!("{}\n{}", m.title, m.artist)).unwrap_or_default()
 }
 
-fn time(s: f64) -> String {
+pub fn time(s: f64) -> String {
     let s = s.max(0.0) as u64;
     if s >= 3600 {
         format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
@@ -59,7 +70,7 @@ fn button(r: Rect, n: usize) -> (f32, f32) {
 
 impl Music {
     pub fn new() -> Self {
-        Self { key: "\0".into(), bars: [0.5; BARS], line: None, turn: Spring::new(1.0, 0.36, 0.0), seek: None }
+        Self { key: "\0".into(), bars: [0.5; BARS], line: None, turn: Spring::new(1.0, 0.36, 0.0), seek: None, tone: None, from: 0 }
     }
 }
 
@@ -82,6 +93,10 @@ impl Page for Music {
             self.line = line;
             self.turn.jump(0.0);
             self.turn.to(1.0);
+        }
+        let art = ctx.state.media.as_ref().and_then(|m| m.art.as_ref()).map_or(0, |a| std::sync::Arc::as_ptr(a) as usize);
+        if art != self.from {
+            (self.tone, self.from) = tone(&ctx.state.media);
         }
         let k = key(&ctx.state.media);
         if k == self.key {
@@ -149,7 +164,15 @@ impl Page for Music {
             c.icon(Icon::Music, (r.cx(), r.y + 52.0), 26.0, WHITE.a(0.5));
             return center(c, "Şu an çalan bir şey yok", r.cx(), r.y + 84.0, 13.0, Weight::Medium, WHITE.a(0.66));
         };
-        art(c, m, Rect::new(r.x + 14.0, r.y + 14.0, 94.0, 100.0), 14.0);
+        let cover = Rect::new(r.x + 14.0, r.y + 14.0, 94.0, 100.0);
+        if let Some(k) = self.tone {
+            // Kapaktan adaya yayilan renk
+            let up = if ctx.cfg.mac_island { 40.0 } else { -1.0 };
+            let all = Rect::new(r.x + 1.0, r.y - up, r.w + TABS - 2.0, r.h + self.extra(ctx) + up - 1.0);
+            c.glow_in(all, 25.0, (cover.cx(), cover.cy()), 300.0, k.a(0.62));
+            c.glow_in(all, 25.0, (r.x + r.w - 10.0, r.y - 10.0), 190.0, k.a(0.42));
+        }
+        art(c, m, cover, 14.0);
         let x = r.x + LEFT;
         let w = r.w - LEFT - 14.0;
         c.label_fit(&m.title, x, r.y + 24.0, 16.0, Weight::Bold, WHITE, w - 30.0);
@@ -206,7 +229,7 @@ impl Page for Music {
 }
 
 impl Music {
-    /// Altta soylenen satir ve ondan sonraki.
+    /// Altta bir onceki, soylenen ve sonraki satir.
     fn paint_words(&self, ctx: &Ctx, c: &mut Canvas, r: Rect) {
         c.fill(Rect::new(r.x, r.y - 3.0, r.w, 1.0), 0.0, WHITE.a(0.10));
         let lines = match &ctx.state.words {
@@ -217,11 +240,11 @@ impl Music {
                     Words::Failed => "Sözlere ulaşılamadı, internete bak",
                     _ => "Sözler aranıyor…",
                 };
-                return center(c, t, r.cx(), r.y + 21.0, 13.0, Weight::Medium, WHITE.a(0.6));
+                return center(c, t, r.cx(), r.y + 34.0, 13.0, Weight::Medium, WHITE.a(0.6));
             }
         };
         let t = self.turn.x.clamp(0.0, 1.0);
-        let shift = (1.0 - t) * 14.0;
+        let shift = (1.0 - t) * 22.0;
         let mut put = |n: usize, y: f32, size: f32, w: Weight, a: f32| {
             let Some(l) = lines.get(n) else { return };
             if l.text.is_empty() {
@@ -237,12 +260,15 @@ impl Music {
         };
         let next = match self.line {
             Some(n) => {
-                put(n, r.y + 12.0 + shift, 14.5, Weight::Bold, 0.5 + 0.5 * t);
+                if n > 0 {
+                    put(n - 1, r.y + 12.0 + shift, 12.5, Weight::Medium, 0.42);
+                }
+                put(n, r.y + 34.0 + shift, 14.5, Weight::Bold, 0.5 + 0.5 * t);
                 n + 1
             }
             None => 0,
         };
-        put(next, r.y + 34.0 + shift, 12.5, Weight::Medium, 0.5 * t);
+        put(next, r.y + 56.0 + shift, 12.5, Weight::Medium, 0.5 * t);
     }
 }
 

@@ -7,6 +7,7 @@ use crate::icons::Icon;
 use crate::lyrics::Line;
 use crate::theme::Look;
 use crate::timer::{Kind, Timer};
+use crate::ui::widgets::Kind as WidgetKind;
 use crate::weather::{City, Place, Weather};
 use std::sync::Arc;
 use std::time::Instant;
@@ -89,6 +90,14 @@ impl Clock {
             h => h,
         };
         format!("{}:{:02} {}", h, self.minute, if self.hour < 12 { "ÖÖ" } else { "ÖS" })
+    }
+    pub fn hello(&self) -> &'static str {
+        match self.hour {
+            5..=10 => "Günaydın",
+            11..=16 => "İyi günler",
+            17..=21 => "İyi akşamlar",
+            _ => "İyi geceler",
+        }
     }
     pub fn date(&self) -> String {
         format!("{} {}, {}", self.day, date::month(self.month), date::DAYS[self.monday() as usize])
@@ -242,6 +251,99 @@ impl Notes {
     }
 }
 
+/// Masaustundeki bir widget. Yer mantiksal birimle, ekranin sol ustune gore.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Widget {
+    pub kind: WidgetKind,
+    pub pos: (f32, f32),
+    pub screen: usize,
+    /// 0 kucuk, 1 normal, 2 buyuk
+    pub size: u8,
+}
+
+impl Widget {
+    pub fn zoom(&self) -> f32 {
+        [0.84, 1.0, 1.25][self.size.min(2) as usize]
+    }
+}
+
+/// Widget'larin yerleri ve gunun suyu. `widgetlar.txt` olarak saklanir.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Board {
+    pub items: Vec<Widget>,
+    pub locked: bool,
+    /// Bugun icilen bardak ve hangi gune ait oldugu
+    pub water: u8,
+    pub day: (u16, u8, u8),
+}
+
+impl Board {
+    pub fn parse(src: &str) -> Self {
+        let mut b = Self::default();
+        for l in src.lines() {
+            let mut w = l.split_whitespace();
+            let Some(name) = w.next() else { continue };
+            let n: Vec<f32> = w.map_while(|v| v.parse().ok().filter(|v: &f32| v.is_finite())).collect();
+            match (name, n.as_slice()) {
+                ("#kilitli", _) => b.locked = true,
+                ("#su", [y, m, d, n]) => (b.day, b.water) = ((*y as u16, *m as u8, *d as u8), *n as u8),
+                (k, [x, y, s, z]) => {
+                    let Some(kind) = WidgetKind::find(k).filter(|k| !b.items.iter().any(|i| i.kind == *k)) else { continue };
+                    b.items.push(Widget { kind, pos: (*x, *y), screen: s.clamp(0.0, 9.0) as usize, size: z.clamp(0.0, 2.0) as u8 });
+                }
+                _ => {}
+            }
+        }
+        b
+    }
+    pub fn render(&self) -> String {
+        let mut s = String::new();
+        if self.locked {
+            s += "#kilitli\n";
+        }
+        if self.water > 0 {
+            s += &format!("#su {} {} {} {}\n", self.day.0, self.day.1, self.day.2, self.water);
+        }
+        for w in &self.items {
+            s += &format!("{} {:.0} {:.0} {} {}\n", w.kind.key(), w.pos.0, w.pos.1, w.screen, w.size);
+        }
+        s
+    }
+    /// Yeni gun: bardak sayaci sifirlanir. Degistiyse true.
+    pub fn new_day(&mut self, c: &Clock) -> bool {
+        let day = (c.year, c.month, c.day);
+        let old = self.day != day && self.water > 0;
+        if self.day != day {
+            (self.day, self.water) = (day, 0);
+        }
+        old
+    }
+}
+
+/// Sistem widget'inin olculeri; oranlar 0..1.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct Vitals {
+    pub cpu: f32,
+    pub mem: f32,
+    /// Windows'un diskinde bos yer, GB
+    pub disk: Option<u64>,
+    /// Saniyede inen ve cikan bayt
+    pub down: u64,
+    pub up: u64,
+}
+
+/// Arka plan galerisinin gorunen sayfasi.
+#[derive(Clone, Default)]
+pub struct Online {
+    pub query: crate::gallery::Query,
+    pub view: usize,
+    pub shots: Vec<(crate::gallery::Shot, Arc<Pixmap>)>,
+    pub busy: bool,
+    pub fail: bool,
+    /// Sonraki sayfa var mi?
+    pub more: bool,
+}
+
 /// Rafta duran dosya. Dosyanin kendisi yerinden oynamaz, yalnizca yolu saklanir.
 #[derive(Clone)]
 pub struct Item {
@@ -381,6 +483,23 @@ pub struct State {
     pub brightness: Option<f32>,
     pub dark: bool,
     pub notes: Notes,
+    /// Son kopyalananlar, yenisi basta
+    pub clips: Vec<String>,
+    /// Windows ile basliyor mu?
+    pub boot: bool,
+    pub talk: crate::ask::Talk,
+    /// Arka plan panelinin kucuk resimleri; panel kapaninca atilir.
+    pub walls: Vec<Arc<Pixmap>>,
+    pub wall_busy: bool,
+    pub online: Online,
+    pub liked: Vec<crate::gallery::Shot>,
+    /// Bagli ekran sayisi ve "yalnizca bu ekran" secimi
+    pub screens: usize,
+    pub wall_one: bool,
+    /// Bizden onceki arka plan sakli mi?
+    pub old_wall: bool,
+    pub board: Board,
+    pub vitals: Vitals,
     pub weather: Option<Weather>,
     pub sky: Sky,
     pub places: Places,
@@ -394,11 +513,17 @@ pub struct State {
     /// Dock'un ustunde suruklenen dosyalar
     pub carry: Vec<String>,
     pub toast: Option<Toast>,
+    /// Bostaki adanin goz hareketi: turu ve basladigi an
+    pub wink: Option<(u32, Instant)>,
+    /// Adada kisa sure gorunen selam
+    pub hello: Option<String>,
     /// Ses panel disindan her degistiginde artar; ada seridi gosterir.
     pub loud: u32,
     /// Sirada bekleyen haber sayisi
     pub toasts_more: usize,
     pub game: bool,
+    /// Ekran kendiliginden kapanmasin, bilgisayar uyumasin
+    pub awake: bool,
     pub voices: Vec<Voice>,
     /// Ses listesi okundu mu?
     pub voices_ready: bool,
@@ -446,6 +571,18 @@ impl Default for State {
             brightness: None,
             dark: true,
             notes: Notes::default(),
+            clips: Vec::new(),
+            boot: false,
+            talk: Default::default(),
+            walls: Vec::new(),
+            wall_busy: false,
+            online: Online::default(),
+            liked: Vec::new(),
+            screens: 1,
+            wall_one: false,
+            old_wall: false,
+            board: Board::default(),
+            vitals: Vitals::default(),
             weather: None,
             sky: Sky::Idle,
             places: Places::None,
@@ -456,9 +593,12 @@ impl Default for State {
             dropping: None,
             carry: Vec::new(),
             toast: None,
+            wink: None,
+            hello: None,
             loud: 0,
             toasts_more: 0,
             game: false,
+            awake: false,
             voices: Vec::new(),
             voices_ready: false,
             uses: Vec::new(),
@@ -482,6 +622,8 @@ pub struct Ctx {
     pub fit: f32,
     /// O ekranin ustu dolu: bar ve panelleri dock'un hizasinda, sag altta durur.
     pub low: bool,
+    /// O an cizilen ekranin sirasi; 0 = ana ekran
+    pub at: usize,
     pub now: Instant,
 }
 
@@ -496,8 +638,15 @@ impl Ctx {
             scale: 1.0,
             fit: 1.0,
             low: false,
+            at: 0,
             now: Instant::now(),
         }
+    }
+
+    /// Bugunun susu
+    pub fn decor(&self) -> Option<crate::ui::decor::Kind> {
+        let t = &self.state.clock;
+        self.cfg.decor.kind(t.year as i32, t.month, t.day)
     }
 
     pub fn glass(&self) -> Glass {
@@ -517,6 +666,17 @@ pub enum Panel {
     Themes,
     /// Ses paneli: ana ses, mikrofon ve uygulama basina ses
     Mixer,
+    /// Masaustu widget'lari
+    Widgets,
+    /// Arka planlar
+    Walls,
+    Settings,
+    /// Pano gecmisi
+    Clips,
+    /// Yapay zekaya sor
+    Ask,
+    /// Dock stili ve fare oku
+    Style,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -594,6 +754,7 @@ pub enum Action {
     ToastExtra,
     ToastClose,
     ToggleGame,
+    ToggleAwake,
     /// Mikrofonun seviyesi
     SetMic(f32),
     SetAppVolume(String, f32),
@@ -639,6 +800,60 @@ pub enum Action {
     Snooze(String),
     /// Not kutusunu ac ve bu yaziyla basla
     NoteFrom(String),
+    /// Widget'i masaustune koy / kaldir
+    ToggleWidget(WidgetKind),
+    /// Surukleyip buraya birakti
+    PlaceWidget(WidgetKind, (f32, f32)),
+    WidgetMenu(WidgetKind),
+    LockWidgets,
+    /// Bugun icilen bardak
+    SetWater(u8),
+    SetDock(crate::config::Shape),
+    SetArrow(&'static str),
+    SetArrowSize(u32),
+    /// Ayar paneli: sekme, satir, yeni deger
+    Setting(usize, usize, i32),
+    SettingsFile,
+    ToggleBoot,
+    EmptyBin,
+    /// Bu kaydi calisilan pencereye yapistir
+    PasteClip(usize),
+    /// None = hepsini sil
+    DropClip(Option<usize>),
+    /// Ekrandan renk al
+    PickColor,
+    /// Ekrandan yer sectir ve soru penceresini onunla ac
+    AskShot,
+    /// Soruyu yolla
+    AskSend(String),
+    /// Servis degistir
+    AskWith(&'static str),
+    /// Anahtari sakla; bos = sil
+    AskKey(String),
+    /// Ekteki resmi cikar / konusmayi sil
+    AskNoShot,
+    AskClear,
+    /// Buğu'nun sahnesini arka plan yap
+    SetScene(usize),
+    /// Galeride ara: aranan ve kacinci sayfa
+    Browse(crate::gallery::Query, usize),
+    /// Galerideki bu resmi favorilere ekle / cikar
+    Like(usize),
+    /// Arka plan yalnizca bu ekrana mi, hepsine mi?
+    WallOne(bool),
+    /// Hazir widget duzeni
+    Layout(usize),
+    /// Hazir duzenden once ne vardiysa geri getir
+    LayoutBack,
+    /// Galerideki bu resmi arka plan yap
+    UseShot(usize),
+    /// Dosya sectir: `true` = video
+    PickWall(bool),
+    /// Bizden onceki arka plana don
+    OldWall,
+    StopVideo,
+    /// Dock'un ve adanin susu
+    SetDecor(crate::ui::decor::Style),
     /// Panoya sessizce yaz (yazi kutusunda Ctrl+C)
     Clip(String),
     /// Hatirlatmadaki isi bitmis say

@@ -5,7 +5,7 @@
   Dock, dinamik ada, üst bar ve paneller. Rust ile yazıldı.
 </p>
 
-<p align="center"><img src="gorseller/masaustu.png" alt="Buğu masaüstü: üstte ada ve durum çubuğu, altta dock, sağda yapılacaklar" width="900"></p>
+<p align="center"><img src="gorseller/masaustu.jpg" alt="Buğu masaüstü: üstte ada ve durum çubuğu, altta karlı dock, widget'lar ve gün yazısı" width="900"></p>
 
 Buğu, Windows'un üstüne giyilir: görev çubuğunun yerine dock ve üst bar gelir. Windows dosyalarına dokunmaz,
 kapatınca eski görünüm geri döner.
@@ -17,6 +17,13 @@ kapatınca eski görünüm geri döner.
 - **Ses paneli:** ana ses, mikrofon ve her uygulama için ayrı ses; mikrofonu uygulama başına kapatma
 - **Sistem paneli:** hangi program ne kadar işlemci ve RAM kullanıyor, tek tıkla kapatma
 - **Hızlı arama:** uygulama, dosya ve hesap makinesi
+- **Masaüstü widget'ları:** saat, hava, sistem, müzik, takvim, odak, su, gün yazısı ve şarkı sözü; tek tıkla hazır düzen
+- **Arka planlar:** kodla çizilen kendi sahneleri, renge göre aranan galeri, favoriler, kendi resmin ya da videon; istersen kendiliğinden değişir
+- **Dock stilleri ve fare okları:** cam, siyah, adalar, baloncuk, neon, yalın; yedi renkte ok
+- **Yapay zeka:** ekrandan bir yer seç, sor; kendi anahtarınla ya da bilgisayarındaki Ollama ile
+- **Pano geçmişi, ekrandan renk alma, birim çevirme**
+- **Ayar paneli:** dosya açmadan her şey
+- **Canlı ada ve mevsim süsleri:** boşken göz kırpar; dock ve ada mevsime göre kar, yaprak, ışık takar
 - **Yapılacaklar ve hatırlatma:** "her pazartesi 09:00 rapor" ya da "10 dk sonra çayı kapat" yaz, saati gelince ada söyler
 - **Başlat menüsü, takvim, hava durumu ve temalar**
 - **Klavye:** paneller Tab ve ok tuşlarıyla da gezilir
@@ -25,6 +32,10 @@ kapatınca eski görünüm geri döner.
 - **Oyun modu, ekrandan yazı kopyalama, Alt ile pencere taşıma**
 
 ## Görseller
+
+<p align="center"><img src="gorseller/paneller.jpg" alt="Hızlı ayarlar, yapay zeka, ayarlar ve arka planlar" width="900"></p>
+
+<p align="center"><img src="gorseller/stil.jpg" alt="Fare okları, stil paneli ve altı dock stili" width="900"></p>
 
 | Ses ve mikrofon | Sistem | Hızlı ayarlar |
 | :---: | :---: | :---: |
@@ -99,6 +110,9 @@ Ardından 3. adımı tekrarla. Ayarların silinmez.
 | Ctrl + Boşluk | Hızlı arama |
 | Ctrl + Shift + Boşluk | Sistem paneli |
 | Win + Ctrl + Y | Ekrandaki yazıyı kopyala |
+| Win + Alt + V | Pano geçmişi |
+| Win + Alt + A | Ekrandan yer seç, yapay zekaya sor |
+| Win + Alt + C | Ekrandan renk al |
 | Win + Ctrl + T | Pencereyi hep üstte tut / bırak |
 | Alt + sürükle | Pencereyi neresinden tutarsan oradan taşı |
 | Ctrl + Alt + Shift + Q | Buğu'yu kapat |
@@ -107,8 +121,13 @@ Bütün özellikler ve ayarlar: [BENIOKU.txt](BENIOKU.txt)
 
 ## İnternet ve gizlilik
 
-Şehir seçmez ve şarkı sözlerini açmazsan Buğu internete hiç bağlanmaz. Şehir seçersen hava durumu için
-Open-Meteo'ya şehrin adı ve konumu, sözleri açarsan lrclib.net'e şarkının adı, sanatçısı ve süresi gider.
+Şehir seçmez; şarkı sözlerini, galeriyi ve yapay zekayı kullanmazsan Buğu internete hiç bağlanmaz.
+
+- Şehir seçersen Open-Meteo'ya şehrin adı ve konumu gider.
+- Sözleri açarsan lrclib.net'e şarkının adı, sanatçısı ve süresi gider.
+- Galeriyi açarsan wallhaven.cc'ye yazdığın arama gider.
+- Yapay zekaya yalnızca yolladığın soru ve seçtiğin ekran parçası gider. Anahtarın Windows'un şifrelemesiyle saklanır.
+- Pano geçmişi yalnızca bellektedir, diske yazılmaz.
 
 ## Kod nerede ne
 
@@ -118,6 +137,8 @@ Open-Meteo'ya şehrin adı ve konumu, sözleri açarsan lrclib.net'e şarkının
 | `src/win` | Windows ile konuşan kısım |
 | `src/gfx.rs`, `src/text.rs` | Çizim ve yazı |
 | `src/config.rs` | Ayar dosyası |
+| `src/scene.rs` | Kodla çizilen arka planlar |
+| `src/ask.rs`, `src/gallery.rs` | Yapay zeka ve galeri istekleri |
 | `src/preview.rs` | Windows olmadan resim olarak önizleme (`cargo run -- klasör`) |
 
 Testler: `cargo test`

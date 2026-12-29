@@ -3,7 +3,7 @@
 use crate::gfx::{Canvas, GlassCache};
 use crate::state::{Ctx, Panel};
 use crate::text::Text;
-use crate::ui::{Appear, Surface};
+use crate::ui::{widgets, Appear, Surface};
 use std::cell::RefCell;
 use windows::core::w;
 use windows::Win32::Foundation::*;
@@ -61,6 +61,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             if wp.0 != 0 {
                 super::taskbar::restore();
                 super::game::restore();
+                super::pointer::restore();
             }
             LRESULT(0)
         }
@@ -181,6 +182,10 @@ pub struct Win {
     pub floating: bool,
     /// Dock'un ustundeki pencere onizleme karti.
     pub card: bool,
+    /// Masaustu widget'i; butun pencerelerin altinda durur.
+    pub widget: Option<widgets::Kind>,
+    /// "Masaustunu goster" sirasinda gecici olarak one alindi
+    pub raised: bool,
     on_top: bool,
     /// Acilis ve kapanis hareketi; yeniden cizim gerektirmez, Windows pencereyi kaydirir.
     life: Appear,
@@ -207,8 +212,9 @@ pub struct Win {
 impl Win {
     pub fn new(surf: Box<dyn Surface>, panel: Option<Panel>, ctx: &Ctx, at: (i32, i32)) -> windows::core::Result<Self> {
         let floating = surf.floating(ctx);
+        let widget = surf.widget();
         let mut ex = WS_EX_LAYERED | WS_EX_TOOLWINDOW;
-        if floating != Some(false) {
+        if floating != Some(false) && widget.is_none() {
             ex |= WS_EX_TOPMOST;
         }
         if panel.is_none() && floating.is_none() {
@@ -224,7 +230,7 @@ impl Win {
             Some(Panel::Start) => 20.0,
             Some(_) if ctx.low => 14.0,
             Some(_) => -14.0,
-            None if floating.is_some() => -14.0,
+            None if floating.is_some() || widget.is_some() => -14.0,
             // Dock alttan, ust bar ve ada ustten gelir.
             None if b.y > ctx.screen.1 / 2.0 => FROM_LOW,
             None => FROM_TOP,
@@ -240,11 +246,13 @@ impl Win {
             panel,
             scr: 0,
             base: 0,
-            low: b.y > ctx.screen.1 / 2.0,
+            low: widget.is_none() && b.y > ctx.screen.1 / 2.0,
             dirty: true,
             on_top: floating != Some(false),
             floating: floating.is_some(),
             card: false,
+            widget,
+            raised: false,
             tracking: false,
             pressed: false,
             held: 0,
@@ -346,7 +354,31 @@ impl Win {
             );
             if !self.shown {
                 self.shown = true;
-                let _ = ShowWindow(self.hwnd, if self.panel.is_some() { SW_SHOW } else { SW_SHOWNOACTIVATE });
+                if self.widget.is_some() && !self.raised {
+                    // ShowWindow pencereyi one getirebilir: widget en altta acilsin, acik panelin ustune binmesin.
+                    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+                    let _ = SetWindowPos(self.hwnd, Some(HWND_BOTTOM), 0, 0, 0, 0, flags | SWP_SHOWWINDOW);
+                    let _ = SetWindowPos(self.hwnd, Some(HWND_BOTTOM), 0, 0, 0, 0, flags);
+                } else {
+                    let _ = ShowWindow(self.hwnd, if self.panel.is_some() { SW_SHOW } else { SW_SHOWNOACTIVATE });
+                }
+            }
+        }
+    }
+
+    /// "Masaustunu goster" (Win+D) masaustunu pencerelerin onune alir; widget'lar altinda kalmasin.
+    pub fn raise(&mut self, on: bool) {
+        if self.widget.is_none() || self.raised == on {
+            return;
+        }
+        self.raised = on;
+        unsafe {
+            let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+            if on {
+                let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, flags);
+            } else {
+                let _ = SetWindowPos(self.hwnd, Some(HWND_NOTOPMOST), 0, 0, 0, 0, flags);
+                let _ = SetWindowPos(self.hwnd, Some(HWND_BOTTOM), 0, 0, 0, 0, flags);
             }
         }
     }

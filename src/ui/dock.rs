@@ -1,5 +1,7 @@
+use super::decor::{Band, Fall};
 use super::{Button, Drops, Surface, PAD};
 use crate::anim::Spring;
+use crate::config::Shape;
 use crate::gfx::{Canvas, Rect, Rgba, WHITE};
 use crate::icons::Icon;
 use crate::state::{Action, App, Ctx, Panel, Spot};
@@ -102,6 +104,9 @@ pub struct Dock {
     tip_text: String,
     tip_x: Spring,
     hold: Option<Hold>,
+    /// Adalar stilinde her adanin kendi susu olur.
+    bands: [Band; 3],
+    fall: Fall,
 }
 
 impl Dock {
@@ -116,6 +121,8 @@ impl Dock {
             tip_text: String::new(),
             tip_x: Spring::new(0.0, 0.18, 0.0),
             hold: None,
+            bands: Default::default(),
+            fall: Fall::default(),
         };
         d.changed(ctx);
         d.width.jump(d.width.target);
@@ -143,6 +150,55 @@ impl Dock {
         let b = self.bounds(ctx);
         let h = height(ctx);
         Rect::new((b.w - self.width.x) / 2.0, b.h - MARGIN - h, self.width.x, h)
+    }
+
+    /// Govdeyi cizer; susun oturacagi parcalari doner.
+    fn body(&self, ctx: &Ctx, c: &mut Canvas, r: Rect) -> Vec<Rect> {
+        let (round, g, accent) = (ctx.cfg.radius, ctx.glass(), ctx.cfg.accent);
+        let dark = |tint: Rgba| crate::gfx::Glass { tint, clear: 0.0, ..g };
+        match ctx.cfg.dock_shape {
+            Shape::Glass => c.glass(r, round, &ctx.back, &g),
+            Shape::Black => c.glass(r, round, &ctx.back, &dark(Rgba(6, 6, 9, 0.97))),
+            Shape::Neon => {
+                let k = crate::theme::vivid(accent);
+                c.glass(r, round, &ctx.back, &crate::gfx::Glass { shadow: 0.0, ..dark(Rgba(9, 8, 15, 0.9)) });
+                for (w, a) in [(9.0, 0.07), (6.0, 0.12), (3.6, 0.22)] {
+                    c.outline(r, round, w, k.a(a));
+                }
+                c.outline(r, round, 1.6, k);
+            }
+            Shape::Islands => {
+                // Ayraclarin oldugu yerden bolunur; suruklerken yerler kaydikca adalar da kayar.
+                let mut from = 0.0;
+                let mut v = Vec::new();
+                for x in self.seps.iter().copied().chain([r.w + 4.0]) {
+                    let q = Rect::new(r.x + from, r.y, x - 4.0 - from, r.h);
+                    if q.w > 20.0 {
+                        c.glass(q, round, &ctx.back, &g);
+                        v.push(q);
+                    }
+                    from = x + 5.0;
+                }
+                return v;
+            }
+            Shape::Bubbles => {
+                let d = ctx.cfg.icon + 7.5;
+                let own = |c: &mut Canvas, i: &Item| {
+                    let k = i.grow.x.clamp(0.0, 1.0);
+                    let q = Rect::new(r.x + i.x.x + ctx.cfg.icon / 2.0 - d / 2.0 * k, r.cy() - 2.0 - d / 2.0 * k, d * k, d * k);
+                    c.fill(q, d * 0.36, ctx.cfg.tint.a(1.0 + ctx.cfg.clear * 0.4));
+                    c.outline(q.inset(0.5), d * 0.36, 1.0, WHITE.a(0.26 * k));
+                };
+                self.leaving.iter().chain(&self.items).for_each(|i| own(c, i));
+                return Vec::new();
+            }
+            // Goze gorunmez ama simgelerin arasi da dock'tur; orada sag tik calisir.
+            Shape::Bare => {
+                super::edge(c, r);
+                return Vec::new();
+            }
+        }
+        vec![r]
     }
 
     fn item_at(&self, ctx: &Ctx, p: (f32, f32)) -> Option<usize> {
@@ -400,6 +456,7 @@ impl Surface for Dock {
 
     fn tick(&mut self, ctx: &Ctx, dt: f32) -> bool {
         let mut m = self.width.step(dt * ctx.cfg.speed);
+        m |= self.fall.step(dt);
         m |= self.tip.step(dt * ctx.cfg.speed);
         m |= self.tip_x.step(dt * ctx.cfg.speed);
         self.leaving.retain_mut(|i| {
@@ -437,8 +494,14 @@ impl Surface for Dock {
     }
 
     fn hover(&mut self, ctx: &Ctx, p: Option<(f32, f32)>) -> bool {
+        let fresh = self.mouse.is_none() && p.is_some();
         self.mouse = p;
         self.retarget(ctx);
+        if fresh && ctx.cfg.flurry && ctx.decor().is_some() {
+            let r = self.panel(ctx);
+            self.fall.start(ctx.now, Rect::new(r.x + 8.0, r.y - 16.0, r.w - 16.0, 12.0));
+            return true;
+        }
         self.items.iter().any(|i| i.zoom.moving()) || self.tip.moving() || self.tip_x.moving()
     }
     fn over_app(&self, ctx: &Ctx) -> Option<Option<(String, f32)>> {
@@ -552,11 +615,19 @@ impl Surface for Dock {
     fn paint(&mut self, ctx: &Ctx, c: &mut Canvas) {
         let r = self.panel(ctx);
         let icon = ctx.cfg.icon;
-        c.glass(r, ctx.cfg.radius, &ctx.back, &ctx.glass());
+        let bodies = self.body(ctx, c, r);
         // Fareyi ekranin dibine kadar itince de simgeye denk gelsin.
         super::edge(c, Rect::new(r.x, r.y + r.h, r.w, self.bounds(ctx).h - r.y - r.h));
-        for x in &self.seps {
-            c.fill(Rect::new(r.x + x, r.y + 14.0, 1.0, r.h - 28.0), 0.5, WHITE.a(0.18));
+        let decor = ctx.decor();
+        if let Some(k) = decor {
+            for (b, q) in self.bands.iter_mut().zip(&bodies) {
+                b.paint(c, k, *q, ctx.cfg.radius, false);
+            }
+        }
+        if ctx.cfg.dock_shape != Shape::Islands {
+            for x in &self.seps {
+                c.fill(Rect::new(r.x + x, r.y + 14.0, 1.0, r.h - 28.0), 0.5, WHITE.a(0.18));
+            }
         }
         let base = r.y + 8.0 + icon; // simgelerin oturdugu cizgi
         for it in &self.leaving {
@@ -610,6 +681,9 @@ impl Surface for Dock {
                 }
             }
         }
+        if let Some(k) = decor {
+            self.fall.paint(c, k);
+        }
         if let Some(i) = self.live().filter(|h| h.out).and_then(|h| self.items.iter().find(|i| i.id == h.id)) {
             let l = c.text.line("Dock'tan kaldır", 13.0 * c.s, Weight::SemiBold);
             let w = l.width / c.s + 22.0;
@@ -659,6 +733,7 @@ mod tests {
             scale: 1.0,
             fit: 1.0,
             low: false,
+            at: 0,
             now: std::time::Instant::now(),
         }
     }

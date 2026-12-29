@@ -66,7 +66,7 @@ impl Screens {
     /// Yuklu ekranin olculeri; ustunun dolu olup olmadigi degisince de cagrilir.
     pub fn fit(&self, ctx: &mut Ctx) {
         let s = &self.list[self.at];
-        (ctx.screen, ctx.scale, ctx.fit) = (s.size, s.scale, 1.0);
+        (ctx.screen, ctx.scale, ctx.fit, ctx.at) = (s.size, s.scale, 1.0, self.at);
         // Dock yoksa altta ayrilmis yer de yoktur; bar uygulamanin ustune binerdi.
         ctx.low = s.tuck && ctx.cfg.dock;
     }
@@ -81,10 +81,10 @@ impl Screens {
         self.fit(ctx);
     }
 
-    /// Bu parca ekrana sigmiyorsa olculeri onun icin kucultur; sonraki `enter` ya da `fit` geri alir.
+    /// Bu parca ekrana sigmiyorsa olculeri onun icin kucultur, buyutulmus widget'ta buyutur; sonraki `enter` ya da `fit` geri alir.
     pub fn squeeze(&self, ctx: &mut Ctx, s: &dyn crate::ui::Surface) {
         let k = s.shrink(ctx);
-        if k < 1.0 {
+        if k != 1.0 {
             let (w, h) = ctx.screen;
             (ctx.screen, ctx.scale, ctx.fit) = ((w / k, h / k), ctx.scale * k, k);
         }

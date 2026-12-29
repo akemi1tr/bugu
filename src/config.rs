@@ -1,6 +1,7 @@
 //! ayarlar.ini. Dosya kaydedilince program ayarlari kendiliginden yeniden okur.
 
 use crate::gfx::Rgba;
+use crate::ui::decor::Style;
 use crate::weather::{round2, City};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -17,6 +18,38 @@ pub fn put_pin(pins: &mut Vec<Pin>, pin: Pin, next: Option<&str>) {
     pins.retain(|p| p.key != pin.key);
     let at = next.and_then(|k| pins.iter().position(|p| p.key == k)).unwrap_or(pins.len());
     pins.insert(at, pin);
+}
+
+/// Arka plan ne zaman degissin: (ayardaki adi, gorunen adi)
+pub const TURNS: [(&str, &str); 4] = [("kapali", "Kapalı"), ("saatlik", "Saatte bir"), ("gunluk", "Her gün"), ("gunduz_gece", "Gündüz ve gece")];
+
+/// Dock'un govdesi nasil gorunsun?
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shape {
+    Glass,
+    Black,
+    /// Baslat, sabitler ve aciklar ayri ayri adalarda
+    Islands,
+    /// Her simge kendi baloncugunda
+    Bubbles,
+    /// Koyu govde, isikli kenar
+    Neon,
+    /// Yalnizca simgeler
+    Bare,
+}
+
+impl Shape {
+    pub const ALL: [(Shape, &'static str, &'static str); 6] = [
+        (Shape::Glass, "cam", "Cam"),
+        (Shape::Black, "siyah", "Siyah"),
+        (Shape::Islands, "adalar", "Adalar"),
+        (Shape::Bubbles, "baloncuk", "Baloncuk"),
+        (Shape::Neon, "neon", "Neon"),
+        (Shape::Bare, "yalin", "Yalın"),
+    ];
+    fn key(self) -> &'static str {
+        Self::ALL.iter().find(|s| s.0 == self).map_or("cam", |s| s.1)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -37,6 +70,22 @@ pub struct Config {
     pub island: bool,
     /// true: mac tarzi siyah ada, false: cam ada.
     pub mac_island: bool,
+    pub dock_shape: Shape,
+    /// Fare oku stili ("yok" = Windows'unki) ve boyu, yuzde
+    pub arrow: String,
+    pub arrow_size: u32,
+    /// Son secilen sahnenin adi; bos = kendi resmi
+    pub scene: String,
+    /// Arka plan kendiliginden degissin: 0 kapali, 1 saatte bir, 2 her gun, 3 gunduz ve gece
+    pub turn: usize,
+    /// Hareketli arka plan; bos = kapali
+    pub video: String,
+    /// Bostaki adada arada goz kirpan yuz ve selam.
+    pub face: bool,
+    /// Dock'un ve adanin mevsim susu
+    pub decor: Style,
+    /// Fare gelince birkac parca dussun.
+    pub flurry: bool,
     pub bar: bool,
     pub hide_taskbar: bool,
     pub reserve: bool,
@@ -60,6 +109,15 @@ pub struct Config {
     pub privacy: bool,
     /// Alt basiliyken pencere neresinden tutulursa oradan tasinir.
     pub alt_move: bool,
+    /// Son kopyalananlar hatirlansin (yalnizca bellekte)
+    pub clips: bool,
+    pub clip_key: String,
+    pub ask_key: String,
+    pub color_key: String,
+    /// Yapay zeka: hangi servis, hangi model (bos = servisin hazir modeli), "kendi" servisin adresi
+    pub ai: String,
+    pub ai_model: String,
+    pub ai_url: String,
     /// Bunun calismayacagi programlar, exe adi
     pub alt_skip: Vec<String>,
     /// Hizli arama kisayolu, ornek "ctrl+space". Bos = kapali.
@@ -87,6 +145,15 @@ impl Default for Config {
             dock: true,
             island: true,
             mac_island: true,
+            dock_shape: Shape::Glass,
+            arrow: "yok".into(),
+            arrow_size: 100,
+            scene: String::new(),
+            turn: 0,
+            video: String::new(),
+            face: true,
+            decor: Style::Auto,
+            flurry: true,
             bar: true,
             hide_taskbar: true,
             reserve: true,
@@ -101,6 +168,13 @@ impl Default for Config {
             lyrics: false,
             privacy: true,
             alt_move: true,
+            clips: true,
+            clip_key: "win+alt+v".into(),
+            ask_key: "win+alt+a".into(),
+            color_key: "win+alt+c".into(),
+            ai: "gemini".into(),
+            ai_model: String::new(),
+            ai_url: "http://localhost:11434/v1".into(),
             alt_skip: ALT_SKIP.split(", ").map(String::from).collect(),
             search_key: "ctrl+space".into(),
             system_key: "ctrl+shift+space".into(),
@@ -160,6 +234,11 @@ impl Config {
                 }
                 continue;
             }
+            // Dosya adinda # olabilir.
+            if k == "video" {
+                c.video = v.trim_matches('"').into();
+                continue;
+            }
             if k == "sehir" {
                 let p: Vec<&str> = v.split('|').map(str::trim).collect();
                 let num = |i: usize, max: f32| {
@@ -202,6 +281,14 @@ impl Config {
                 "dock" => c.dock = yes(true),
                 "ada" => c.island = yes(true),
                 "ada_stili" => c.mac_island = !v.eq_ignore_ascii_case("cam"),
+                "dock_stili" => c.dock_shape = Shape::ALL.iter().find(|s| s.1 == v.to_lowercase()).map_or(Shape::Glass, |s| s.0),
+                "fare_oku" => c.arrow = v.to_lowercase(),
+                "fare_oku_boyu" => c.arrow_size = num(100.0, 250.0, 100.0) as u32,
+                "arka_plan_degisim" => c.turn = TURNS.iter().position(|t| t.0 == v.to_lowercase()).unwrap_or(0),
+                "arka_plan" => c.scene = v.into(),
+                "canli_ada" => c.face = yes(true),
+                "sus" => c.decor = Style::parse(v),
+                "sus_hareketi" => c.flurry = yes(true),
                 "ust_bar" => c.bar = yes(true),
                 "gorev_cubugunu_gizle" => c.hide_taskbar = yes(true),
                 "yer_ayir" => c.reserve = yes(true),
@@ -212,6 +299,13 @@ impl Config {
                 "yazi_oku_tusu" => c.read_key = shortcut(v),
                 "sarki_sozleri" => c.lyrics = yes(false),
                 "mikrofon_uyarisi" => c.privacy = yes(true),
+                "pano_gecmisi" => c.clips = yes(true),
+                "pano_tusu" => c.clip_key = shortcut(v),
+                "sor_tusu" => c.ask_key = shortcut(v),
+                "renk_tusu" => c.color_key = shortcut(v),
+                "yapay_zeka" => c.ai = v.to_lowercase(),
+                "yapay_zeka_modeli" => c.ai_model = v.into(),
+                "yapay_zeka_adresi" => c.ai_url = v.trim_end_matches('/').into(),
                 "alt_tasima" => c.alt_move = yes(true),
                 "alt_tasima_haric" => {
                     c.alt_skip = v.split(',').map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty() && s != "yok").collect();
@@ -248,6 +342,15 @@ impl Config {
             speed: d.speed,
             max_fps: 0,
             mac_island: true,
+            dock_shape: Shape::Glass,
+            arrow: String::new(),
+            arrow_size: 100,
+            scene: String::new(),
+            turn: 0,
+            video: String::new(),
+            face: true,
+            decor: Style::Auto,
+            flurry: true,
             clock24: true,
             peek: true,
             city: None,
@@ -258,6 +361,13 @@ impl Config {
             lyrics: false,
             privacy: true,
             alt_move: true,
+            clips: true,
+            clip_key: String::new(),
+            ask_key: String::new(),
+            color_key: String::new(),
+            ai: String::new(),
+            ai_model: String::new(),
+            ai_url: String::new(),
             alt_skip: Vec::new(),
             pins: None,
             ..self.clone()
@@ -305,7 +415,25 @@ impl Config {
              animasyon_hizi = {}\n\
              en_fazla_fps = {}\n\n\
              [parcalar]\n\
-             dock = {}\nada = {}\n# ada_stili: mac (siyah, üste yapışık) ya da cam\nada_stili = {}\nust_bar = {}\nsaat_24 = {}\n\
+             dock = {}\n\
+             # dock_stili: {}\n\
+             dock_stili = {}\n\
+             # fare_oku: {}. boyu yüzde, 100 - 250\n\
+             fare_oku = {}\n\
+             fare_oku_boyu = {}\n\
+             ada = {}\n# ada_stili: mac (siyah, üste yapışık) ya da cam\nada_stili = {}\n\
+             # video: hareketli arka plan, dosyanın yolu. Boşsa kapalıdır.\n\
+             video = {}\n\
+             arka_plan = {}\n\
+             # arka_plan_degisim: {}. Favorilerin varsa onlardan, yoksa Buğu'nun sahnelerinden seçer\n\
+             arka_plan_degisim = {}\n\
+             # canli_ada: boşken arada göz kırpar, bilgisayarı açınca selam verir\n\
+             canli_ada = {}\n\
+             # sus: mevsim (kendiliğinden), yok ya da {}\n\
+             sus = {}\n\
+             # sus_hareketi: fare gelince birkaç kar, yaprak düşsün\n\
+             sus_hareketi = {}\n\
+             ust_bar = {}\nsaat_24 = {}\n\
              pencere_onizleme = {}\n\
              # sehir: hava durumu için, örnek: sehir = Ankara. Boşsa hava durumu kapalıdır.\n\
              sehir = {}\n\
@@ -317,7 +445,15 @@ impl Config {
              # sarki_sozleri: evet dersen çalan şarkının adı ve sanatçısı lrclib.net'e sorulur\n\
              sarki_sozleri = {}\n\
              # mikrofon_uyarisi: bir uygulama mikrofonu ya da kamerayı açınca haber ver\n\
-             mikrofon_uyarisi = {}\n\n\
+             mikrofon_uyarisi = {}\n\
+             # pano_gecmisi: son kopyaladıkların hatırlansın; yalnızca bellekte durur, diske yazılmaz\n\
+             pano_gecmisi = {}\n\n\
+             [yapay_zeka]\n\
+             # {} ya da kendi. Anahtarını Buğu'nun içinden gir, buraya yazma.\n\
+             yapay_zeka = {}\n\
+             # model boşsa hazır olan kullanılır; adres yalnızca \"kendi\" seçiliyken geçerlidir\n\
+             yapay_zeka_modeli = {}\n\
+             yapay_zeka_adresi = {}\n\n\
              [oyun]\n\
              # oyun_otomatik: tam ekran oyun açılınca oyun modu kendiliğinden açılsın\n\
              oyun_otomatik = {}\n\n\
@@ -337,7 +473,10 @@ impl Config {
              arama_tusu = {}\n\
              sistem_tusu = {}\n\
              ustte_tut_tusu = {}\n\
-             yazi_oku_tusu = {}\n\n\
+             yazi_oku_tusu = {}\n\
+             pano_tusu = {}\n\
+             sor_tusu = {}\n\
+             renk_tusu = {}\n\n\
              [uygulamalar]\n\
              # uygulama = görünen ad | açılacak dosya | exe adı\n\
              sabitler_hazir = {}\n",
@@ -353,8 +492,21 @@ impl Config {
             pct(self.speed),
             self.max_fps,
             yn(self.dock),
+            Shape::ALL.map(|s| s.1).join(", "),
+            self.dock_shape.key(),
+            crate::pointer::ALL.map(|s| s.0).join(", "),
+            self.arrow,
+            self.arrow_size,
             yn(self.island),
             if self.mac_island { "mac" } else { "cam" },
+            self.video,
+            self.scene,
+            TURNS.map(|t| t.0).join(", "),
+            TURNS[self.turn.min(3)].0,
+            yn(self.face),
+            crate::ui::decor::Kind::ALL.map(|k| k.1).join(", "),
+            self.decor.key(),
+            yn(self.flurry),
             yn(self.bar),
             yn(self.clock24),
             yn(self.peek),
@@ -364,6 +516,11 @@ impl Config {
             self.rest,
             yn(self.lyrics),
             yn(self.privacy),
+            yn(self.clips),
+            crate::ask::ALL.map(|p| p.key).into_iter().filter(|k| *k != "kendi").collect::<Vec<_>>().join(", "),
+            self.ai,
+            self.ai_model,
+            self.ai_url,
             yn(self.auto_game),
             yn(self.hide_taskbar),
             yn(self.tuck),
@@ -374,6 +531,9 @@ impl Config {
             self.system_key,
             self.top_key,
             self.read_key,
+            self.clip_key,
+            self.ask_key,
+            self.color_key,
             yn(self.pins.is_some()),
         );
         for p in self.pins.iter().flatten() {

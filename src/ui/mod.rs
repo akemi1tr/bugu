@@ -3,8 +3,11 @@
 //!   2. `all()` listesine ekle.
 //! Pencere, cizim dongusu, fare ve DPI isleri kendiliginden halledilir.
 
+pub mod ask;
 pub mod bar;
 pub mod calendar;
+pub mod clips;
+pub mod decor;
 pub mod dock;
 pub mod field;
 pub mod island;
@@ -13,9 +16,13 @@ pub mod mixer;
 pub mod notes;
 pub mod peek;
 pub mod quick;
+pub mod settings;
 pub mod start;
+pub mod style;
 pub mod system;
 pub mod themes;
+pub mod walls;
+pub mod widgets;
 
 use crate::anim::Spring;
 use crate::gfx::{Canvas, Glass, Rect, Rgba, WHITE};
@@ -226,7 +233,7 @@ pub trait Surface {
     fn spots(&self, _ctx: &Ctx) -> Vec<Spot> {
         Vec::new()
     }
-    /// Sigmiyorsa ne kadar kuculsun? 1 = oldugu gibi.
+    /// Sigmiyorsa ne kadar kuculsun, buyukse ne kadar buyusun? 1 = oldugu gibi.
     fn shrink(&self, _ctx: &Ctx) -> f32 {
         1.0
     }
@@ -239,6 +246,10 @@ pub trait Surface {
     fn key(&mut self, _ctx: &Ctx, _k: Key) -> Option<Action> {
         None
     }
+    /// Masaustu widget'i mi? Oyleyse butun pencerelerin altinda durur.
+    fn widget(&self) -> Option<widgets::Kind> {
+        None
+    }
     /// Klavye odagi alabilen, istenirse digerlerinin altinda kalabilen pencere mi?
     /// None = her zaman ustte duran, odak calmayan parca (dock gibi).
     fn floating(&self, _ctx: &Ctx) -> Option<bool> {
@@ -246,6 +257,10 @@ pub trait Surface {
     }
     /// Sarki calarken ya da sayac sayarken saniyede bir yeniden cizilsin mi?
     fn each_second(&self) -> bool {
+        false
+    }
+    /// Islemci ve RAM olculeri gosteriliyor mu? Gosterilmiyorsa hic olculmez.
+    fn vitals(&self) -> bool {
         false
     }
     /// Kullanici su an bu parcayla ilgileniyor mu? Ilgileniyorsa haber kaybolmaz.
@@ -366,6 +381,12 @@ pub fn panel(which: Panel, ctx: &Ctx) -> Box<dyn Surface> {
         Panel::Calendar => Box::new(calendar::Calendar::new(ctx)),
         Panel::Themes => Box::new(themes::Themes::new(ctx)),
         Panel::Mixer => Box::new(mixer::Mixer::new(ctx)),
+        Panel::Widgets => Box::new(widgets::Gallery::new(ctx)),
+        Panel::Walls => Box::new(walls::Walls::new(ctx)),
+        Panel::Settings => Box::new(settings::Settings::new(ctx)),
+        Panel::Clips => Box::new(clips::Clips::new(ctx)),
+        Panel::Ask => Box::new(ask::Ask::new(ctx)),
+        Panel::Style => Box::new(style::Style::new(ctx)),
     }
 }
 
