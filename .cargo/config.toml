@@ -1,2 +1,7 @@
+# Tek exe: C calisma zamani icinde, ayrica Visual C++ paketi kurmak gerekmez. Windows 11'in
+# calistigi her islemci x86-64-v2'yi destekler.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-cpu=x86-64-v2", "-C", "target-feature=+crt-static"]
+
 [target.x86_64-pc-windows-gnu]
 rustflags = ["-C", "target-cpu=x86-64-v2", "-C", "target-feature=+crt-static"]

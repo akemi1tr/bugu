@@ -231,7 +231,15 @@ pub fn stamp(dst: &mut Pixmap, ctx: &Ctx, s: &mut dyn Surface, text: &mut Text) 
 
 pub fn save(mut m: Pixmap, path: &str) {
     swap_rb(m.data_mut());
+    #[cfg(not(windows))]
     m.save_png(path).unwrap();
+    // Windows derlemesinde PNG yazicisi yoktur: en, boy (4'er bayt) ve ham RGBA.
+    #[cfg(windows)]
+    {
+        let mut v = [m.width().to_le_bytes(), m.height().to_le_bytes()].concat();
+        v.extend_from_slice(m.data());
+        std::fs::write(path, v).unwrap();
+    }
 }
 
 /// `cargo run -- klasor sahne`: yalnizca arka planlar
@@ -592,5 +600,135 @@ pub fn main() {
             m.draw_pixmap(0, 0, wp.as_ref(), &PixmapPaint { quality: FilterQuality::Bilinear, ..Default::default() }, t, None);
         }
         save(m, &format!("{out}/{file}-onizleme.png"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::weather::Hour;
+
+    /// README'nin resimleri, ornek verilerle. Ekrana hicbir sey acmaz.
+    /// `BUGU_RESIM=klasor cargo test readme_resimleri -- --ignored`
+    #[test]
+    #[ignore]
+    fn readme_resimleri() {
+        let out = std::env::var("BUGU_RESIM").unwrap();
+        let (size, scale) = ((2880u32, 1620u32), 1.5f32);
+        let mut text = Text::new(&[], |_| None);
+        let (mut c, _) = demo(size, scale, &mut text);
+        let tone = crate::scene::Tone { dark: c.cfg.tint, accent: c.cfg.accent };
+        let wall = |s: crate::scene::Scene| Pixmap::from_vec(s.render(size.0, size.1, &tone), IntSize::from_wh(size.0, size.1).unwrap()).unwrap();
+        let bg = wall(crate::scene::Scene::Aurora);
+        c.back = Backdrop::new(shrink(&bg, Backdrop::CELL));
+        demo_panels(&mut c);
+        (c.state.notes.open, c.state.clock.hour, c.state.brightness) = (false, 21, Some(0.72));
+        c.state.vitals = Vitals { cpu: 0.12, mem: 0.41, disk: Some(189), down: 3_600_000, up: 146_000 };
+        c.state.board.water = 5;
+        c.cfg.scene = "Kutup Işığı".into();
+        c.cfg.decor = ui::decor::Style::Only(ui::decor::Kind::Snow);
+        c.cfg.lyrics = true;
+        c.state.words = Words::Lines(Arc::new(crate::lyrics::lrc("[02:00.00] Işıklar sönerken\n[02:08.50] Gece uzun, yol bizim\n[02:20.00] Rüzgâr anlatır gerisini\n[03:00.00] son")));
+        // Kar yalnizca simgeleri degil, saatleri de tutsun: hava kis gununden.
+        let w = c.state.weather.as_mut().unwrap();
+        (w.minute, w.gust, w.dir, w.press, w.view, w.dew) = (21 * 60 + 13, Some(24.0), Some(320), Some(1016.0), Some(18_000.0), Some(2.4));
+        w.hours = (0..25)
+            .map(|n| Hour {
+                hour: ((21 + n) % 24) as u8,
+                temp: 4.0 + 3.6 * ((n as f32 - 1.0) / 4.0).cos(),
+                code: [2, 3, 61, 61, 73, 73, 3, 2, 1, 0, 2, 3, 3][n / 2],
+                rain: Some([5, 30, 70, 65, 40, 10, 0][n / 4]),
+                wind: 12.0,
+                day: (11..20).contains(&n),
+            })
+            .collect();
+        for (hi, lo, code, rain) in [(9.0, 3.0, 61, 55), (11.0, 4.0, 2, 10), (12.0, 5.0, 0, 0), (7.0, 1.0, 3, 20)] {
+            w.days.push(Day { weekday: (6 + w.days.len() as u8) % 7, code, hi, lo, rain: Some(rain), ..Default::default() });
+        }
+        w.days.iter_mut().for_each(|d| (d.sun, d.uv, d.sum) = (Some((488, 1050)), Some(1.6), Some(2.8)));
+        let s = &mut c.state.sys;
+        let wave = |a: f32, b: f32, k: f32| (0..HISTORY).map(|i| a + b * (i as f32 * k).sin() + b * 0.5 * (i as f32 * k * 2.7 + 1.0).sin()).collect::<Vec<_>>();
+        (s.cpu, s.gpu, s.cards) = (27.0, Some(41.0), vec![Card { name: "GeForce RTX".into(), load: 41.0, used: 3 << 30, total: 12 << 30 }]);
+        (s.cpu_hist, s.mem_hist, s.gpu_hist, s.net_hist) = (wave(30.0, 16.0, 0.35), wave(54.0, 2.0, 0.1), wave(44.0, 25.0, 0.22), wave(3e6, 2e6, 0.4));
+        s.cores = wave(40.0, 30.0, 0.9)[..16].to_vec();
+        (s.down, s.up, s.disk, s.procs, s.threads, s.uptime, s.own_mem, s.own_cpu, s.tick) = (2_400_000, 180_000, 9_000_000, 212, 3120, 15_300, 37 << 20, 0.8, 9);
+        for (n, r) in s.rows.iter_mut().enumerate() {
+            r.open = !r.system;
+            (r.gpu, r.io) = ([12.0, 3.0, 0.4, 0.0][n % 4], [900_000, 40_000, 0, 3_000_000][n % 4]);
+        }
+        c.state.walls = crate::scene::Scene::ALL.iter().map(|s| Arc::new(Pixmap::from_vec(s.0.render(251, 141, &tone), IntSize::from_wh(251, 141).unwrap()).unwrap())).collect();
+        let small = |s: crate::scene::Scene, w: u32, h: u32| Arc::new(Pixmap::from_vec(s.render(w, h, &tone), IntSize::from_wh(w, h).unwrap()).unwrap());
+        let kept = |what, app: usize| Kept { what, at: Instant::now(), app: c.state.apps[app].name.clone(), icon: c.state.apps[app].icon.clone() };
+        let shot = crate::state::Shot { png: vec![0; 410_000], small: small(crate::scene::Scene::ALL[1].0, 168, 104), size: (1920, 1080), mark: 1 };
+        c.state.clips = vec![
+            kept(Clip::Image(Arc::new(shot)), 1),
+            kept(Clip::Text("Akşam yedide kapıda ol".into()), 3),
+            kept(Clip::Text("#40A0FF".into()), 1),
+            kept(Clip::Files(vec!["C:\\Belgeler\\rapor.pdf".into(), "C:\\Belgeler\\tablo.xlsx".into()]), 0),
+            kept(Clip::Text("fn main() {\n    println!(\"selam\");\n}".into()), 5),
+        ];
+        c.state.clip_big = Some((1, small(crate::scene::Scene::ALL[1].0, 1200, 675)));
+        c.state.talk.has_key = true;
+        let say = |me, t: &str| crate::ask::Turn { me, text: t.into() };
+        c.state.talk.turns = vec![say(true, "Kutup ışığı nasıl oluşur?"), say(false, "Güneş'ten gelen yüklü parçacıklar Dünya'nın manyetik alanına takılıp kutuplara yönelir.\n\n•  Oksijen yeşil ve kırmızı\n•  Azot mavi ve mor ışır"), say(true, "En iyi nerede görülür?")];
+
+        // Masaustu
+        let mut m = bg.clone();
+        use ui::widgets::Kind as W;
+        for (kind, pos) in [(W::Day, (670.0, 150.0)), (W::Weather, (24.0, 64.0)), (W::System, (24.0, 234.0)), (W::Clock, (1636.0, 64.0)), (W::Music, (1636.0, 192.0)), (W::Water, (1636.0, 316.0))] {
+            c.state.board.items.push(Widget { kind, pos, screen: 0, size: 1 });
+        }
+        // Serit yalnizca buyutulmus pencerenin ustunde gorunur.
+        for s in ui::all(&c).iter_mut().filter(|s| !s.strip()) {
+            (0..400).for_each(|_| s.play(&c, 0.05));
+            stamp(&mut m, &c, s.as_mut(), &mut text);
+        }
+        for w in c.state.board.items.clone() {
+            stamp(&mut m, &c, &mut ui::widgets::Card::new(&w), &mut text);
+        }
+        save(m, &format!("{out}/masaustu.png"));
+
+        // Paneller: her biri kendi yerinde cizilir, cevresinden kesilir.
+        let cut = |m: &Pixmap, b: crate::gfx::Rect, name: &str| {
+            let k = |v: f32| (v * scale) as i32;
+            let (x0, y0) = (k(b.x).max(0), k(b.y).max(0));
+            let (x1, y1) = (k(b.x + b.w).min(size.0 as i32), k(b.y + b.h).min(size.1 as i32));
+            let r = IntRect::from_ltrb(x0, y0, x1, y1).unwrap();
+            save(m.clone_rect(r).unwrap(), &format!("{out}/{name}.png"));
+        };
+        for (name, which) in [
+            ("hava", Panel::Weather), ("sistem", Panel::System), ("hizli", Panel::Quick), ("arama", Panel::Launcher), ("baslat", Panel::Start), ("takvim", Panel::Calendar), ("tema", Panel::Themes),
+            ("ses", Panel::Mixer), ("arkaplan", Panel::Walls), ("ayarlar", Panel::Settings), ("pano", Panel::Clips), ("yapayzeka", Panel::Ask), ("stil", Panel::Style),
+        ] {
+            let mut m = bg.clone();
+            let mut p = ui::panel(which, &c);
+            if which == Panel::Launcher {
+                "250*18 + %20".chars().for_each(|k| drop(p.key(&c, ui::Key::Char(k))));
+            }
+            if which == Panel::Clips {
+                p.key(&c, ui::Key::Down);
+                p.key(&c, ui::Key::Up);
+            }
+            let b = p.bounds(&c);
+            stamp(&mut m, &c, p.as_mut(), &mut text);
+            cut(&m, b, name);
+        }
+        let mut m = bg.clone();
+        let mut i = ui::island::Island::new(&c);
+        i.force_open(&c, 0);
+        stamp(&mut m, &c, &mut i, &mut text);
+        cut(&m, i.bounds(&c), "ada");
+        // Dock stilleri alt alta
+        let row = (118.0 * scale) as i32;
+        let mut m = Pixmap::new((760.0 * scale) as u32, 6 * row as u32).unwrap();
+        for (n, s) in crate::config::Shape::ALL.into_iter().enumerate() {
+            c.cfg.dock_shape = s.0;
+            let mut one = bg.clone();
+            stamp(&mut one, &c, &mut ui::dock::Dock::new(&c), &mut text);
+let x = (size.0 - m.width()) as i32 / 2;
+            let part = one.clone_rect(IntRect::from_xywh(x, size.1 as i32 - row, m.width(), row as u32).unwrap()).unwrap();
+            m.draw_pixmap(0, n as i32 * row, part.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+        }
+        save(m, &format!("{out}/dock.png"));
     }
 }

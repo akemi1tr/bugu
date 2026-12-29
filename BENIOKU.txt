@@ -211,7 +211,7 @@ PANO GEÇMİŞİ
   Win + V ya da Win + Alt + V. Son 50 kopyaladığın yazı, ekran görüntüsü ve
   dosya durur; yazarak ara, Enter'a bas, çalıştığın yere yapışır. Yalnızca bellektedir, Buğu kapanınca silinir. Parola
   yöneticilerinin gizli işaretlediği yazılar alınmaz.
-  İstemezsen: Ayarlar > Ada ve araçlar > Pano geçmişi.
+  İstemezsen: Ayarlar > Araçlar > Pano geçmişi.
 
 GÖREV YÖNETİCİSİ
   Ctrl + Shift + Boşluk. Üstte açık uygulamalar, altta arka plan işlemleri.
@@ -266,7 +266,7 @@ WINDOWS BİLDİRİMLERİ
 OYUN MODU
   Hızlı ayarlar > Oyun modu. Windows'u en yüksek güce alır, ekran kararmaz,
   bildirimler susar. Kapatınca güç ayarın eski haline döner.
-  Oyun açılınca kendiliğinden açılsın istersen: Ayarlar > Ada ve araçlar.
+  Oyun açılınca kendiliğinden açılsın istersen: Ayarlar > Araçlar.
 
 SES VE MİKROFON
   Üst bardaki hoparlöre bas. Üstte ana ses ve mikrofonun, altta uygulamalar.
@@ -277,6 +277,8 @@ SES VE MİKROFON
   Uygulama sese ya da mikrofona bağlanınca listeye gelir.
 
 TAKVİM VE HAVA DURUMU
+  Masaüstündeki hava widget'ına tıkla: 24 saatlik eğri, 10 gün, rüzgâr, güneş, nem, UV,
+  yağış ve basınç. Farenle eğride gez, o saatin havası yazar.
   Saate bas. Oklarla ya da fare tekerleğiyle aylar arasında gez,
   ay adına bas: bugüne dön. Resmî tatiller renkli görünür (dinî bayramlar
   2026 ve 2027 için kayıtlı). Noktalı günlerde hatırlatman var.
@@ -365,7 +367,7 @@ BİLİNEN SINIRLAR
   kapatamazsa ada bunu söyler.
 
 KAYNAK KOD
-  kaynak.zip içinde. Yeni parça eklemek için: src/ui altına yeni dosya aç,
+  https://github.com/akemi1tr/bugu  Yeni parça eklemek için: src/ui altına yeni dosya aç,
   Surface özelliğini yaz, src/ui/mod.rs içindeki all() ya da panel() listesine ekle.
   Windows işlemleri src/win altında, ekrana çizilen her şey src/ui altında.
   Derleme: cargo build --release   (Rust: https://rustup.rs, Windows'ta kurarken

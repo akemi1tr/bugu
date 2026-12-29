@@ -1,111 +1,102 @@
 <h1 align="center">Buğu</h1>
 
 <p align="center">
-  Windows 11 için hafif, cam görünümlü masaüstü.<br>
-  Dock, dinamik ada, üst bar ve paneller. Rust ile yazıldı.
+  Windows 11'i macOS gibi gösteren, sıvı camlı, hafif bir masaüstü.<br>
+  Dock, dinamik ada, üst bar, widget'lar ve paneller. Tek <code>exe</code>, Rust ile yazıldı.
 </p>
 
-<p align="center"><img src="gorseller/masaustu.jpg" alt="Buğu masaüstü: üstte ada ve durum çubuğu, altta karlı dock, widget'lar ve gün yazısı" width="900"></p>
+<p align="center">
+  <a href="https://github.com/akemi1tr/bugu/releases/latest"><b>⬇ Son sürümü indir</b></a>
+  &nbsp;·&nbsp; <a href="#kurulum">Kurulum</a>
+  &nbsp;·&nbsp; <a href="#kısayollar">Kısayollar</a>
+  &nbsp;·&nbsp; <a href="BENIOKU.txt">Bütün ayrıntılar</a>
+</p>
 
-Buğu, Windows'un üstüne giyilir: görev çubuğunun yerine dock ve üst bar gelir. Windows dosyalarına dokunmaz,
-kapatınca eski görünüm geri döner.
+<p align="center"><img src="gorseller/masaustu.jpg" alt="Buğu masaüstü: üstte ada ve durum çubuğu, altta penguenli ve karlı dock, yanlarda cam widget'lar" width="100%"></p>
 
-## Neler var
+Buğu, Windows'un üstüne giyilir: görev çubuğunun yerine dock ve üst bar gelir. Windows dosyalarına
+dokunmaz, kapatınca eski görünüm geri döner.
 
-- **Dock:** simgeleri sürükleyerek sırala, sabitle, kaldır; üstüne dosya bırak, o uygulamayla açılsın; aradaki çizgiden boyutlandır, sonunda çöp kutusu. İki ekranda da durur
-- **Sıvı cam:** kenarları arkasını büken gerçek cam; kırılma, bulanıklık, ışık ve saydamlık ayarlanır
-- **Kendiliğinden gizlenme:** Windows çubuğun gizleniyorsa dock da gizlenir; sağ alt köşe masaüstünü gösterir
-- **Bildirim ve ilerleme:** uygulamanın okunmamış sayısı kırmızı, indirmesi çubuk olarak dock simgesinde
-- **Cin lambası efekti:** küçülen pencere macOS'taki gibi dock'taki simgesine akar
-- **Dinamik ada:** üstüne gelince açılır; çalan müzik, şarkı sözleri, sayaç, dosya rafı ve bildirimler
-- **Ses paneli:** ana ses, mikrofon ve her uygulama için ayrı ses; mikrofonu uygulama başına kapatma
-- **Sistem paneli:** hangi program ne kadar işlemci ve RAM kullanıyor, tek tıkla kapatma
-- **Hızlı arama:** uygulama, dosya ve hesap makinesi
-- **Masaüstü widget'ları:** saat, hava, sistem, müzik, takvim, odak, su, gün yazısı ve şarkı sözü; tek tıkla hazır düzen
-- **Arka planlar:** kodla çizilen kendi sahneleri, renge göre aranan galeri, favoriler, kendi resmin ya da videon; istersen kendiliğinden değişir
-- **Dock stilleri ve fare okları:** cam, siyah, adalar, baloncuk, neon, yalın; yedi renkte ok
-- **Yapay zeka:** ekrandan bir yer seç, sor; kendi anahtarınla ya da bilgisayarındaki Ollama ile
-- **Pano geçmişi, ekrandan renk alma, birim çevirme**
-- **Ayar paneli:** dosya açmadan her şey
-- **Canlı ada ve mevsim süsleri:** boşken göz kırpar; dock ve ada mevsime göre kar, yaprak, ışık takar
-- **Yapılacaklar ve hatırlatma:** "her pazartesi 09:00 rapor" ya da "10 dk sonra çayı kapat" yaz, saati gelince ada söyler
-- **Başlat menüsü, takvim, hava durumu ve temalar**
-- **Klavye:** paneller Tab ve ok tuşlarıyla da gezilir
-- **Saatli bar:** her ekranda bir tane; uygulama büyüyünce sağ alta, dock'un hizasına iner, paneller oradan açılır
-- **İki ekran:** ada her ekranda durur; tek olsun istersen ana ekranda oyun ya da büyük bir uygulama açılınca ada diğer ekrana geçer
-- **Oyun modu, ekrandan yazı kopyalama, Alt ile pencere taşıma**
+## Sıvı cam
 
-## Görseller
+Cam bir resim değil: arkasındaki pencereyi ve videoyu canlı büker, kenarında ışığı kırar. Arkası parlaksa
+yazı koyulaşır, koyuysa beyazlar. Kırılma, bulanıklık, renk ayrışması, ışık ve saydamlık ayrı ayrı
+ayarlanır. Hareketli duvar kâğıtlarıyla (Wallpaper Engine gibi) da çalışır.
 
-<p align="center"><img src="gorseller/paneller.jpg" alt="Hızlı ayarlar, yapay zeka, ayarlar ve arka planlar" width="900"></p>
+## Dock
 
-<p align="center"><img src="gorseller/stil.jpg" alt="Fare okları, stil paneli ve altı dock stili" width="900"></p>
+<p align="center"><img src="gorseller/dock.jpg" alt="Altı dock stili: cam, siyah, adalar, baloncuk, neon, yalın" width="620"></p>
 
-| Ses ve mikrofon | Sistem | Hızlı ayarlar |
-| :---: | :---: | :---: |
-| <img src="gorseller/ses.png" alt="Ses paneli" width="270"> | <img src="gorseller/sistem.png" alt="Sistem paneli" width="270"> | <img src="gorseller/hizli.png" alt="Hızlı ayarlar" width="270"> |
+- Simgeleri sürükleyerek sırala, sabitle, kaldır; üstüne dosya bırak, o uygulamayla açılsın
+- Fare gelince büyür, bekleyince açık pencerelerin önizlemesi çıkar
+- Küçülen pencere macOS'taki gibi simgesine akar (cin lambası efekti)
+- Okunmamış sayısı kırmızı rozet, indirme ilerlemesi çubuk olarak simgede görünür
+- Altı stil, mevsime göre kar, ışık ve yaprak; üstünde gezip karla oynayan bir penguen
 
-| Başlat menüsü | Takvim ve hava | Temalar |
-| :---: | :---: | :---: |
-| <img src="gorseller/baslat.png" alt="Başlat menüsü" width="380"> | <img src="gorseller/takvim.png" alt="Takvim ve hava durumu" width="220"> | <img src="gorseller/tema.png" alt="Temalar" width="220"> |
+## Dinamik ada
 
-| Dinamik ada | Arama ve hesap makinesi |
+<p align="center"><img src="gorseller/ada.jpg" alt="Açık ada: çalan şarkı, dalga ve kelime kelime akan söz" width="520"></p>
+
+- Üstüne gelince açılır: müzik, sayaç ve odak, dosya rafı, sistem özeti, ses ve mikrofon
+- Şarkı sözleri kelime kelime akar, efekti şarkının havasına göre değişir
+- Windows bildirimleri, hatırlatmalar, kulaklık şarjı, mikrofon ve kamera uyarısı
+- Her ekranda bir tane durur; istersen tek ada yapılır
+
+## Hava durumu
+
+<p align="center"><img src="gorseller/hava.jpg" alt="Hava durumu ekranı: 24 saatlik eğri, 10 günlük tahmin, rüzgâr, güneş, nem, UV, yağış ve basınç" width="720"></p>
+
+Masaüstündeki hava widget'ına tıkla: 24 saatlik eğri, 10 günlük tahmin, rüzgâr, güneşin doğuşu ve batışı,
+nem, UV, yağış ve basınç.
+
+## Görev yöneticisi ve pano
+
+| Görev yöneticisi | Pano geçmişi |
 | :---: | :---: |
-| <img src="gorseller/ada.png" alt="Açık ada, müzik sayfası" width="420"> | <img src="gorseller/arama.png" alt="Arama kutusunda hesap" width="420"> |
+| <img src="gorseller/sistem.jpg" alt="Görev yöneticisi: işlemci, RAM, ekran kartı ve ağ grafikleri" width="400"> | <img src="gorseller/pano.jpg" alt="Pano geçmişi: yazı, resim, renk ve dosyalar, sağda büyük önizleme" width="430"> |
+| İşlemci, RAM, ekran kartı ve ağ. Canlı ya da 30 güne kadar geçmiş; uygulamalar ve arka plan ayrı. | Yazı, resim, renk ve dosya. Yazarak ara, Enter'a bas, çalıştığın yere yapışsın. |
+
+## Paneller
+
+| Başlat menüsü | Hızlı ayarlar | Ses ve mikrofon |
+| :---: | :---: | :---: |
+| <img src="gorseller/baslat.jpg" alt="Başlat menüsü" width="320"> | <img src="gorseller/hizli.jpg" alt="Hızlı ayarlar" width="220"> | <img src="gorseller/ses.jpg" alt="Ses paneli: her uygulama için ayrı ses" width="230"> |
+
+| Takvim | Arka planlar | Temalar |
+| :---: | :---: | :---: |
+| <img src="gorseller/takvim.jpg" alt="Takvim ve hava durumu" width="230"> | <img src="gorseller/arkaplan.jpg" alt="Arka planlar: kodla çizilen sahneler ve galeri" width="250"> | <img src="gorseller/tema.jpg" alt="Temalar" width="230"> |
+
+| Yapay zeka | Dock stili ve fare oku | Ayarlar |
+| :---: | :---: | :---: |
+| <img src="gorseller/yapayzeka.jpg" alt="Yapay zeka paneli" width="290"> | <img src="gorseller/stil.jpg" alt="Dock stili ve fare oku paneli" width="250"> | <img src="gorseller/ayarlar.jpg" alt="Ayarlar" width="210"> |
+
+## Bir de bunlar var
+
+- **Hızlı arama:** uygulama, dosya, hesap makinesi (`250*18 + %20`) ve birim çevirme (`10 mil km`)
+- **Widget'lar:** saat, hava, sistem, müzik, takvim, odak, su, gün yazısı ve şarkı sözü
+- **Yapılacaklar:** `her pazartesi 09:00 rapor` ya da `10 dk sonra çayı kapat` yaz, saati gelince ada söyler
+- **Ekrandan yazı kopyalama ve renk alma:** resimde, videoda, seçilemeyen her yerde
+- **Yapay zeka:** ekrandan bir yer seç, sor; kendi anahtarınla ya da bilgisayarındaki Ollama ile
+- **Pencereler:** Alt'a basılı tutup neresinden istersen taşı, istediğini hep üstte tut
+- **Oyun modu:** oyunda bildirimler susar, dock ve bar çekilir
+- **Birden çok ekran:** dock, bar ve ada her ekranda; paneller düğmesine bastığın ekranda açılır
 
 ## Kurulum
 
-Windows 11 gerekir. Komutları PowerShell'de sırayla çalıştır.
+Windows 11 (64 bit) gerekir. Başka bir şey kurmana gerek yok.
 
-### 1. Gerekenler (bir kez)
-
-```powershell
-winget install Git.Git
-winget install Rustlang.Rustup
-winget install Microsoft.VisualStudio.2022.BuildTools --override "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
-```
-
-Bitince PowerShell'i kapatıp yeniden aç.
-
-### 2. İndir ve derle
-
-```powershell
-git clone https://github.com/akemi1tr/bugu.git
-cd bugu
-cargo build --release
-```
-
-### 3. Yerine koy ve başlat
-
-```powershell
-$hedef = "$env:LOCALAPPDATA\Programs\Bugu"
-New-Item -ItemType Directory -Force $hedef | Out-Null
-Copy-Item target\release\bugu.exe, BENIOKU.txt, gorev-cubugunu-geri-getir.bat, lisanslar $hedef -Recurse -Force
-Start-Process "$hedef\bugu.exe" -WorkingDirectory $hedef
-```
+1. [Son sürümün](https://github.com/akemi1tr/bugu/releases/latest) altındaki **zip** dosyasını indir.
+2. Bir klasöre çıkar ve `bugu.exe`'ye çift tıkla.
+3. Windows "bilgisayarınızı korudu" derse: **Ek bilgi > Yine de çalıştır**. Program imzalı olmadığı için sorar.
 
 Bilgisayarla birlikte açılsın istersen: dock'ta boş bir yere sağ tık > **Windows ile başlat**.
 
-### Güncelleme
+**Güncelleme:** Buğu'yu kapat, yeni zip'i aynı klasöre çıkar. Ayarların silinmez.
 
-Önce Buğu'yu kapat (**Ctrl + Alt + Shift + Q**), sonra:
+**Kaldırma:** **Windows ile başlat** işaretini kaldır, Buğu'yu kapat, klasörünü sil. Ayarların ve notların
+da gitsin istersen `%APPDATA%\Bugu` klasörünü de sil.
 
-```powershell
-git pull
-cargo build --release
-```
-
-Ardından 3. adımı tekrarla. Ayarların silinmez.
-
-### Kaldırma
-
-1. Dock'ta boş yere sağ tık > **Windows ile başlat** işaretini kaldır.
-2. **Ctrl + Alt + Shift + Q** ile kapat.
-3. `%LOCALAPPDATA%\Programs\Bugu` klasörünü sil. Ayarların ve notların da gitsin istersen `%APPDATA%\Bugu` klasörünü de sil.
-
-### Görev çubuğu geri gelmezse
-
-`gorev-cubugunu-geri-getir.bat` dosyasına çift tıkla.
+**Görev çubuğu geri gelmezse:** `gorev-cubugunu-geri-getir.bat` dosyasına çift tıkla.
 
 ## Kısayollar
 
@@ -113,48 +104,59 @@ Ardından 3. adımı tekrarla. Ayarların silinmez.
 | --- | --- |
 | Win | Başlat menüsü |
 | Win + A | Hızlı ayarlar |
-| Win + S | Hızlı arama |
-| Ctrl + Boşluk | Hızlı arama |
-| Ctrl + Shift + Boşluk | Sistem paneli |
+| Win + S ya da Ctrl + Boşluk | Hızlı arama |
+| Win + V | Pano geçmişi |
+| Ctrl + Shift + Boşluk | Görev yöneticisi |
 | Win + Ctrl + Y | Ekrandaki yazıyı kopyala |
-| Win + Alt + V | Pano geçmişi |
 | Win + Alt + A | Ekrandan yer seç, yapay zekaya sor |
 | Win + Alt + C | Ekrandan renk al |
 | Win + Ctrl + T | Pencereyi hep üstte tut / bırak |
 | Alt + sürükle | Pencereyi neresinden tutarsan oradan taşı |
 | Ctrl + Alt + Shift + Q | Buğu'yu kapat |
 
-Bütün özellikler ve ayarlar: [BENIOKU.txt](BENIOKU.txt)
+Çoğu ayar dosyasından değişir. Win tuşları Windows'ta kalsın istersen: Ayarlar > Windows > Windows tuşları Buğu'da.
 
 ## İnternet ve gizlilik
 
 Şehir seçmez; şarkı sözlerini, galeriyi ve yapay zekayı kullanmazsan Buğu internete hiç bağlanmaz.
 
-- Şehir seçersen Open-Meteo'ya şehrin adı ve konumu gider.
-- Sözleri açarsan lrclib.net'e şarkının adı, sanatçısı ve süresi gider.
-- Galeriyi açarsan wallhaven.cc'ye yazdığın arama gider.
-- Yapay zekaya yalnızca yolladığın soru ve seçtiğin ekran parçası gider. Anahtarın Windows'un şifrelemesiyle saklanır.
-- Pano geçmişi yalnızca bellektedir, diske yazılmaz.
+| Ne kullanırsan | Nereye ne gider |
+| --- | --- |
+| Hava durumu | Open-Meteo'ya şehrin adı ve konumu |
+| Şarkı sözleri | lrclib.net'e şarkının adı, sanatçısı ve süresi |
+| Arka plan galerisi | wallhaven.cc'ye yazdığın arama |
+| Yapay zeka | Seçtiğin servise yalnızca yolladığın soru ve seçtiğin ekran parçası |
 
-## Kod nerede ne
+Yapay zeka anahtarın Windows'un şifrelemesiyle saklanır. Pano geçmişi yalnızca bellektedir, diske yazılmaz.
+Camın okuduğu ekran görüntüsü de bellekten çıkmaz.
+
+## Koddan derleme
+
+[Rust](https://rustup.rs) ve Visual Studio C++ derleme araçları gerekir.
+
+```powershell
+git clone https://github.com/akemi1tr/bugu.git
+cd bugu
+cargo build --release
+```
+
+Program `target\release\bugu.exe` olur. Testler: `cargo test`
 
 | Yer | İş |
 | --- | --- |
-| `src/ui` | Görünen parçalar: dock, üst bar, ada, paneller |
+| `src/ui` | Görünen parçalar: dock, üst bar, ada, paneller, widget'lar |
 | `src/win` | Windows ile konuşan kısım |
-| `src/gfx.rs`, `src/text.rs` | Çizim ve yazı |
+| `src/gfx.rs`, `src/text.rs` | Cam, çizim ve yazı |
 | `src/config.rs` | Ayar dosyası |
 | `src/scene.rs` | Kodla çizilen arka planlar |
-| `src/ask.rs`, `src/gallery.rs` | Yapay zeka ve galeri istekleri |
-| `src/preview.rs` | Windows olmadan resim olarak önizleme (`cargo run -- klasör`) |
-
-Testler: `cargo test`
+| `src/preview.rs` | Örnek verilerle resim üretir; bu sayfadaki görseller oradan |
 
 ## Teşekkür
 
-Yazı tipi Urbanist (OFL); lisansı [`lisanslar`](lisanslar) klasöründe. Simgeler Buğu'nun kendi çizimi: [`assets/icons`](assets/icons).
+Yazı tipi Urbanist (OFL). Simgeler Buğu'nun kendi çizimi: [`assets/icons`](assets/icons). Kullanılan
+kütüphanelerin lisansları [`lisanslar`](lisanslar) klasöründe.
 Camın kırılma hesabı [Kyant/AndroidLiquidGlass](https://github.com/Kyant0/AndroidLiquidGlass) ve
-[shuding/liquid-glass](https://github.com/shuding/liquid-glass) incelenerek yazıldı.
-Cin lambası efektinin yöntemi [Ciechan/BCGenieEffect](https://github.com/Ciechan/BCGenieEffect) ve
+[shuding/liquid-glass](https://github.com/shuding/liquid-glass), cin lambası efekti
+[Ciechan/BCGenieEffect](https://github.com/Ciechan/BCGenieEffect) ve
 [crafter-station/Muelle](https://github.com/crafter-station/Muelle) incelenerek yazıldı.
 Hava durumu verisi Open-Meteo.com (CC BY 4.0), şarkı sözleri lrclib.net.

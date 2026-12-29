@@ -13,7 +13,8 @@ mod gfx;
 mod icons;
 mod json;
 mod lyrics;
-#[cfg(not(windows))]
+#[cfg(any(test, not(windows)))]
+#[cfg_attr(windows, allow(dead_code))]
 mod preview;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod plate;
