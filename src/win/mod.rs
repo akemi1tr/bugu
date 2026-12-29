@@ -839,6 +839,7 @@ impl App {
             };
             (self.wins[n].behind, self.wins[n].dirty) = (behind, true);
         }
+        self.hide_new(None);
         for w in &mut self.wins {
             self.scrs.enter(&mut self.ctx, w.scr);
             self.scrs.squeeze(&mut self.ctx, &*w.surf);
@@ -867,6 +868,13 @@ impl App {
             self.panel_gone();
         }
         moving
+    }
+
+    /// Pencerelerimizi, ekrana cikmadan once goruntu okuyucuya bildirir.
+    fn hide_new(&mut self, extra: Option<HWND>) {
+        if let Some(l) = &mut self.lens {
+            l.hide(self.wins.iter().map(|w| w.hwnd).chain(extra).map(|h| h.0 as isize).collect());
+        }
     }
 
     /// Gorunen camlarin yerini goruntu okuyucuya bildirir.
@@ -4569,6 +4577,7 @@ impl App {
 
     /// Pencerenin ilk karesini hemen cizer ki gorunur olsun ve odagi alabilsin.
     fn first_frame(&mut self, w: &mut Win) {
+        self.hide_new(Some(w.hwnd));
         if let Some(b) = &mut w.behind {
             std::mem::swap(&mut self.ctx.back, b);
         }

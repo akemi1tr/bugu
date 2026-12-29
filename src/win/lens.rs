@@ -132,6 +132,12 @@ impl Lens {
         }
     }
 
+    /// Yeni pencere daha ekrana cikmadan goruntuden cikarilir; yoksa dock ve ust bar onu bir an caminda yakalar.
+    pub fn hide(&mut self, ours: Vec<isize>) {
+        let want = self.order.want.clone();
+        self.watch(want, ours);
+    }
+
     pub fn take(&self) -> Vec<(isize, Shot)> {
         self.out.lock().unwrap().drain().collect()
     }
@@ -380,6 +386,8 @@ impl Glass {
             }
             if ours != self.ours {
                 self.ours = ours;
+                // Ilk goruntuler hala eski listeyle gelir: yeni acilan cam bir an kendini gosterirdi.
+                self.skip = STALE;
                 let mut v: Vec<HWND> = self.ours.iter().map(|h| HWND(*h as *mut _)).collect();
                 if !MagSetWindowFilterList(self.hwnd, MW_FILTERMODE_EXCLUDE, v.len() as i32, v.as_mut_ptr()).as_bool() {
                     // Kendi camimizi kendi icinde gostermektense hic okuma.
