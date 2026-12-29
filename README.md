@@ -32,7 +32,7 @@ kapatınca eski görünüm geri döner.
 - **Başlat menüsü, takvim, hava durumu ve temalar**
 - **Klavye:** paneller Tab ve ok tuşlarıyla da gezilir
 - **Saatli bar:** her ekranda bir tane; uygulama büyüyünce sağ alta, dock'un hizasına iner, paneller oradan açılır
-- **İki ekran:** ana ekranda oyun ya da büyük bir uygulama açılınca ada diğer ekrana geçer
+- **İki ekran:** ada her ekranda durur; tek olsun istersen ana ekranda oyun ya da büyük bir uygulama açılınca ada diğer ekrana geçer
 - **Oyun modu, ekrandan yazı kopyalama, Alt ile pencere taşıma**
 
 ## Görseller

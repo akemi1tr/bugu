@@ -11,7 +11,7 @@ use crate::gfx::Rect;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::sync::Mutex;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tiny_skia::Pixmap;
 use windows::core::{w, BOOL};
 use windows::Win32::Foundation::*;
@@ -21,6 +21,11 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// Efektin suresi, saniye
 const TIME: f32 = 0.46;
+/// Geri gelen pencere kendini cizene kadar goruntusu bu kadar bekler, sonra bu surede soner.
+const HOLD: Duration = Duration::from_millis(150);
+const MELT: Duration = Duration::from_millis(120);
+/// Yeni pencerenin acilis animasyonu bu surede biter.
+const SETTLE: Duration = Duration::from_millis(1200);
 /// Geri gelirken kullanilacak goruntuler; en cok bu kadari saklanir (yari boyda, ~0.5 MB).
 const KEEP: usize = 12;
 
@@ -34,6 +39,19 @@ static SHOTS: Mutex<Option<HashMap<isize, Kept>>> = Mutex::new(None);
 
 /// Kendi gecis animasyonu kapatilan pencereler
 static CALM: Mutex<Vec<isize>> = Mutex::new(Vec::new());
+/// Pencereler ilk ne zaman goruldu?
+static SEEN: Mutex<Vec<(isize, Instant)>> = Mutex::new(Vec::new());
+
+/// Acilis animasyonu bitmis olanlar. Yeni gorulenler `seen`e yazilir, kapananlar silinir.
+fn settled(windows: &[isize], seen: &mut Vec<(isize, Instant)>, now: Instant) -> Vec<isize> {
+    seen.retain(|s| windows.contains(&s.0));
+    for h in windows {
+        if !seen.iter().any(|s| s.0 == *h) {
+            seen.push((*h, now));
+        }
+    }
+    seen.iter().filter(|s| now - s.1 >= SETTLE).map(|s| s.0).collect()
+}
 
 fn calm_file() -> std::path::PathBuf {
     data_dir().join("gecis.durum")
@@ -48,13 +66,18 @@ fn still(h: isize, on: bool) {
 
 /// Bu pencerelerde Windows'un kendi kuculme animasyonu kapatilir, yoksa ikisi ust uste binerdi.
 /// Bos liste hepsini geri acar. Zorla kapatilirsak bekci dosyadan bakip geri acar.
-pub fn calm(windows: &[isize]) {
-    let Ok(mut c) = CALM.lock() else { return };
+/// Yeni acilan pencereye acilisi bitene kadar dokunulmaz: animasyon ortasinda kesilince pencere
+/// bir an gorunup kaybolurdu. Bekleyen varsa ne kadar sonra yeniden bakilacagi doner (ms).
+pub fn calm(windows: &[isize]) -> Option<u32> {
+    let all = windows.len();
+    let windows = settled(windows, &mut *SEEN.lock().ok()?, Instant::now());
+    let wait = (windows.len() < all).then_some(SETTLE.as_millis() as u32);
+    let mut c = CALM.lock().ok()?;
     // Pencereler one arkaya gectikce sira degisir; dosya yalnizca liste degisince yazilir.
-    let mut windows = windows.to_vec();
+    let mut windows = windows;
     windows.sort_unstable();
     if *c == windows {
-        return;
+        return wait;
     }
     c.iter().filter(|h| !windows.contains(h)).for_each(|h| still(*h, false));
     windows.iter().filter(|h| !c.contains(h)).for_each(|h| still(*h, true));
@@ -64,6 +87,7 @@ pub fn calm(windows: &[isize]) {
     } else {
         std::fs::write(calm_file(), c.iter().map(|h| h.to_string()).collect::<Vec<_>>().join(" "))
     };
+    wait
 }
 
 pub fn restore() {
@@ -130,6 +154,11 @@ impl Stage {
         let dib = Dib::new((r.right - r.left) as u32, (r.bottom - r.top) as u32)?;
         let rows = (0, dib.h as usize);
         Some(Self { hwnd, dib, at: (r.left, r.top), rows, shown: false })
+    }
+    /// Son kareyi verilen saydamlikla gosterir.
+    fn veil(&self, alpha: u8) {
+        let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, SourceConstantAlpha: alpha, AlphaFormat: AC_SRC_ALPHA as u8, ..Default::default() };
+        let _ = unsafe { UpdateLayeredWindow(self.hwnd, None, None, None, None, None, COLORREF(0), Some(&blend), ULW_ALPHA) };
     }
     fn show(&mut self, f: &Flight, t: f32, s: &Sheet) {
         let (w, h) = (self.dib.w as usize, self.dib.h as usize);
@@ -282,7 +311,13 @@ pub fn back(h: isize, slot: RECT, speed: f32, ui: Target, msg: u32) -> bool {
                     break;
                 }
             }
-            (0..3).for_each(|_| drop(unsafe { DwmFlush() }));
+            // Pencere acildi ama uygulama icini daha cizmedi: goruntu hemen kalkarsa arada bosluk gorunur.
+            std::thread::sleep(HOLD);
+            let start = Instant::now();
+            while start.elapsed() < MELT {
+                stage.veil((255.0 * (1.0 - start.elapsed().as_secs_f32() / MELT.as_secs_f32())).clamp(0.0, 255.0) as u8);
+                let _ = unsafe { DwmFlush() };
+            }
         } else {
             ui.post_with(msg, h as usize);
         }
@@ -294,5 +329,19 @@ pub fn back(h: isize, slot: RECT, speed: f32, ui: Target, msg: u32) -> bool {
 pub fn forget(alive: &[isize]) {
     if let Some(s) = SHOTS.lock().ok().as_mut().and_then(|s| s.as_mut()) {
         s.retain(|h, _| alive.contains(h));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn yeni_pencerenin_acilisi_kesilmez() {
+        let (mut seen, t) = (Vec::new(), Instant::now());
+        assert!(settled(&[1], &mut seen, t).is_empty());
+        assert_eq!(settled(&[1, 2], &mut seen, t + SETTLE), [1], "yeni gelen bekler, eskisi beklemez");
+        assert_eq!(settled(&[2], &mut seen, t + SETTLE * 2), [2]);
+        assert!(settled(&[1], &mut seen, t + SETTLE * 2).is_empty(), "kapanip gelen pencere yeniden bekler");
     }
 }

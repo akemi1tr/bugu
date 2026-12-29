@@ -248,8 +248,13 @@ impl Island {
         self.settle(ctx);
     }
 
+    /// Her ekranda ada varken dosyayla yalnizca ustune gelinen ilgilenir.
+    fn dropped_here(ctx: &Ctx) -> bool {
+        !ctx.cfg.islands || ctx.state.drop_at == ctx.at
+    }
+
     fn stage(&self, ctx: &Ctx) -> Stage {
-        if ctx.state.dropping.is_some() {
+        if ctx.state.dropping.is_some() && Self::dropped_here(ctx) {
             Stage::Drop
         } else if self.open {
             Stage::Page(self.page)
@@ -577,7 +582,7 @@ impl Surface for Island {
             (self.loud, self.level) = (ctx.state.loud, SHOW_LEVEL);
         }
         let files = ctx.state.shelf.len();
-        if files > self.files {
+        if files > self.files && Self::dropped_here(ctx) {
             // Yeni dosya geldi: rafi biraz goster.
             (self.open, self.page, self.linger) = (true, SHELF, LINGER - SHOW_DROP);
         }
@@ -795,5 +800,22 @@ impl Surface for Island {
             // Saniyeler degisirken en de degisebilir (10:00 -> 9:59).
             self.settle(ctx);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dosyayla_yalnizca_ustune_gelinen_ada_ilgilenir() {
+        let mut c = Ctx::empty((1920.0, 1080.0));
+        let i = Island::new(&c);
+        (c.state.dropping, c.state.drop_at) = (Some(2), 1);
+        assert!(i.stage(&c) == Stage::Small, "dosya obur ekranda");
+        c.at = 1;
+        assert!(i.stage(&c) == Stage::Drop);
+        (c.at, c.cfg.islands) = (0, false);
+        assert!(i.stage(&c) == Stage::Drop, "tek ada her zaman ilgilenir");
     }
 }

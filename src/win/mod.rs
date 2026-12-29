@@ -149,6 +149,8 @@ const T_PASTE: usize = 22;
 const T_FIT: usize = 23;
 const T_LOUD: usize = 24;
 const T_GENIE: usize = 25;
+/// Yeni pencerenin acilisi bitince gecisi kapatilir
+const T_CALM: usize = 27;
 /// Isiklar ve penguen
 const T_PLAY: usize = 26;
 /// Ses tusuyla cikan ada bu kadar sonra geri cekilir.
@@ -1021,10 +1023,10 @@ impl App {
             (s.full, s.tuck, s.strip) = (false, false, false);
         }
         self.scrs.fit(&mut self.ctx);
-        // Dock ve durum cubugu her ekranda durur; digerleri tektir, yerlerini `place` secer.
+        // Dock, durum cubugu ve istenirse ada her ekranda durur; digerleri tektir, yerlerini `place` secer.
         for n in (0..self.scrs.list.len()).rev() {
             self.scrs.enter(&mut self.ctx, n);
-            let parts = if n == 0 { ui::all(&self.ctx) } else { ui::every(&self.ctx) };
+            let parts = if n == 0 { ui::all(&self.ctx) } else { ui::beside(&self.ctx) };
             // Not kutusunun ekrani bellidir, sonra eklenir.
             for s in parts.into_iter().filter(|s| s.floating(&self.ctx).is_none()) {
                 if let Ok(mut w) = Win::new(s, None, &self.ctx, self.scrs.origin()) {
@@ -1422,7 +1424,9 @@ impl App {
             self.announced = all.clone();
         }
         self.read_marks();
-        genie::calm(if self.ctx.cfg.genie && self.ctx.cfg.dock { &all } else { &[] });
+        if let Some(ms) = genie::calm(if self.ctx.cfg.genie && self.ctx.cfg.dock { &all } else { &[] }) {
+            self.later(T_CALM, ms);
+        }
         let px = self.icon_px();
         for (k, i) in std::mem::take(&mut self.tracker.fresh) {
             let _ = self.jobs.send(worker::Job::WindowIcon(k, i, self.ctx.cfg.plates));
@@ -1711,10 +1715,8 @@ impl App {
             self.ctx.state.wink = None;
             self.blink_timer();
         }
-        // Yalnizca ada ilgilenir; digerlerini dolasmaya gerek yok.
-        if let Some(w) = self.wins.iter_mut().find(|w| w.surf.shows_news()) {
-            w.dirty = true;
-        }
+        // Yalnizca adalar ilgilenir; digerlerini dolasmaya gerek yok.
+        self.wins.iter_mut().filter(|w| w.surf.shows_news()).for_each(|w| w.dirty = true);
     }
 
     // ---- arka plan ----
@@ -2659,6 +2661,11 @@ impl App {
                 // Asil cubuga bakarken ana ekranin altindakiler cekilir, ustteki bar kalir.
                 let low = w.low || tuck;
                 !full && !(low && self.peek && w.scr == 0) && !(tuck && !self.ctx.cfg.dock)
+            } else if self.ctx.cfg.islands && w.surf.shows_news() {
+                // Her ekranin kendi adasi vardir ve yerinden kalkmaz. Hicbir ekranin ustu bos degilken
+                // Buğu'nun haberini yalnizca biri soyler.
+                let held = !w.away && w.surf.held();
+                !full && (!tuck || held || news && free.is_none() && open == Some(w.scr))
             } else {
                 let held = !w.away && !full && w.surf.held();
                 let to = if w.floating {
@@ -2824,6 +2831,9 @@ impl App {
         }
         if e.msg == M_DRAG {
             self.ctx.state.dropping = (e.w > 0).then_some(e.w);
+            if let Some(w) = self.wins.iter().find(|w| w.hwnd == e.hwnd) {
+                self.ctx.state.drop_at = w.scr;
+            }
             return self.changed();
         }
         if e.msg == M_DROP {
@@ -3238,6 +3248,10 @@ impl App {
                 T_LINE => self.line_tick(),
                 T_PLAY => self.play_tick(),
                 T_SONG => self.song_ask(),
+                T_CALM => {
+                    self.stop_timer(T_CALM);
+                    self.scan_in(0);
+                }
                 T_GENIE => {
                     self.stop_timer(T_GENIE);
                     self.ctx.state.genie = None;
@@ -3680,7 +3694,7 @@ impl App {
             Panel::System => self.sampler = Some(sampler::start(ui_, M_SAMPLE)),
             Panel::Quick => self.bright = Some(worker::brightness(ui_, M_BRIGHT, self.scrs.cur().mon.0 as isize)),
             Panel::Launcher | Panel::Start => drop(self.jobs.send(worker::Job::Index)),
-            Panel::Calendar => self.sky_tick(),
+            Panel::Calendar | Panel::Weather => self.sky_tick(),
             Panel::Themes | Panel::Widgets | Panel::Style => {}
             Panel::Settings => self.ctx.state.boot = status::autostart(),
             Panel::Clips => {

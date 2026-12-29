@@ -223,6 +223,57 @@ fn jobs_for(pixels: usize) -> usize {
     if pixels < 40_000 { 1 } else { std::thread::available_parallelism().map_or(1, |n| (n.get() / 2).clamp(1, 6)) }
 }
 
+/// Ust uste uc kutu bulanikliginin tek gecisteki karsiligi; yaricap 1 ya da 2. Satirlar kaydirilip agirlikla
+/// toplandigi icin islemci on alti bayti birden isler.
+fn soft_blur(m: &mut Pixmap, r: usize) {
+    let (w, h) = (m.width() as usize, m.height() as usize);
+    let (row, n) = (w * 4, 2 * r + 1);
+    // Uc kutunun carpimi: r = 1 icin 1 3 6 7 6 3 1
+    let mut k = vec![1u16];
+    for _ in 0..3 {
+        let mut next = vec![0u16; k.len() + n - 1];
+        k.iter().enumerate().for_each(|(i, v)| (0..n).for_each(|j| next[i + j] += v));
+        k = next;
+    }
+    let (all, side) = ((n * n * n) as u32, 3 * r);
+    // Ara deger oyle olceklenir ki dikey toplam tam 256 kat olsun: 16 bite sigar, bolme kaydirmaya iner.
+    let mul = (65536 * 256 + all * all / 2) / (all * all);
+    let jobs = jobs_for(w * h);
+    let mut tmp = vec![0u8; row * h * 2];
+    let src = m.data();
+    spread(&mut tmp, row * 2, jobs, |first, block| {
+        let (mut pad, mut sum) = (vec![0u8; row + side * 8], vec![0u16; row]);
+        for (y, out) in block.chunks_exact_mut(row * 2).enumerate() {
+            let line = &src[(first + y) * row..][..row];
+            pad[side * 4..][..row].copy_from_slice(line);
+            for i in 0..side {
+                pad[i * 4..][..4].copy_from_slice(&line[..4]);
+                pad[(side + w + i) * 4..][..4].copy_from_slice(&line[row - 4..]);
+            }
+            sum.fill(0);
+            for (i, k) in k.iter().enumerate() {
+                sum.iter_mut().zip(&pad[i * 4..]).for_each(|(s, p)| *s += *p as u16 * k);
+            }
+            for (o, s) in out.chunks_exact_mut(2).zip(&sum) {
+                o.copy_from_slice(&(((*s as u32 * mul + 32768) >> 16) as u16).to_ne_bytes());
+            }
+        }
+    });
+    spread(m.data_mut(), row, jobs, |first, block| {
+        let mut sum = vec![0u16; row];
+        for (y, out) in block.chunks_exact_mut(row).enumerate() {
+            sum.fill(128);
+            for (i, k) in k.iter().enumerate() {
+                let y = (first + y + i).saturating_sub(side).min(h - 1);
+                for (s, p) in sum.iter_mut().zip(tmp[y * row * 2..][..row * 2].chunks_exact(2)) {
+                    *s += u16::from_ne_bytes([p[0], p[1]]) * k;
+                }
+            }
+            out.iter_mut().zip(&sum).for_each(|(o, s)| *o = (*s >> 8) as u8);
+        }
+    });
+}
+
 fn box_blur(m: &mut Pixmap, r: usize) {
     let (w, h) = (m.width() as usize, m.height() as usize);
     let row = w * 4;
@@ -637,15 +688,16 @@ impl<'a> Canvas<'a> {
                 let k = src.cell;
                 let from = ((first - src.at.0) / k - 0.5).max(0.0);
                 let skip = (mx0.max(0) - mx0) as usize;
+                let (start, step) = (from - from.floor(), (1.0 - zx) / k);
                 for (n, o) in out.chunks_exact_mut(4).enumerate() {
-                    let u = (from - from.floor() + (n + skip) as f32 * (1.0 - zx) / k).min((mid.len() - 1) as f32);
-                    let i = u as usize;
+                    let u = (start + (n + skip) as f32 * step).min((mid.len() - 1) as f32);
+                    let i = u as i32 as usize;
                     let (a, b, t) = (mid[i], mid[(i + 1).min(mid.len() - 1)], u - i as f32);
                     for c in 0..3 {
                         let v = (a[c] + (b[c] - a[c]) * t) * mul + add[c];
-                        o[c] = (v * alpha + o[c] as f32 * keep + 0.5) as u8;
+                        o[c] = byte(v * alpha + o[c] as f32 * keep);
                     }
-                    o[3] = (255.0 * alpha + o[3] as f32 * keep + 0.5) as u8;
+                    o[3] = byte(255.0 * alpha + o[3] as f32 * keep);
                 }
             }
             for x in x0..x1 {
@@ -662,18 +714,18 @@ impl<'a> Canvas<'a> {
                 let (deep, mut n) = (edge, depth(px, py, hw, hh, round).1);
                 // Yon ortaya dogru biraz yatar: kenardaki cizgiler paralel uzamaz, mercekteki gibi yelpaze olur.
                 let (tx, ty) = (n.0 + 0.32 * px / hw, n.1 + 0.32 * py / hh);
-                let l = tx.hypot(ty).max(0.001);
+                let l = (tx * tx + ty * ty).sqrt().max(0.001);
                 n = (tx / l, ty / l);
                 let mut c;
                 let mut light = 0.045 * fall * g.shine;
                 if deep < bezel {
                     c = lens.look(&src, at, n, deep, 0.14 * g.split);
                     let sun = n.0 * SUN.0 + n.1 * SUN.1;
-                    let lobe = sun.powi(4) * if sun > 0.0 { 1.0 } else { 0.7 };
+                    let lobe = (sun * sun) * (sun * sun) * if sun > 0.0 { 1.0 } else { 0.7 };
                     // Her yanda ince parlak bir cizgi; isigin geldigi ve ciktigi koselerde daha parlak.
                     let k = (edge - 0.7 * s) / (0.55 * s);
                     let near = edge < 9.0 * s;
-                    let rim = if near { (-k * k).exp() } else { 0.0 };
+                    let rim = if near && k * k < 14.0 { (-k * k).exp() } else { 0.0 };
                     // Hemen icinde yumusak bir aydinlik: pahin kendisi
                     let soft = if near { (-(edge / (2.6 * s)).powi(2)).exp() } else { 0.0 };
                     light += g.shine * (rim * (0.30 + 0.55 * lobe) + soft * (0.10 + 0.16 * lobe));
@@ -689,7 +741,7 @@ impl<'a> Canvas<'a> {
                 // Golge govdenin altinda kalmasin: golgeli camda alttaki silinir, ustune eklenmez.
                 let keep = 1.0 - if over { a } else { cover };
                 for (o, v) in line[i..i + 4].iter_mut().zip([c[0], c[1], c[2], 255.0]) {
-                    *o = (v * a + *o as f32 * keep + 0.5) as u8;
+                    *o = byte(v * a + *o as f32 * keep);
                 }
             }
         };
@@ -1259,7 +1311,7 @@ fn arc(b: &mut PathBuilder, p0: (f32, f32), r: (f32, f32), rot: f32, large: bool
 fn depth(x: f32, y: f32, hw: f32, hh: f32, rad: f32) -> (f32, (f32, f32)) {
     let (ax, ay) = (x.abs() - (hw - rad), y.abs() - (hh - rad));
     if ax > 0.0 && ay > 0.0 {
-        let l = ax.hypot(ay);
+        let l = (ax * ax + ay * ay).sqrt();
         return (rad - l, (ax / l * x.signum(), ay / l * y.signum()));
     }
     if ax > ay { (rad - ax, (x.signum(), 0.0)) } else { (rad - ay, (0.0, y.signum())) }
@@ -1269,44 +1321,52 @@ fn depth(x: f32, y: f32, hw: f32, hh: f32, rad: f32) -> (f32, (f32, f32)) {
 /// shuding/liquid-glass) gibi hesaplanir: kayma en dista en cok, `bezel` kadar icerde sifirdir.
 /// Kenar camin icindekini aynalar: arkadaki sekil kenara yaklasinca kivrilip geri doner.
 struct Lens {
-    bezel: f32,
+    /// 1 / kenar kalinligi
+    scale: f32,
     /// En distaki kayma
     most: f32,
 }
 
 impl Lens {
     fn new(bezel: f32, power: f32) -> Self {
-        Self { bezel, most: bezel * power * 1.9 }
+        Self { scale: 1.0 / bezel, most: bezel * power * 1.9 }
     }
 
     /// Kenardan `d` icerdeki nokta kac piksel daha iceriyi gosterir?
     fn at(&self, d: f32) -> f32 {
-        let t = (1.0 - d / self.bezel).clamp(0.0, 1.0);
+        let t = (1.0 - d * self.scale).clamp(0.0, 1.0);
         self.most * (1.0 - (1.0 - t * t).sqrt())
     }
 
     /// Kenardaki bir piksel arkadaki genisce bir seridi gosterir; seridin tamami okunup ortalanir,
     /// yoksa kenar tirtikli cikar. `split`: kirmizi az, mavi cok kirilir.
+    #[inline]
     fn look(&self, src: &Behind, p: (f32, f32), n: (f32, f32), deep: f32, split: f32) -> [f32; 3] {
         let wide = (1.0 + self.at(deep + 0.5) - self.at(deep - 0.5)).abs().max(1.0);
         // Bulanik goruntude komsu pikseller zaten birbirine yakindir: seyrek okumak yeter.
         let taps = ((wide / (1.0 + src.soft)).ceil() as usize).clamp(1, 7);
-        let read = |k: f32| {
-            let mut sum = [0.0f32; 3];
-            for i in 0..taps {
-                let o = (i as f32 + 0.5) / taps as f32 - 0.5;
-                let d = o + self.at(deep + o) * k;
-                let c = src.at(p.0 - n.0 * d, p.1 - n.1 * d);
+        let apart = split > 0.002 && self.at(deep) * split > 0.25 + 0.3 * src.soft;
+        // Resmin kendi piksellerinde: baslangic ve bir ekran pikselinin adimi
+        let (u, v) = src.spot(p.0, p.1);
+        let (du, dv) = (n.0 * src.scale, n.1 * src.scale);
+        let mut sum = [0.0f32; 3];
+        let part = 1.0 / taps as f32;
+        for i in 0..taps {
+            let o = (i as f32 + 0.5) * part - 0.5;
+            let far = self.at(deep + o);
+            if apart {
+                // Uc renk uc ayri yerden gelir; her yerden yalnizca kendi rengi okunur.
+                for (c, k) in [(0, 1.0 + split), (1, 1.0), (2, 1.0 - split)] {
+                    let d = o + far * k;
+                    sum[c] += src.one(u - du * d, v - dv * d, c);
+                }
+            } else {
+                let d = o + far;
+                let c = src.pick(u - du * d, v - dv * d);
                 (0..3).for_each(|j| sum[j] += c[j]);
             }
-            sum.map(|v| v / taps as f32)
-        };
-        let mut c = read(1.0);
-        if split > 0.002 && self.at(deep) * split > 0.25 + 0.3 * src.soft {
-            c[2] = read(1.0 - split)[2];
-            c[0] = read(1.0 + split)[0];
         }
-        c
+        sum.map(|v| v * part)
     }
 }
 
@@ -1314,6 +1374,8 @@ impl Lens {
 struct Behind {
     map: Pixmap,
     cell: f32,
+    /// 1 / cell
+    scale: f32,
     /// Bulanikligin yaricapi, ekran pikseli
     soft: f32,
     /// Sol ust kosesi, ekran pikseli
@@ -1334,20 +1396,60 @@ impl Behind {
         out.extend(line(y0).zip(line(y1)).map(|(a, b)| std::array::from_fn(|c| a[c] as f32 + (b[c] as f32 - a[c] as f32) * fy)));
     }
 
+    /// Ekrandaki noktanin resimdeki yeri
+    #[inline]
+    fn spot(&self, x: f32, y: f32) -> (f32, f32) {
+        ((x - self.at.0) * self.scale - 0.5, (y - self.at.1) * self.scale - 0.5)
+    }
+
     /// Ekrandaki noktanin rengi (B, G, R), komsulariyla yumusatilmis.
+    #[inline]
     fn at(&self, x: f32, y: f32) -> [f32; 3] {
+        let (u, v) = self.spot(x, y);
+        self.pick(u, v)
+    }
+
+    /// Okunacak dort pikselin ilki, saga ve asagi adim, dordunun paylari.
+    #[inline]
+    fn four(&self, u: f32, v: f32) -> (&[u8], usize, usize, [f32; 4]) {
         let (w, h) = (self.map.width() as usize, self.map.height() as usize);
+        let (right, low) = ((w - 1) as f32, (h - 1) as f32);
+        let share = |fx: f32, fy: f32| {
+            let e = fx * fy;
+            [1.0 - fx - fy + e, fx - e, fy - e, e]
+        };
+        if u >= 0.0 && v >= 0.0 && u < right && v < low {
+            // Guvenli: iki deger de resmin icinde. Neredeyse butun okumalar buradan gecer.
+            let (x, y) = unsafe { (u.to_int_unchecked::<i32>(), v.to_int_unchecked::<i32>()) };
+            let i = (y as usize * w + x as usize) * 4;
+            return (&self.map.data()[i..i + w * 4 + 8], 4, w * 4, share(u - x as f32, v - y as f32));
+        }
         // Ekranin disina bakan kenar, son pikseli uzatmak yerine goruntuyu aynalar.
         let turn = |v: f32, top: f32| (if v < 0.0 { -v } else if v > top { 2.0 * top - v } else { v }).clamp(0.0, top);
-        let u = turn((x - self.at.0) / self.cell - 0.5, (w - 1) as f32);
-        let v = turn((y - self.at.1) / self.cell - 0.5, (h - 1) as f32);
-        let (x0, y0) = (u as usize, v as usize);
-        let (fx, fy) = (u - x0 as f32, v - y0 as f32);
-        let (dx, dy) = (if x0 + 1 < w { 4 } else { 0 }, if y0 + 1 < h { w * 4 } else { 0 });
-        let i = (y0 * w + x0) * 4;
-        let d = &self.map.data()[i..i + dx + dy + 4];
-        let (a, b, c, e) = ((1.0 - fx) * (1.0 - fy), fx * (1.0 - fy), (1.0 - fx) * fy, fx * fy);
-        std::array::from_fn(|k| d[k] as f32 * a + d[dx + k] as f32 * b + d[dy + k] as f32 * c + d[dx + dy + k] as f32 * e)
+        let (u, v) = (turn(u, right), turn(v, low));
+        let (x, y) = (u as usize, v as usize);
+        let (dx, dy) = (if x + 1 < w { 4 } else { 0 }, if y + 1 < h { w * 4 } else { 0 });
+        let i = (y * w + x) * 4;
+        (&self.map.data()[i..i + dx + dy + 4], dx, dy, share(u - x as f32, v - y as f32))
+    }
+
+    /// Resmin (u, v) noktasindaki renk
+    #[inline]
+    fn pick(&self, u: f32, v: f32) -> [f32; 3] {
+        let (d, dx, dy, k) = self.four(u, v);
+        let at = |i: usize| -> [f32; 3] {
+            let p = &d[i..i + 4];
+            [p[0] as f32, p[1] as f32, p[2] as f32]
+        };
+        let (a, b, c, e) = (at(0), at(dx), at(dy), at(dx + dy));
+        std::array::from_fn(|i| a[i] * k[0] + b[i] * k[1] + c[i] * k[2] + e[i] * k[3])
+    }
+
+    /// Yalnizca `c`. renk
+    #[inline]
+    fn one(&self, u: f32, v: f32, c: usize) -> f32 {
+        let (d, dx, dy, k) = self.four(u, v);
+        d[c] as f32 * k[0] + d[dx + c] as f32 * k[1] + d[dy + c] as f32 * k[2] + d[dx + dy + c] as f32 * k[3]
     }
 }
 
@@ -1382,6 +1484,77 @@ impl Glass {
         let (r, g, b) = self.dyed(v, v, v);
         luma(r, g, b) / 255.0
     }
+}
+
+/// `Glass::dyed` ve ardindan gelen acma/kisma, satir satir. Pikseller sekizer sekizer islenir; derleyici
+/// bunu islemcinin toplu komutlarina cevirir.
+struct Dye {
+    glass: Glass,
+    lift: f32,
+    damp: f32,
+}
+
+impl Dye {
+    const N: usize = 8;
+
+    fn new(g: &Glass, lift: f32, damp: f32) -> Self {
+        Self { glass: *g, lift, damp }
+    }
+
+    /// `c`: mavi, yesil, kirmizi; yerinde boyanir.
+    #[inline(always)]
+    fn eight(&self, c: &mut [[f32; Self::N]; 3]) {
+        let g = &self.glass;
+        let (dye, sat) = (0.88 * g.color, if g.bold { 1.05 } else { 1.22 });
+        let ends = [(g.tint.2, g.dye.2), (g.tint.1, g.dye.1), (g.tint.0, g.dye.0)].map(|(a, b)| (a as f32, b as f32 - a as f32));
+        let light = |c: &[[f32; Self::N]; 3]| -> [f32; Self::N] { std::array::from_fn(|i| c[2][i] * 0.3 + c[1][i] * 0.59 + c[0][i] * 0.11) };
+        let l = light(c);
+        for (v, (dark, more)) in c.iter_mut().zip(ends) {
+            for i in 0..Self::N {
+                let own = l[i] + (v[i] - l[i]) * sat;
+                let own = if own < 0.0 { 0.0 } else { own };
+                let own = if own > 255.0 { 255.0 } else { own };
+                v[i] = own + (dark + more * (0.14 + 0.86 / 255.0 * l[i]) - own) * dye;
+            }
+        }
+        let l = light(c);
+        for v in c.iter_mut() {
+            for i in 0..Self::N {
+                let k = l[i] / 255.0;
+                v[i] = (v[i] + (255.0 - v[i]) * (self.lift * (1.0 - k))) * (1.0 - self.damp * k * k);
+            }
+        }
+    }
+
+    fn row(&self, src: &[u8], out: &mut [u8]) {
+        for (s, o) in src.chunks(4 * Self::N).zip(out.chunks_mut(4 * Self::N)) {
+            let mut c = [[0.0f32; Self::N]; 3];
+            for (i, p) in s.chunks_exact(4).enumerate() {
+                (c[0][i], c[1][i], c[2][i]) = (p[0] as f32, p[1] as f32, p[2] as f32);
+            }
+            self.eight(&mut c);
+            for (i, o) in o.chunks_exact_mut(4).enumerate() {
+                o.copy_from_slice(&[byte(c[0][i]), byte(c[1][i]), byte(c[2][i]), 255]);
+            }
+        }
+    }
+
+    /// Satirin kendisini boyar.
+    fn own(&self, line: &mut [u8]) {
+        for o in line.chunks_mut(4 * Self::N) {
+            let mut s = [0u8; 4 * Self::N];
+            s[..o.len()].copy_from_slice(o);
+            self.row(&s[..o.len()], o);
+        }
+    }
+}
+
+/// 0..255 arasi bir deger en yakin bayta. `as u8` tasmayi denetledigi icin toplu isi yavaslatir.
+#[inline(always)]
+fn byte(v: f32) -> u8 {
+    debug_assert!((-0.5..255.6).contains(&v), "{v}");
+    // Guvenli: deger her zaman i32'ye sigar.
+    (unsafe { (v + 0.5).to_int_unchecked::<i32>() }) as u8
 }
 
 fn luma(r: f32, g: f32, b: f32) -> f32 {
@@ -1455,32 +1628,29 @@ impl Backdrop {
         // yaziyi yutmasin: acik camda koyular acilir, koyu camda parlaklar kisilir.
         let (lift, damp) = (if g.bold { 0.22 } else { 0.42 } * tone, if g.bold { 0.0 } else { 0.30 } * (1.0 - tone));
         let d = self.fine.data();
-        let px = |x: i32, y: i32| &d[(y.min(h - 1) * w + x.min(w - 1)) as usize * 4..][..3];
         let jobs = jobs_for((m.width() * m.height()) as usize);
+        let dye = Dye::new(g, lift, damp);
         spread(m.data_mut(), row, jobs, |first, block| for (y, out) in block.chunks_exact_mut(row).enumerate() {
             let y = y0 + (first + y) as i32 * f;
-            for (x, o) in out.chunks_exact_mut(4).enumerate() {
-                let x = x0 + x as i32 * f;
-                // Resim BGRA
-                let c: [f32; 3] = if f == 1 {
-                    let p = px(x, y);
-                    [p[0] as f32, p[1] as f32, p[2] as f32]
-                } else {
-                    let (a, b, c, e) = (px(x, y), px(x + 1, y), px(x, y + 1), px(x + 1, y + 1));
-                    std::array::from_fn(|i| (a[i] as u32 + b[i] as u32 + c[i] as u32 + e[i] as u32) as f32 / 4.0)
-                };
-                let (r, g, b) = g.dyed(c[2], c[1], c[0]);
-                let l = luma(r, g, b) / 255.0;
-                let (up, down) = (lift * (1.0 - l), 1.0 - damp * l * l);
-                let f = |v: f32| (v + (255.0 - v) * up) * down;
-                let (r, g, b) = (f(r), f(g), f(b));
-                (o[0], o[1], o[2], o[3]) = ((b + 0.5) as u8, (g + 0.5) as u8, (r + 0.5) as u8, 255);
+            let line = |y: i32| &d[(y.min(h - 1) * w) as usize * 4..][..w as usize * 4];
+            if f == 1 {
+                dye.row(&line(y)[x0 as usize * 4..], out);
+            } else {
+                let (a, b) = (line(y), line(y + 1));
+                for (x, o) in out.chunks_exact_mut(4).enumerate() {
+                    let x = x0 as usize + x * 2;
+                    let (p, q) = (x.min(w as usize - 1) * 4, (x + 1).min(w as usize - 1) * 4);
+                    (0..3).for_each(|c| o[c] = ((a[p + c] as u32 + a[q + c] as u32 + b[p + c] as u32 + b[q + c] as u32 + 2) / 4) as u8);
+                }
+                dye.own(out);
             }
         });
-        if blur > 0 {
-            (0..3).for_each(|_| box_blur(&mut m, blur));
+        match blur {
+            0 => {}
+            1 | 2 => soft_blur(&mut m, blur),
+            _ => (0..3).for_each(|_| box_blur(&mut m, blur)),
         }
-        Some(Behind { map: m, cell: cell * f as f32, soft: blur as f32 * cell * f as f32, at: (x0 as f32 * cell + self.at.0, y0 as f32 * cell + self.at.1) })
+        Some(Behind { map: m, cell: cell * f as f32, scale: 1.0 / (cell * f as f32), soft: blur as f32 * cell * f as f32, at: (x0 as f32 * cell + self.at.0, y0 as f32 * cell + self.at.1) })
     }
 
     /// Verilen alanin altindaki goruntunun en koyu ceyregi, tamami ve en parlak ceyregi; ortalamalar, 0..1. Butun
@@ -1918,6 +2088,78 @@ mod tests {
                 if quick { assert!(k.relight(&c.back)) } else { p.paint(&c, &mut k) }
             }
             println!("baslat menusu {name}: {:.2} ms", t.elapsed().as_secs_f32() * 25.0);
+        }
+    }
+
+    #[test]
+    fn tek_gecisli_bulaniklik_ayni_sonucu_verir() {
+        let mut a = Pixmap::new(61, 40).unwrap();
+        a.data_mut().chunks_exact_mut(4).enumerate().for_each(|(n, p)| p.copy_from_slice(&[(n * 37 % 256) as u8, if n / 61 % 9 < 4 { 255 } else { 0 }, (n * n % 251) as u8, 255]));
+        for r in [1, 2] {
+            let (mut b, mut c) = (a.clone(), a.clone());
+            soft_blur(&mut b, r);
+            (0..3).for_each(|_| box_blur(&mut c, r));
+            for y in 6..34 {
+                for (p, q) in b.data()[(y * 61 + 6) * 4..(y * 61 + 55) * 4].iter().zip(&c.data()[(y * 61 + 6) * 4..]) {
+                    assert!(p.abs_diff(*q) <= 2, "{r}: {p} {q}");
+                }
+            }
+            let mut white = Pixmap::new(20, 20).unwrap();
+            white.data_mut().fill(255);
+            soft_blur(&mut white, r);
+            assert!(white.data().iter().all(|v| *v == 255), "beyaz beyaz kalir");
+        }
+    }
+
+    /// Arka degisince camin yenilenme suresi. `BUGU_CAM` klasorune pikselleri yazar ya da oradakiyle karsilastirir:
+    /// hizlandirma goruntuyu bozmasin. `cargo test --release cam_yenileme -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn cam_yenileme_suresi() {
+        let dir = std::env::var("BUGU_CAM").ok();
+        // Ince cizgili, renkli bir arka: her kayma belli olur.
+        let view = |k: u32, seed: usize| {
+            let mut m = Pixmap::new(700 / k, 400 / k).unwrap();
+            for (n, p) in m.data_mut().chunks_exact_mut(4).enumerate() {
+                let (x, y) = (n % (700 / k as usize), n / (700 / k as usize));
+                let v = if (x / 9 + y / 7 + seed) % 5 == 0 { 170 } else { 40 };
+                p.copy_from_slice(&[(v + x % 60) as u8, (v / 2 + y % 50) as u8, (v / 3 + (x + y) % 80) as u8, 255]);
+            }
+            Backdrop::part(m, k, (0.0, 0.0), None)
+        };
+        let g = Glass { tint: Rgba(18, 17, 26, 0.45), clear: 0.85, shadow: 1.0, ..Default::default() };
+        let list = [
+            ("widget", 260.0, 148.0, 26.0, 1, Glass { bezel: 30.0, lens: 0.9, split: 0.5, blur: 0.06, ..g }),
+            ("bar", 600.0, 34.0, 17.0, 1, Glass { bezel: 15.0, blur: 0.12, ..g }),
+            ("dock", 560.0, 60.0, 20.0, 1, Glass { bold: true, ..g }),
+            ("panel", 372.0, 340.0, 22.0, 2, Glass { blur: 0.4, ..g }),
+        ];
+        for (name, w, h, rad, k, g) in list {
+            let (pw, ph) = (w as u32 + 40, h as u32 + 40);
+            let mut buf = vec![0u8; (pw * ph * 4) as usize];
+            let (mut text, mut cache) = (Text::new(&[], |_| None), GlassCache::default());
+            let backs = [view(k, 0), view(k, 2)];
+            let c = Canvas::new(&mut buf, pw, ph, 1.0, (0.0, 0.0), &mut text, &mut cache);
+            c.unwrap().glass(Rect::new(20.0, 16.0, w, h), rad, &backs[0], &g);
+            let mut best = f32::MAX;
+            for n in 1..80 {
+                let t = std::time::Instant::now();
+                let c = Canvas::new(&mut buf, pw, ph, 1.0, (0.0, 0.0), &mut text, &mut cache).unwrap();
+                assert!(c.relight(&backs[n % 2]));
+                best = best.min(t.elapsed().as_secs_f32() * 1000.0);
+            }
+            let mut note = String::new();
+            if let Some(d) = &dir {
+                let f = format!("{d}/{name}.cam");
+                match std::fs::read(&f) {
+                    Ok(old) => {
+                        let far = old.iter().zip(&buf).map(|(a, b)| a.abs_diff(*b));
+                        note = format!("  en cok fark {}, farkli {}", far.clone().max().unwrap(), far.filter(|v| *v > 1).count());
+                    }
+                    _ => std::fs::write(&f, &buf).unwrap(),
+                }
+            }
+            println!("{name}: {best:.2} ms{note}");
         }
     }
 

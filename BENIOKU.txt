@@ -111,8 +111,9 @@ UYGULAMADA TAM EKRAN
 
 İKİ EKRAN
   Dock ve saatli bar her ekranda durur; panel, düğmesine bastığın ekranda açılır.
-  Ada tektir: ana ekranda durur, orada oyun ya da büyük bir uygulama açılınca boş
-  olan ekrana geçer, kapanınca döner. Oyun oynarken diğer ekrandaki dock'u ve
+  Ada da her ekranda durur. Tek olsun istersen: Ayarlar > Parçalar > Ada her ekranda.
+  Tekken ana ekranda durur, orada oyun ya da büyük bir uygulama açılınca boş olan
+  ekrana geçer, kapanınca döner. Oyun oynarken diğer ekrandaki dock'u ve
   barı kullanabilirsin.
   Diğer ekranlardaki Windows çubuğu da gizlenir, Buğu kapanınca geri gelir.
 
@@ -331,6 +332,7 @@ AYAR DOSYASI
   canli_cam           hayir yaparsan camın arkası canlı oynamaz
   kirilma, cam_kenari, bulaniklik, renk_ayrismasi, isik   sıvı camın ayarları
   dock_gizlen         windows, evet ya da hayir
+  ada_her_ekranda     hayir yaparsan ada tektir, ana ekranda durur
   ada_ustune_gelince  hayir yaparsan ada tıklayınca açılır
   masaustu_kosesi     hayir yaparsan sağ alt köşe kapanır
   windows_tuslari     hayir yaparsan Win, Win+A, Win+S, Win+V ve ses tuşları Windows'un kalır

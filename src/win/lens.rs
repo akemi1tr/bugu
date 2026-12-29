@@ -287,6 +287,11 @@ unsafe extern "system" fn came(
 /// Denetlenen ust seridin yuksekligi, piksel
 const STRIP: i32 = 6;
 
+/// Iki goruntu arasinda gozle secilen bir fark yok mu?
+fn alike(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.chunks(256).zip(b.chunks(256)).all(|(a, b)| a.iter().zip(b).fold(0, |m, (a, b)| m.max(a.abs_diff(*b))) <= 3)
+}
+
 /// Goruntunun cogu tam siyah mi?
 fn hollow(px: &[u8]) -> bool {
     let all = px.len() / 4;
@@ -414,7 +419,8 @@ impl Glass {
                 continue;
             }
             let last = last.entry(w.id).or_default();
-            if last.1 == (left, top) && last.0 == m.data() {
+            // Son yollanana gore goze gorunmeyen kipirti cami bosuna yeniletmesin.
+            if last.1 == (left, top) && alike(&last.0, m.data()) {
                 continue;
             }
             last.1 = (left, top);
@@ -626,6 +632,14 @@ mod tests {
     fn bos_goruntu_taninir() {
         let px = |black: usize| -> Vec<u8> { (0..100).flat_map(|n| if n < black { [0, 0, 0, 255] } else { [15, 15, 15, 255] }).collect() };
         assert!(hollow(&px(100)) && hollow(&px(60)) && !hollow(&px(40)) && !hollow(&px(0)), "koyu sayfa (15,15,15) bos degildir");
+    }
+
+    #[test]
+    fn kucuk_kipirti_sayilmaz() {
+        let (a, mut b) = (vec![100u8; 1000], vec![102u8; 1000]);
+        assert!(alike(&a, &b) && !alike(&a, &b[1..]));
+        b[999] = 110;
+        assert!(!alike(&a, &b), "tek bir parlak nokta bile sayilir");
     }
 
     #[test]

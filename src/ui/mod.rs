@@ -12,6 +12,7 @@ pub mod desk;
 pub mod dock;
 pub mod field;
 pub mod flow;
+mod forecast;
 pub mod island;
 pub mod launcher;
 pub mod menu;
@@ -372,6 +373,15 @@ pub fn all(ctx: &Ctx) -> Vec<Box<dyn Surface>> {
     v
 }
 
+/// Ana ekran disindakilerde duran parcalar
+pub fn beside(ctx: &Ctx) -> Vec<Box<dyn Surface>> {
+    let mut v = every(ctx);
+    if ctx.cfg.island && ctx.cfg.islands {
+        v.push(Box::new(island::Island::new(ctx)));
+    }
+    v
+}
+
 /// Her ekranda duran parcalar: dock ve durum cubugu.
 pub fn every(ctx: &Ctx) -> Vec<Box<dyn Surface>> {
     let mut v: Vec<Box<dyn Surface>> = Vec::new();
@@ -435,6 +445,7 @@ pub fn panel(which: Panel, ctx: &Ctx) -> Box<dyn Surface> {
         Panel::Clips => Box::new(clips::Clips::new(ctx)),
         Panel::Ask => Box::new(ask::Ask::new(ctx)),
         Panel::Style => Box::new(style::Style::new(ctx)),
+        Panel::Weather => Box::new(forecast::Forecast::new(ctx)),
     }
 }
 

@@ -111,13 +111,14 @@ pub fn demo(screen: (u32, u32), scale: f32, text: &mut Text) -> (Ctx, Pixmap) {
         ..Default::default()
     };
     state.active_icon = state.apps[1].icon.clone();
-    let day = |weekday, code, hi, lo, rain| Day { weekday, code, hi, lo, rain };
+    let day = |weekday, code, hi, lo, rain| Day { weekday, code, hi, lo, rain, ..Default::default() };
     state.weather = Some(Weather {
         temp: 7.4, feels: 4.6, humidity: 71, wind: 12.3, code: 2, day: false,
         days: vec![
             day(6, 2, 9.0, 1.0, Some(10)), day(0, 61, 7.0, 3.0, Some(70)), day(1, 73, 2.0, -4.0, Some(85)),
             day(2, 3, 3.0, -2.0, Some(5)), day(3, 0, 6.0, -1.0, Some(0)), day(4, 95, 8.0, 2.0, Some(60)),
         ],
+        ..Default::default()
     });
     let mut art = Pixmap::new(160, 160).unwrap();
     let data = wallpaper(160, 160);
@@ -295,7 +296,7 @@ pub fn main() {
                 Panel::System => drop(p.hover(&ctx, Some((b.w - 60.0, 118.0 + 36.0 * 2.0 + 20.0)))),
                 Panel::Launcher if name == "hesap" => "250*18 + %20".chars().for_each(|c| drop(p.key(&ctx, ui::Key::Char(c)))),
                 Panel::Launcher => "st".chars().for_each(|c| drop(p.key(&ctx, ui::Key::Char(c)))),
-                Panel::Quick | Panel::Themes | Panel::Start | Panel::Widgets | Panel::Walls | Panel::Settings | Panel::Clips | Panel::Ask | Panel::Style => {}
+                Panel::Quick | Panel::Themes | Panel::Start | Panel::Widgets | Panel::Walls | Panel::Settings | Panel::Clips | Panel::Ask | Panel::Style | Panel::Weather => {}
                 Panel::Calendar if name == "sehir" => {
                     let place = |n: &str, a: &str| Place { city: City { name: n.into(), at: None }, area: a.into() };
                     ctx.state.places =

@@ -670,6 +670,8 @@ pub struct State {
     pub shelf: Vec<Item>,
     /// Adanin uzerinde suruklenen dosya sayisi
     pub dropping: Option<usize>,
+    /// Dosyanin en son suruklendigi ekran; yalnizca oradaki ada acilir
+    pub drop_at: usize,
     /// Dock'un ustunde suruklenen dosyalar
     pub carry: Vec<String>,
     pub toast: Option<Toast>,
@@ -761,6 +763,7 @@ impl Default for State {
             timer: None,
             shelf: Vec::new(),
             dropping: None,
+            drop_at: 0,
             carry: Vec::new(),
             toast: None,
             wink: None,
@@ -858,6 +861,8 @@ pub enum Panel {
     Ask,
     /// Dock stili ve fare oku
     Style,
+    /// Ayrintili hava durumu
+    Weather,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

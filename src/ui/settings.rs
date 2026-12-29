@@ -14,7 +14,7 @@ const HEAD: f32 = 42.0;
 const TABS: f32 = 40.0;
 const ROW: f32 = 46.0;
 /// En kalabalik sekmenin satir sayisi; panel sekme degisince boy degistirmesin.
-const ROWS: f32 = 12.0;
+const ROWS: f32 = 13.0;
 const H: f32 = HEAD + TABS + ROWS * ROW + 12.0;
 /// Cam sekmesinin sirasi
 const GLASS: usize = 1;
@@ -70,6 +70,7 @@ const TAB: [(&str, &[Item]); 5] = [
         Item::Flag("Dock", "Alttaki uygulama çubuğu", |c| c.dock, |c, v| c.dock = v),
         Item::Flag("Çöp kutusu", "Dock'un sonunda; dosyayı üstüne bırak", |c| c.bin, |c, v| c.bin = v),
         Item::Flag("Ada", "Üstteki dinamik ada", |c| c.island, |c, v| c.island = v),
+        Item::Flag("Ada her ekranda", "Kapalıysa yalnızca ana ekranda durur", |c| c.islands, |c, v| c.islands = v),
         Item::Flag("Sağ alt köşe masaüstü", "Tıkla: pencereler iner, bir daha: gelir", |c| c.desk_corner, |c, v| c.desk_corner = v),
         Item::Flag("Üst bar", "Saat, ses, hava ve düğmeler", |c| c.bar, |c, v| c.bar = v),
         Item::Flag("Canlı ada", "Göz kırpar, selam verir", |c| c.face, |c, v| c.face = v),

@@ -97,6 +97,8 @@ pub struct Config {
     /// Dock'un sonunda cop kutusu dursun.
     pub bin: bool,
     pub island: bool,
+    /// Ada her ekranda dursun; kapaliyken tektir ve ustu bos ekrana gecer.
+    pub islands: bool,
     /// Fare ustune gelince ada tiklamadan acilsin.
     pub island_hover: bool,
     /// Sag alt kose masaustunu gostersin.
@@ -197,6 +199,7 @@ impl Default for Config {
             plates: false,
             bin: true,
             island: true,
+            islands: true,
             island_hover: true,
             desk_corner: true,
             win_keys: true,
@@ -342,6 +345,7 @@ impl Config {
                 "uyumlu_yazi" => c.adapt = yes(true),
                 "canli_cam" => c.live = yes(true),
                 "dock_gizlen" => c.dock_hide = HIDES.iter().position(|h| h.0 == v.to_lowercase()).unwrap_or(0),
+                "ada_her_ekranda" => c.islands = yes(true),
                 "ada_ustune_gelince" => c.island_hover = yes(true),
                 "masaustu_kosesi" => c.desk_corner = yes(true),
                 "windows_tuslari" => c.win_keys = yes(true),
@@ -543,7 +547,7 @@ impl Config {
              # fare_oku: {}. boyu yüzde, 100 - 250\n\
              fare_oku = {}\n\
              fare_oku_boyu = {}\n\
-             ada = {}\n# ada_stili: mac (siyah, üste yapışık) ya da cam\nada_stili = {}\n\
+             ada = {}\n# ada_her_ekranda: hayir dersen ada tektir, ana ekranda durur\nada_her_ekranda = {}\n# ada_stili: mac (siyah, üste yapışık) ya da cam\nada_stili = {}\n\
              # ada_ustune_gelince: fare üstüne gelince tıklamadan açılsın\n\
              ada_ustune_gelince = {}\n\
              # video: hareketli arka plan, dosyanın yolu. Boşsa kapalıdır.\n\
@@ -643,6 +647,7 @@ impl Config {
             self.arrow,
             self.arrow_size,
             yn(self.island),
+            yn(self.islands),
             if self.mac_island { "mac" } else { "cam" },
             yn(self.island_hover),
             self.video,

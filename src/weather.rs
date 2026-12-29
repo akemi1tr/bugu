@@ -20,7 +20,18 @@ pub struct Place {
     pub area: String,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+/// Bir saatin tahmini
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Hour {
+    pub hour: u8,
+    pub temp: f32,
+    pub code: u8,
+    pub rain: Option<u8>,
+    pub wind: f32,
+    pub day: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Day {
     /// 0 = Pazartesi
     pub weekday: u8,
@@ -29,9 +40,14 @@ pub struct Day {
     pub lo: f32,
     /// Yagis olasiligi, yuzde
     pub rain: Option<u8>,
+    /// Gunesin dogusu ve batisi, gece yarisindan beri dakika
+    pub sun: Option<(u16, u16)>,
+    pub uv: Option<f32>,
+    /// Toplam yagis, mm
+    pub sum: Option<f32>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Weather {
     pub temp: f32,
     pub feels: f32,
@@ -39,7 +55,46 @@ pub struct Weather {
     pub wind: f32,
     pub code: u8,
     pub day: bool,
+    /// Sehirde saat kac? Gece yarisindan beri dakika
+    pub minute: u16,
+    pub gust: Option<f32>,
+    /// Ruzgarin estigi yon, derece
+    pub dir: Option<u16>,
+    /// hPa
+    pub press: Option<f32>,
+    /// Gorus, metre
+    pub view: Option<f32>,
+    pub dew: Option<f32>,
+    /// Icinde bulunulan saatten baslar
+    pub hours: Vec<Hour>,
     pub days: Vec<Day>,
+}
+
+pub fn wind_name(d: u16) -> &'static str {
+    ["Kuzey", "Kuzeydoğu", "Doğu", "Güneydoğu", "Güney", "Güneybatı", "Batı", "Kuzeybatı"][((d as usize + 22) / 45) % 8]
+}
+
+pub fn uv_name(v: f32) -> &'static str {
+    match v.round() as i32 {
+        ..=2 => "Düşük",
+        3..=5 => "Orta",
+        6 | 7 => "Yüksek",
+        8..=10 => "Çok yüksek",
+        _ => "Aşırı",
+    }
+}
+
+/// Gunun dakikasi, saat olarak
+pub fn clock(m: u16, h24: bool) -> String {
+    let (h, m) = (m / 60 % 24, m % 60);
+    if h24 { format!("{h:02}:{m:02}") } else { format!("{}:{m:02} {}", (h + 11) % 12 + 1, if h < 12 { "ÖÖ" } else { "ÖS" }) }
+}
+
+/// "2026-12-29T08:06" -> 486
+fn minute(s: &str) -> Option<u16> {
+    let (h, m) = s.split_once('T')?.1.split_once(':')?;
+    let (h, m): (u16, u16) = (h.parse().ok()?, m.get(..2)?.parse().ok()?);
+    (h < 24 && m < 60).then_some(h * 60 + m)
 }
 
 pub fn round2(v: f32) -> f32 {
@@ -115,9 +170,12 @@ pub fn search_path(name: &str) -> String {
 pub fn forecast_path(at: (f32, f32)) -> String {
     format!(
         "/v1/forecast?latitude={:.2}&longitude={:.2}\
-         &current=temperature_2m,apparent_temperature,relative_humidity_2m,is_day,weather_code,wind_speed_10m\
-         &daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max\
-         &timezone=auto&forecast_days=6",
+         &current=temperature_2m,apparent_temperature,relative_humidity_2m,is_day,weather_code,wind_speed_10m,\
+         wind_direction_10m,wind_gusts_10m,pressure_msl,visibility,dew_point_2m\
+         &hourly=temperature_2m,weather_code,precipitation_probability,is_day,wind_speed_10m\
+         &daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,\
+         sunrise,sunset,uv_index_max,precipitation_sum\
+         &timezone=auto&forecast_days=10&forecast_hours=25",
         at.0, at.1
     )
 }
@@ -146,6 +204,7 @@ pub fn forecast(src: &str) -> Option<Weather> {
     let (c, d) = (j.get("current"), j.get("daily"));
     let days = d.get("time").list().iter().enumerate().filter_map(|(n, t)| {
         let at = |k: &str| d.get(k).list().get(n).and_then(Json::num);
+        let when = |k: &str| d.get(k).list().get(n).and_then(Json::text).and_then(minute);
         let mut p = t.text()?.split('-');
         let (y, m, day) = (p.next()?.parse().ok()?, p.next()?.parse().ok()?, p.next()?.parse().ok()?);
         Some(Day {
@@ -154,8 +213,24 @@ pub fn forecast(src: &str) -> Option<Weather> {
             hi: at("temperature_2m_max")? as f32,
             lo: at("temperature_2m_min")? as f32,
             rain: at("precipitation_probability_max").map(|v| v as u8),
+            sun: when("sunrise").zip(when("sunset")),
+            uv: at("uv_index_max").map(|v| v as f32),
+            sum: at("precipitation_sum").map(|v| v as f32),
         })
     });
+    let h = j.get("hourly");
+    let hours = h.get("time").list().iter().enumerate().filter_map(|(n, t)| {
+        let at = |k: &str| h.get(k).list().get(n).and_then(Json::num);
+        Some(Hour {
+            hour: (minute(t.text()?)? / 60) as u8,
+            temp: at("temperature_2m")? as f32,
+            code: at("weather_code")? as u8,
+            rain: at("precipitation_probability").map(|v| v as u8),
+            wind: at("wind_speed_10m").unwrap_or(0.0) as f32,
+            day: at("is_day") != Some(0.0),
+        })
+    });
+    let now = |k: &str| c.get(k).num().map(|v| v as f32);
     Some(Weather {
         temp: c.get("temperature_2m").num()? as f32,
         feels: c.get("apparent_temperature").num().or(c.get("temperature_2m").num())? as f32,
@@ -163,6 +238,13 @@ pub fn forecast(src: &str) -> Option<Weather> {
         wind: c.get("wind_speed_10m").num().unwrap_or(0.0) as f32,
         code: c.get("weather_code").num()? as u8,
         day: c.get("is_day").num() != Some(0.0),
+        minute: c.get("time").text().and_then(minute).unwrap_or(0),
+        gust: now("wind_gusts_10m"),
+        dir: now("wind_direction_10m").map(|v| v as u16 % 360),
+        press: now("pressure_msl"),
+        view: now("visibility"),
+        dew: now("dew_point_2m"),
+        hours: hours.collect(),
         days: days.collect(),
     })
 }
@@ -186,6 +268,20 @@ mod tests {
         assert_eq!(w.days.len(), 2);
         assert_eq!((w.days[0].weekday, w.days[0].rain, w.days[1].rain), (6, Some(88), None));
         assert_eq!(describe(w.code), "Kar yağışlı");
+    }
+
+    #[test]
+    fn saatler_ve_gunes_okunur() {
+        let s = r#"{"current":{"time":"2026-12-29T19:45","temperature_2m":11.1,"weather_code":3,"wind_direction_10m":238,"visibility":24500.0},
+          "hourly":{"time":["2026-12-29T19:00","2026-12-29T20:00","bozuk"],"temperature_2m":[11.2,11.1,5],"weather_code":[3,51,0],"precipitation_probability":[0,null,1],"is_day":[0,0,1]},
+          "daily":{"time":["2026-12-29"],"weather_code":[51],"temperature_2m_max":[11.8],"temperature_2m_min":[6.9],"sunrise":["2026-12-29T08:06"],"sunset":["2026-12-29T15:59"],"uv_index_max":[0.6]}}"#;
+        let w = forecast(s).unwrap();
+        assert_eq!((w.minute, w.dir, w.view, w.gust), (19 * 60 + 45, Some(238), Some(24500.0), None));
+        assert_eq!((w.hours.len(), w.hours[1].hour, w.hours[1].rain, w.hours[1].day), (2, 20, None, false));
+        assert_eq!((w.days[0].sun, w.days[0].uv, w.days[0].sum), (Some((486, 959)), Some(0.6), None));
+        assert_eq!((wind_name(238), wind_name(350), uv_name(0.6)), ("Güneybatı", "Kuzey", "Düşük"));
+        assert_eq!((clock(486, true), clock(959, false), clock(0, false)), ("08:06".into(), "3:59 ÖS".into(), "12:00 ÖÖ".into()));
+        assert!(forecast(SAMPLE).unwrap().hours.is_empty(), "saatler gelmese de hava gorunur");
     }
 
     #[test]

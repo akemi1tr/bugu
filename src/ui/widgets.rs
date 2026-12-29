@@ -646,6 +646,8 @@ impl Surface for Card {
         Some(match self.hit(ctx, p)? {
             Hit::Open if self.kind == Kind::System => Action::Panel(Panel::System),
             Hit::Open if self.kind == Kind::Lyrics => Action::ToggleLyrics,
+            // Sehir secilmediyse once o sorulur.
+            Hit::Open if self.kind == Kind::Weather && ctx.cfg.city.is_some() => Action::Panel(Panel::Weather),
             Hit::Open => Action::Panel(Panel::Calendar),
             Hit::Prev => Action::MediaPrev,
             Hit::Next => Action::MediaNext,
@@ -884,6 +886,9 @@ mod tests {
         k.drag(&c, (62.0, 61.0));
         assert!(!k.moved());
         assert_eq!(k.click(&c, (62.0, 61.0), Button::Left), Some(Action::Panel(Panel::Calendar)));
+        let mut in_city = ctx();
+        in_city.cfg.city = Some(crate::weather::City { name: "Van".into(), at: None });
+        assert_eq!(k.click(&in_city, (62.0, 61.0), Button::Left), Some(Action::Panel(Panel::Weather)));
         // Saatin sag kenarina yaklasinca hizalanir.
         k.press(&c, (60.0, 60.0));
         let clock = rect(&c.state.board.items[0]);
