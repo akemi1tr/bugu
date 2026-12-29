@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/akemi1tr/bugu/releases/latest"><b>⬇ Son sürümü indir</b></a>
+  <a href="https://github.com/akemi1tr/bugu/releases/latest/download/Bugu-Setup.exe"><b>⬇ Buğu'yu indir</b></a>
   &nbsp;·&nbsp; <a href="#kurulum">Kurulum</a>
   &nbsp;·&nbsp; <a href="#kısayollar">Kısayollar</a>
   &nbsp;·&nbsp; <a href="BENIOKU.txt">Bütün ayrıntılar</a>
@@ -85,17 +85,16 @@ nem, UV, yağış ve basınç.
 
 Windows 11 (64 bit) gerekir. Başka bir şey kurmana gerek yok.
 
-1. [Son sürümün](https://github.com/akemi1tr/bugu/releases/latest) altındaki **zip** dosyasını indir.
-2. Bir klasöre çıkar ve `bugu.exe`'ye çift tıkla.
-3. Windows "bilgisayarınızı korudu" derse: **Ek bilgi > Yine de çalıştır**. Program imzalı olmadığı için sorar.
+<p align="center"><img src="gorseller/kurulum.jpg" alt="Buğu'nun kurulum ekranı" width="520"></p>
 
-Bilgisayarla birlikte açılsın istersen: dock'ta boş bir yere sağ tık > **Windows ile başlat**.
+1. **[Bugu-Setup.exe](https://github.com/akemi1tr/bugu/releases/latest/download/Bugu-Setup.exe)** dosyasını indir ve aç.
+2. Windows "bilgisayarınızı korudu" derse: **Ek bilgi > Yine de çalıştır**. Program imzalı olmadığı için sorar.
+3. **Kur**'a bas. Yönetici izni istemez, Başlat menüsüne eklenir.
 
 **Güncelleme:** Buğu yeni sürümü kendisi indirir, ada haber verir. Tıklarsan hemen, tıklamazsan sonraki açılışta geçer;
-ayarların silinmez. İstemezsen: Ayarlar > Windows > **Kendini güncelle**. (v0.1.0 bunu bilmez, onu bir kez elle yenile.)
+ayarların silinmez. İstemezsen: Ayarlar > Windows > **Kendini güncelle**. (v0.1.0 bunu bilmez: kurulumu bir kez elle çalıştır.)
 
-**Kaldırma:** **Windows ile başlat** işaretini kaldır, Buğu'yu kapat, klasörünü sil. Ayarların ve notların
-da gitsin istersen `%APPDATA%\Bugu` klasörünü de sil.
+**Kaldırma:** Windows Ayarlar > Uygulamalar > **Buğu** > Kaldır. Ayarların ve notların istersen kalır.
 
 **Görev çubuğu geri gelmezse:** `gorev-cubugunu-geri-getir.bat` dosyasına çift tıkla.
 

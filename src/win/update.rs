@@ -13,7 +13,8 @@ pub const NOW: &str = env!("CARGO_PKG_VERSION");
 pub const PAGE: &str = "https://github.com/akemi1tr/bugu/releases/latest";
 const HOST: &str = "github.com";
 const FILES: &str = "/akemi1tr/bugu/releases/download/";
-const NAME: &str = "bugu.exe";
+/// Kurulum dosyasi ile program ayni exe'dir; adi degisince Buğu olur.
+const NAMES: [&str; 2] = ["Bugu-Setup.exe", "bugu.exe"];
 const LIMIT: usize = 60 << 20;
 
 type Version = (u32, u32, u32);
@@ -24,7 +25,10 @@ pub enum Out {
     Ready(String),
     /// Yeni surum var ama klasore yazilamiyor; elle indirilmeli
     Manual(String),
+    /// Yeni surum yok
     None,
+    /// Ulasilamadi ya da inen dosya bozuk; birazdan yeniden
+    Failed,
 }
 
 fn version(s: &str) -> Option<Version> {
@@ -50,7 +54,7 @@ fn read(src: &str) -> Option<Found> {
     let j = Json::parse(src)?;
     let version = j.get("tag_name").text()?.trim_start_matches('v').to_string();
     self::version(&version)?;
-    let a = j.get("assets").list().iter().find(|a| a.get("name").text() == Some(NAME))?;
+    let a = NAMES.iter().find_map(|n| j.get("assets").list().iter().find(|a| a.get("name").text() == Some(n)))?;
     let path = a.get("browser_download_url").text()?.strip_prefix("https://")?.strip_prefix(HOST)?;
     let sum = a.get("digest").text()?.strip_prefix("sha256:")?.to_lowercase();
     (path.starts_with(FILES) && !path.contains("..") && sum.len() == 64).then(|| Found { version, path: path.into(), sum })
@@ -80,7 +84,7 @@ fn waiting(exe: &Path) -> Vec<(String, PathBuf)> {
 }
 
 fn check(exe: &Path, now: &str) -> Out {
-    let Some(f) = net::get("desktop-widget", "api.github.com", "/repos/akemi1tr/bugu/releases/latest").ok().and_then(|s| read(&s)) else { return Out::None };
+    let Some(f) = net::get("desktop-widget", "api.github.com", "/repos/akemi1tr/bugu/releases/latest").ok().and_then(|s| read(&s)) else { return Out::Failed };
     if !newer(&f.version, now) {
         return Out::None;
     }
@@ -88,9 +92,9 @@ fn check(exe: &Path, now: &str) -> Out {
     if to.exists() {
         return Out::Ready(f.version);
     }
-    let Some(data) = net::fetch(HOST, &f.path, LIMIT) else { return Out::None };
+    let Some(data) = net::fetch(HOST, &f.path, LIMIT) else { return Out::Failed };
     if !data.starts_with(b"MZ") || sha256(&data).as_deref() != Some(&f.sum) {
-        return Out::None;
+        return Out::Failed;
     }
     // Yarim yazilan dosya hazir sayilmasin: once yan ada yazilir, diske inince adi degisir.
     let half = exe.with_file_name("bugu.inen");

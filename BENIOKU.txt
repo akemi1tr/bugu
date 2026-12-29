@@ -7,10 +7,11 @@ dosya rafı, pano geçmişi, yapay zeka, oyun modu, uygulama sesleri, şarkı
 sözleri, mikrofon uyarısı, ekrandan yazı ve renk alma.
 Windows dosyalarına dokunmaz. Kapatınca eski görünüm geri gelir.
 
-BAŞLATMA
-  Klasörü istediğin yere çıkar, bugu.exe'ye çift tıkla.
-  Program imzalı olmadığı için Windows ilk açılışta uyarabilir:
-  "Ek bilgi" > "Yine de çalıştır".
+KURMA
+  Bugu-Setup.exe'yi aç, Kur'a bas. Yönetici izni istemez. Program imzalı olmadığı için
+  Windows uyarabilir: "Ek bilgi" > "Yine de çalıştır".
+  Kaldırma: Windows Ayarlar > Uygulamalar > Buğu > Kaldır. Ayarların istersen kalır.
+  Pencere açmadan: Bugu-Setup.exe --kur --sessiz
 
 KAPATMA
   Dock'ta boş bir yere sağ tık > Buğu'yu kapat

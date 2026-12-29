@@ -22,6 +22,7 @@ pub mod pal;
 pub mod peek;
 pub mod quick;
 pub mod settings;
+pub mod setup;
 pub mod start;
 pub mod strip;
 pub mod verse;

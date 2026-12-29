@@ -104,6 +104,7 @@ pub fn register_class() {
             lpfnWndProc: Some(wndproc),
             hInstance: GetModuleHandleW(None).unwrap_or_default().into(),
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            hIcon: LoadIconW(Some(GetModuleHandleW(None).unwrap_or_default().into()), windows::core::PCWSTR(1 as *const u16)).unwrap_or_default(),
             lpszClassName: w!("BuguPencere"),
             ..Default::default()
         };

@@ -23,6 +23,7 @@ mod pointer;
 mod privacy;
 mod sampler;
 mod screens;
+mod setup;
 mod shelf;
 mod sky;
 mod status;
@@ -397,6 +398,10 @@ struct App {
 
 pub fn main() {
     let args: Vec<String> = std::env::args().collect();
+    let exe = std::env::current_exe().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
+    if let Some(install) = setup::wanted(&exe, &args[1.min(args.len())..]) {
+        return setup::main(install, &args[1..]);
+    }
     match args.get(1).map(String::as_str) {
         Some("--bekci") => return taskbar::guard(args.get(2).and_then(|p| p.parse().ok()).unwrap_or(0)),
         Some("--video") => {
@@ -409,13 +414,7 @@ pub fn main() {
             }
             return lens::main();
         }
-        Some("--geri-al") => {
-            genie::restore();
-            band::restore();
-            game::restore();
-            pointer::restore();
-            return taskbar::restore();
-        }
+        Some("--geri-al") => return taskbar::undo_all(),
         _ => {}
     }
     unsafe {
@@ -769,6 +768,7 @@ fn run() -> windows::core::Result<()> {
     app.later(T_VIDEO, 2500);
     app.later(T_UPDATE, UPDATE_FIRST);
     if update::tidy() {
+        setup::note_version();
         app.say(Toast::new("Buğu", format!("Güncellendim: {}", update::NOW), "Neler değişti, görmek için tıkla", Icon::Sparkle).on_click(Action::Open(update::PAGE.into())));
     }
     if app.config_lost {
@@ -2148,6 +2148,10 @@ impl App {
                 update::Out::Ready(v) => (v.clone(), Toast::new("Buğu", format!("Yeni sürüm hazır: {v}"), "Tıkla, yenileneyim. Yoksa sonraki açılışta", Icon::Down).on_click(Action::Renew)),
                 update::Out::Manual(v) => (v.clone(), Toast::new("Buğu", format!("Yeni sürüm var: {v}"), "Klasöre yazamadım, indirmek için tıkla", Icon::Down).on_click(Action::Open(update::PAGE.into()))),
                 update::Out::None => continue,
+                update::Out::Failed => {
+                    self.later(T_UPDATE, UPDATE_LATER);
+                    continue;
+                }
             };
             if v != self.told {
                 self.told = v;

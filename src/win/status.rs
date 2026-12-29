@@ -324,21 +324,22 @@ pub fn autostart() -> bool {
     unsafe { RegGetValueW(HKEY_CURRENT_USER, RUN, w!("Bugu"), RRF_RT_REG_SZ, None, None, None).0 == 0 }
 }
 
+/// Windows acilirken baslatilan exe
+pub fn autostart_path() -> Option<String> {
+    let (mut buf, mut n) = ([0u16; 1024], 2048u32);
+    let r = unsafe { RegGetValueW(HKEY_CURRENT_USER, RUN, w!("Bugu"), RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr() as *mut _), Some(&mut n)) };
+    (r.0 == 0).then(|| super::util::from_buf(&buf).trim_matches('"').to_string())
+}
+
 pub fn set_autostart(on: bool) {
-    unsafe {
-        if !on {
-            let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN, w!("Bugu"));
-            return;
-        }
-        let Ok(exe) = std::env::current_exe() else { return };
-        let v: Vec<u16> = format!("\"{}\"\0", exe.display()).encode_utf16().collect();
-        let _ = RegSetKeyValueW(
-            HKEY_CURRENT_USER,
-            RUN,
-            w!("Bugu"),
-            REG_SZ.0,
-            Some(v.as_ptr() as *const _),
-            (v.len() * 2) as u32,
-        );
+    if !on {
+        let _ = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN, w!("Bugu")) };
+    } else if let Ok(exe) = std::env::current_exe() {
+        set_autostart_to(&exe);
     }
+}
+
+pub fn set_autostart_to(exe: &std::path::Path) {
+    let v: Vec<u16> = format!("\"{}\"\0", exe.display()).encode_utf16().collect();
+    let _ = unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, RUN, w!("Bugu"), REG_SZ.0, Some(v.as_ptr() as *const _), (v.len() * 2) as u32) };
 }

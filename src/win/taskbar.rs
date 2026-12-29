@@ -128,6 +128,15 @@ pub fn shown_again(h: HWND) {
 }
 
 /// Ayri, kucuk bir islem: ana program olurse cubugu geri getirir.
+/// Windows'ta degistirdigimiz her seyi eski haline getirir.
+pub fn undo_all() {
+    super::genie::restore();
+    super::band::restore();
+    super::game::restore();
+    super::pointer::restore();
+    restore();
+}
+
 pub fn guard(pid: u32) {
     unsafe {
         if let Some(p) = Process::open(pid, PROCESS_SYNCHRONIZE) {
