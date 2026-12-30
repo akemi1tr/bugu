@@ -2535,7 +2535,7 @@ impl App {
         let now = Instant::now();
         let dt = now.duration_since(std::mem::replace(&mut self.played, now)).as_secs_f32();
         let mut next: Option<u32> = None;
-        if !self.hidden && !self.locked && idle() < 60_000 {
+        if !self.hidden && !self.locked && idle() < 20_000 {
             self.ctx.now = now;
             self.each(|w, ctx| {
                 if let Some(ms) = w.surf.plays(ctx).filter(|_| !w.away && !w.buried) {

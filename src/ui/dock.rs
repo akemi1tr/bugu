@@ -733,7 +733,7 @@ impl Surface for Dock {
         }
         let lights = ctx.cfg.flurry && self.bands[0].lively();
         match (Self::yard(ctx) && !self.pal.asleep(), Self::yard(ctx) || lights) {
-            (true, _) => Some(if self.pal.calm() { 50 } else { 28 }),
+            (true, _) => Some(if self.pal.calm() { 66 } else { 28 }),
             (_, true) => Some(66),
             _ => None,
         }

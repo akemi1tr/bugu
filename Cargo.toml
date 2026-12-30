@@ -1,6 +1,6 @@
 [package]
 name = "bugu"
-version = "0.1.3"
+version = "0.1.4"
 edition = "2021"
 description = "Windows 11 icin hafif cam masaustu: dock, ada ve ust bar"
 

@@ -1,7 +1,7 @@
 **Yenilikler**
-- **Küçük ekranlar:** Başlat menüsü, arama, pano ve hava durumu ekrana göre küçülür. %125 ölçekli laptoplarda artık ekranı kaplamaz.
-- **Ada:** Açıkken fare tekerleğiyle sekmeler arasında geçilir. Kapalıyken tekerlek yine sesi değiştirir.
-- **Şarkı sözleri:** Asıl şarkıyı dinlerken remix'in sözleri gelmez, remix dinlerken de asıl şarkınınki. Doğrusu yoksa yanlışı gösterilmez.
+- **Çok daha az işlemci:** Arkada bir şey kıpırdamıyorken cam ekranı çok daha seyrek okur; okuma yükü yaklaşık dörtte birine indi. Fareye ya da klavyeye dokununca hemen hızlanır.
+- **Video izlerken:** Bilgisayara dokunmuyorsan cam daha seyrek yenilenir, kaydırırken yine akıcıdır.
+- **Penguen ve ışıklar:** 20 saniye dokunmazsan dinlenir, dokununca devam eder.
 
 **v0.1.1 ve sonrasını kullanıyorsan** bir şey yapma, kendiliğinden gelir. **v0.1.0 kullanıyorsan** Buğu'yu kapat, kurulumu bir kez elle çalıştır.
 

@@ -640,7 +640,7 @@ impl Surface for Island {
     }
 
     fn plays(&self, ctx: &Ctx) -> Option<u32> {
-        (ctx.cfg.flurry && self.band.lively()).then_some(50)
+        (ctx.cfg.flurry && self.band.lively()).then_some(66)
     }
     fn play(&mut self, ctx: &Ctx, dt: f32) {
         let r = self.panel(ctx);

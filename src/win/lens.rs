@@ -52,12 +52,35 @@ const SHRINK: Duration = Duration::from_secs(20);
 const REST: Duration = Duration::from_secs(8);
 /// Kutuphane actigi her pencerede biraz bellek unutur: bu kadar pencereden sonra okuyucu tazelenir.
 const MANY: usize = 60;
-/// Arkada durmadan bir sey oynuyorsa (video) bu kadar suren ilk tepkiden sonra otuz kare yeter.
 /// Hareketli duvar kagidi bu arayla okunur.
-const CALM: Duration = Duration::from_millis(110);
+const CALM: Duration = Duration::from_millis(200);
+/// Arkada durmadan bir sey oynuyorsa (video) bu kadar suren ilk tepkiden sonra otuz kare yeter.
 const RUSH: Duration = Duration::from_millis(1200);
 const STEADY: Duration = Duration::from_millis(33);
 const SLOW: Duration = Duration::from_millis(50);
+/// Kullanici bu suredir bir seye dokunmadiysa cam seyrek yenilenir; dokundugu an hizlanir.
+const HANDS: u32 = 1500;
+/// Dokunulmadan oynayan video
+const WATCH: Duration = Duration::from_millis(83);
+/// Ne dokunan ne kipirdayan var
+const STILL: Duration = Duration::from_millis(300);
+
+/// Bir sonraki okumaya kadar ne beklensin? `moving`: arka kac suredir araliksiz degisiyor, None = degismedi.
+/// `touched`: kullanici az once bir seye dokundu. `was`: onceki bekleme.
+fn pace(moving: Option<Duration>, touched: bool, was: Duration, battery: bool) -> Duration {
+    let most = match (battery, touched) {
+        (true, true) => SLOW_BATTERY,
+        (false, true) => SLOW,
+        _ => STILL,
+    };
+    match moving {
+        Some(t) if t <= RUSH => FAST,
+        Some(_) if touched => STEADY,
+        Some(_) => WATCH,
+        None => (was * 5 / 4).min(most),
+    }
+}
+
 /// Pildeyken
 const SLOW_BATTERY: Duration = Duration::from_millis(150);
 
@@ -609,15 +632,25 @@ fn run(link: &Link) -> Option<()> {
             } else if wait > STEADY {
                 since = None;
             }
-            let long = since.is_some_and(|t| t.elapsed() > RUSH);
-            wait = if any { if long { STEADY } else { FAST } } else { (wait * 5 / 4).min(if battery { SLOW_BATTERY } else { SLOW }) };
-            let left = wait.max(start.elapsed() * SHARE).saturating_sub(start.elapsed());
-            let s = link.0.lock().unwrap();
-            if s.order == o {
-                let (s, late) = link.1.wait_timeout(s, left).unwrap();
+            let touched = super::idle() < HANDS;
+            wait = pace(since.filter(|_| any).map(|t| t.elapsed()), touched, wait, battery);
+            let until = start + wait.max(start.elapsed() * SHARE);
+            // Uzun beklerken arada elin farede olup olmadigina bakilir; bakmak bedavaya yakindir.
+            loop {
+                let s = link.0.lock().unwrap();
+                let left = until.saturating_duration_since(Instant::now());
+                if s.order != o || left.is_zero() {
+                    break;
+                }
+                let (s, late) = link.1.wait_timeout(s, left.min(SLOW)).unwrap();
                 drop(s);
                 if !late.timed_out() {
                     (wait, since) = (FAST, None);
+                    break;
+                }
+                if !touched && super::idle() < HANDS {
+                    wait = FAST;
+                    break;
                 }
             }
         }
@@ -632,6 +665,17 @@ mod tests {
     fn bos_goruntu_taninir() {
         let px = |black: usize| -> Vec<u8> { (0..100).flat_map(|n| if n < black { [0, 0, 0, 255] } else { [15, 15, 15, 255] }).collect() };
         assert!(hollow(&px(100)) && hollow(&px(60)) && !hollow(&px(40)) && !hollow(&px(0)), "koyu sayfa (15,15,15) bos degildir");
+    }
+
+    #[test]
+    fn dokunulmayinca_seyrek_okunur() {
+        let ms = Duration::from_millis;
+        assert_eq!(pace(Some(ms(100)), false, STILL, false), FAST, "ilk tepki hep hizli");
+        assert_eq!((pace(Some(ms(5000)), true, FAST, false), pace(Some(ms(5000)), false, FAST, false)), (STEADY, WATCH));
+        let rest = |touched| (0..40).fold(FAST, |w, _| pace(None, touched, w, false));
+        assert_eq!((rest(true), rest(false)), (SLOW, STILL));
+        // Bundan seyrek okunan buyutec once eski goruntusunu verir.
+        assert!(STILL < ms(400));
     }
 
     #[test]
