@@ -1,9 +1,13 @@
+use std::ffi::OsString;
+use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
 use windows::core::{HSTRING, PCWSTR, PWSTR};
 use windows::Wdk::System::Threading::*;
 use windows::Win32::Foundation::*;
+use windows::Win32::Security::{TOKEN_DUPLICATE, TOKEN_QUERY};
 use windows::Win32::Storage::FileSystem::*;
 use windows::Win32::System::Com::CoTaskMemFree;
+use windows::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -57,6 +61,49 @@ pub fn data_dir() -> PathBuf {
     let d = base.join("Bugu");
     let _ = std::fs::create_dir_all(&d);
     d
+}
+
+/// Ortam degiskenlerini Windows'taki guncel hallerine getirir. Acilan programlar bizimkileri
+/// alir; yenilenmezse Bugu acildiktan sonra silinen ya da degisen degerler onlara eski haliyle gider.
+pub fn fresh_env() {
+    let Some(new) = user_env() else { return };
+    // Once yazilir, sonra silinir: baska is parcaciklari APPDATA gibi degerleri hep bulur.
+    for (k, v) in &new {
+        if std::env::var_os(k).as_ref() != Some(v) {
+            std::env::set_var(k, v);
+        }
+    }
+    for (k, _) in std::env::vars_os() {
+        // "=C:" gibi gizli olanlar Windows'undur.
+        if !k.to_string_lossy().starts_with('=') && !new.iter().any(|(n, _)| n.eq_ignore_ascii_case(&k)) {
+            std::env::remove_var(&k);
+        }
+    }
+}
+
+/// Bu kullanicinin yeni acilan bir programa verilecek degiskenleri.
+fn user_env() -> Option<Vec<(OsString, OsString)>> {
+    unsafe {
+        let mut token = HANDLE::default();
+        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE, &mut token).ok()?;
+        let mut block = std::ptr::null_mut();
+        let ok = CreateEnvironmentBlock(&mut block, Some(token), false);
+        let _ = CloseHandle(token);
+        ok.ok()?;
+        let mut v = Vec::new();
+        let mut p = block as *const u16;
+        // Her satir sifirla biter; bos satir sondur.
+        while *p != 0 {
+            let n = (0..).take_while(|i| *p.add(*i) != 0).count();
+            let line = std::slice::from_raw_parts(p, n);
+            if let Some(i) = line.iter().position(|c| *c == b'=' as u16).filter(|i| *i > 0) {
+                v.push((OsString::from_wide(&line[..i]), OsString::from_wide(&line[i + 1..])));
+            }
+            p = p.add(n + 1);
+        }
+        let _ = DestroyEnvironmentBlock(block);
+        (!v.is_empty()).then_some(v)
+    }
 }
 
 pub fn file_name(path: &str) -> String {
@@ -190,5 +237,21 @@ pub fn map_file(path: &str) -> Option<&'static [u8]> {
         let _ = CloseHandle(map);
         // Esleme program kapanana kadar durur.
         (!view.Value.is_null()).then(|| std::slice::from_raw_parts(view.Value as *const u8, size as usize))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn eski_degiskenler_acilan_programa_gitmez() {
+        let path = user_env().unwrap().into_iter().find(|(k, _)| k.eq_ignore_ascii_case("PATH")).unwrap().1;
+        std::env::set_var("BUGU_ESKI_DENEME", "http://127.0.0.1:1");
+        std::env::set_var("PATH", "eski");
+        fresh_env();
+        assert_eq!(std::env::var_os("BUGU_ESKI_DENEME"), None);
+        assert_eq!(std::env::var_os("PATH"), Some(path));
+        assert!(std::env::var_os("APPDATA").is_some());
     }
 }

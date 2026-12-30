@@ -197,6 +197,7 @@ pub fn open(target: String, args: String) {
 /// `verb`: "open" ya da yonetici icin "runas"
 pub fn run(verb: &'static str, target: String, args: String) {
     std::thread::spawn(move || unsafe {
+        fresh_env();
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
         let (v, t, a) = (HSTRING::from(verb), HSTRING::from(target.as_str()), HSTRING::from(args.as_str()));
         // Program kendi klasorunde baslar; kimisi dosyalarini orada arar.

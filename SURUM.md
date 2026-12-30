@@ -1,7 +1,5 @@
-**Yenilikler**
-- **Çok daha az işlemci:** Arkada bir şey kıpırdamıyorken cam ekranı çok daha seyrek okur; okuma yükü yaklaşık dörtte birine indi. Fareye ya da klavyeye dokununca hemen hızlanır.
-- **Video izlerken:** Bilgisayara dokunmuyorsan cam daha seyrek yenilenir, kaydırırken yine akıcıdır.
-- **Penguen ve ışıklar:** 20 saniye dokunmazsan dinlenir, dokununca devam eder.
+**Düzeltme**
+- **Programlar güncel ayarlarla açılır:** Buğu açıkken Windows'ta bir ortam değişkeni (PATH gibi) değişir ya da silinirse, Buğu'dan açılan programlar eski değeri alıyordu. Artık yeni değeri alırlar, Buğu'yu kapatıp açmak gerekmez.
 
 **v0.1.1 ve sonrasını kullanıyorsan** bir şey yapma, kendiliğinden gelir. **v0.1.0 kullanıyorsan** Buğu'yu kapat, kurulumu bir kez elle çalıştır.
 
