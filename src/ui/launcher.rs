@@ -6,7 +6,7 @@ use super::{mark, panel_glass, Button, Key, Surface, PAD};
 use crate::calc::{self, Answer};
 use crate::gfx::{Canvas, Rect, Rgba, WHITE};
 use crate::icons::Icon;
-use crate::state::{Action, Ctx, Entry};
+use crate::state::{Action, Ctx, Entry, FileHit};
 use crate::text::Weight;
 
 const W: f32 = 560.0;
@@ -21,6 +21,8 @@ pub struct Launcher {
     /// Yazilan bir hesapsa sonucu; ilk satirda durur.
     sum: Option<Answer>,
     found: Vec<Entry>,
+    /// Uygulamalardan sonra gelen dosyalar
+    files: Vec<FileHit>,
     sel: usize,
     asked: Vec<String>,
     /// Yazi kutusunda fareyle seciliyor
@@ -89,7 +91,7 @@ pub fn search(all: &[Entry], query: &str, max: usize) -> Vec<Entry> {
 
 impl Launcher {
     pub fn new(ctx: &Ctx) -> Self {
-        let mut l = Self { query: Field::new(60), max: MAX + 1, sum: None, found: Vec::new(), sel: 0, asked: Vec::new(), held: false, flow: None };
+        let mut l = Self { query: Field::new(60), max: MAX + 1, sum: None, found: Vec::new(), files: Vec::new(), sel: 0, asked: Vec::new(), held: false, flow: None };
         l.refresh(ctx);
         l
     }
@@ -99,12 +101,23 @@ impl Launcher {
     }
     fn refresh(&mut self, ctx: &Ctx) {
         self.sum = calc::answer(self.query.text());
-        self.found = search(&ctx.state.entries, self.query.text(), MAX.min(self.max - 1) - self.sum.is_some() as usize);
+        let room = MAX.min(self.max - 1) - self.sum.is_some() as usize;
+        self.found = search(&ctx.state.entries, self.query.text(), room);
+        // Yeni sonuclar gelene kadar eskilerden yazilana hala uyanlar durur; liste titremez.
+        let q = fold(self.words());
+        let fits = |h: &&FileHit| {
+            let n = fold(&h.name);
+            !q.is_empty() && q.split(|c: char| !c.is_alphanumeric()).all(|w| n.contains(w)) && !self.found.iter().any(|e| fold(&e.name) == n)
+        };
+        self.files = ctx.state.files.iter().filter(fits).cloned().collect();
+        // Ikisi de varsa uygulamalar listenin hepsini doldurmaz.
+        self.found.truncate(room - self.files.len().min(room / 2));
+        self.files.truncate(room - self.found.len());
         self.sel = self.sel.min(self.rows().saturating_sub(1));
     }
     /// Son satir her zaman "dosyalarda ara".
     fn rows(&self) -> usize {
-        self.sum.is_some() as usize + self.found.len() + !self.words().is_empty() as usize
+        self.sum.is_some() as usize + self.found.len() + self.files.len() + !self.words().is_empty() as usize
     }
     /// Yazilanin basindaki ve sonundaki bosluklar atilmis hali
     fn words(&self) -> &str {
@@ -134,15 +147,22 @@ impl Launcher {
             Some(_) => n - 1,
             None => n,
         };
+        if let Some(h) = n.checked_sub(self.found.len()).and_then(|n| self.files.get(n)) {
+            return Some(Action::Launch(h.path.clone()));
+        }
         match self.found.get(n) {
             Some(e) => Some(Action::Launch(e.target.clone())),
-            None if n == self.found.len() && !self.words().is_empty() => Some(Action::FindFiles(self.words().to_string())),
+            None if n == self.found.len() + self.files.len() && !self.words().is_empty() => Some(Action::FindFiles(self.words().to_string())),
             None => None,
         }
     }
     /// Bu satirin sag tik menusu.
     pub fn menu(&self, n: usize) -> Option<Action> {
-        let e = self.found.get(n.checked_sub(self.sum.is_some() as usize)?)?;
+        let n = n.checked_sub(self.sum.is_some() as usize)?;
+        if let Some(h) = n.checked_sub(self.found.len()).and_then(|n| self.files.get(n)) {
+            return Some(Action::EntryMenu(h.name.clone(), h.path.clone()));
+        }
+        let e = self.found.get(n)?;
         Some(Action::EntryMenu(e.name.clone(), e.target.clone()))
     }
     /// Yazi kutusuna basildiysa imlec oraya gelir, surukledikce secer.
@@ -158,6 +178,7 @@ impl Launcher {
             .found
             .iter()
             .map(|e| e.target.clone())
+            .chain(self.files.iter().map(|h| h.path.clone()))
             .filter(|t| !ctx.state.entry_icons.contains_key(t) && !self.asked.contains(t))
             .collect();
         self.asked.extend(need.iter().cloned());
@@ -244,6 +265,8 @@ impl Surface for Launcher {
                     if let Typed::Copy(t, _) = t {
                         return Some(Action::Clip(t));
                     }
+                    // Simgeleri de o ister.
+                    return Some(Action::SeekFiles(self.words().to_string()));
                 }
             },
         }
@@ -274,7 +297,7 @@ impl Launcher {
         let x = r.x + 54.0;
         let k = Ink { size: 18.0, weight: Weight::SemiBold, col: WHITE, accent: ctx.cfg.accent, focus: true };
         if self.query.is_empty() {
-            hint(c, &k, "Uygulama ara ya da hesapla…", x, y, r.w - 80.0);
+            hint(c, &k, "Uygulama ya da dosya ara, hesapla…", x, y, r.w - 80.0);
         } else {
             self.query.paint(c, &k, x, y, r.w - 84.0);
         }
@@ -291,7 +314,10 @@ impl Launcher {
         for n in 0..self.rows() {
             let id = match self.found.get(n.wrapping_sub(self.sum.is_some() as usize)) {
                 Some(e) => mark(&e.target),
-                None => n.min(1) as u64 + (n >= self.found.len()) as u64,
+                None => match n.checked_sub(self.sum.is_some() as usize + self.found.len()).and_then(|n| self.files.get(n)) {
+                    Some(h) => mark(&h.path),
+                    None => n.min(1) as u64 + (n >= self.found.len()) as u64,
+                },
             };
             alive.push(id);
             let (a, dy) = flow.as_mut().map_or((1.0, 0.0), |f| f.row(id, n));
@@ -329,14 +355,21 @@ impl Launcher {
                 }
                 return;
             }
-            match self.found.get(n - self.sum.is_some() as usize) {
+            let n = n - self.sum.is_some() as usize;
+            if let Some(h) = n.checked_sub(self.found.len()).and_then(|n| self.files.get(n)) {
+                super::app_icon(c, ctx.state.entry_icons.get(&h.path), ctx.state.no_icon.contains(&h.path), i);
+                c.label_fit(&h.name, q.x + 50.0, q.cy() - 8.0, 14.5, Weight::SemiBold, ink, q.w - 100.0);
+                c.label_fit(&h.place, q.x + 50.0, q.cy() + 10.0, 11.5, Weight::Medium, WHITE.a(0.62), q.w - 100.0);
+                return;
+            }
+            match self.found.get(n) {
                 Some(e) => {
                     super::app_icon(c, ctx.state.entry_icons.get(&e.target), ctx.state.no_icon.contains(&e.target), i);
                     c.label_fit(&e.name, q.x + 50.0, q.cy(), 15.0, Weight::SemiBold, ink, q.w - 100.0);
                 }
                 None => {
                     c.icon(Icon::Files, (i.cx(), i.cy()), 20.0, WHITE.a(0.7));
-                    let s = format!("Dosyalarda ara: {}", self.words());
+                    let s = format!("Dosya Gezgini'nde ara: {}", self.words());
                     c.label_fit(&s, q.x + 50.0, q.cy(), 14.0, Weight::Medium, ink.a(0.85), q.w - 100.0);
                 }
             }
@@ -379,5 +412,25 @@ mod tests {
         assert_eq!(search(&a, "st", 5)[0].name, "Stream Deck");
         // Bos arama yalnizca kullanilmislari onerir.
         assert_eq!(search(&a, " ", 5).len(), 1);
+    }
+
+    #[test]
+    fn dosyalar_uygulamalardan_sonra_gelir() {
+        let mut c = Ctx::empty((1920.0, 1080.0));
+        c.state.entries = all().into();
+        let mut l = Launcher::new(&c);
+        assert_eq!(l.key(&c, Key::Char('d')), Some(Action::SeekFiles("d".into())));
+        "is".chars().for_each(|k| drop(l.key(&c, Key::Char(k))));
+        let hit = |n: &str| FileHit { name: n.into(), place: "Belgeler".into(), path: format!("C:\\{n}") };
+        c.state.files = vec![hit("dis-hekimi.pdf"), hit("baska.txt"), hit("Diş.png")];
+        l.changed(&c);
+        assert_eq!(l.rows(), 4, "uygulama, uyan iki dosya ve Gezgin satiri");
+        assert_eq!(l.open(0), Some(Action::Launch("Discord".into())));
+        assert_eq!(l.open(2), Some(Action::Launch("C:\\Diş.png".into())));
+        assert_eq!(l.menu(1), Some(Action::EntryMenu("dis-hekimi.pdf".into(), "C:\\dis-hekimi.pdf".into())));
+        assert_eq!(l.open(3), Some(Action::FindFiles("dis".into())));
+        c.state.files = (0..20).map(|n| hit(&format!("dis{n}"))).collect();
+        l.changed(&c);
+        assert_eq!((l.rows(), l.found.len()), (MAX + 1, 1), "liste tasmaz");
     }
 }

@@ -131,6 +131,11 @@ SAYAÇ VE ODAK
   Odak: 25 dakika çalış, 5 dakika mola, böyle döner. Süreleri ayardan değişir.
   Süre bitince ada haber verir ve kısa bir zil çalar.
 
+ARAMA
+  Başlat menüsünde ya da Ctrl + Boşluk'ta yaz: uygulamalar, altında dosya ve klasörler.
+  Enter açar, sağ tık yerini gösterir. Dosyalar Windows'un kendi dizininden gelir; bir
+  klasör orada yoksa Windows Ayarlar > Gizlilik ve güvenlik > Windows'ta arama'dan ekle.
+
 HESAP MAKİNESİ
   Arama kutusuna (Ctrl + Boşluk) işlemi yaz: 250*18, 1.200/3, 450 + %20.
   Sonuç altında çıkar, Enter'a basınca kopyalanır.

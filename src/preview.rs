@@ -713,6 +713,15 @@ mod tests {
             stamp(&mut m, &c, p.as_mut(), &mut text);
             cut(&m, b, name);
         }
+        // Aramada dosyalar
+        let hit = |n: &str, p: &str| FileHit { name: n.into(), place: p.into(), path: n.into() };
+        c.state.files = vec![hit("Tatil planı.docx", "Belgeler"), hit("Tatil 2026", "Resimler"), hit("tatil-butce.xlsx", "Belgeler › Hesap")];
+        (0..3).for_each(|n| drop(c.state.entry_icons.insert(c.state.files[n].path.clone(), c.state.apps[n].icon.clone().unwrap())));
+        let mut m = bg.clone();
+        let mut p = ui::panel(Panel::Start, &c);
+        "tatil".chars().for_each(|k| drop(p.key(&c, ui::Key::Char(k))));
+        stamp(&mut m, &c, p.as_mut(), &mut text);
+        cut(&m, p.bounds(&c), "arama-dosya");
         let mut m = bg.clone();
         let mut i = ui::island::Island::new(&c);
         i.force_open(&c, 0);

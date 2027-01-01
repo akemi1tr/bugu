@@ -6,6 +6,7 @@ mod band;
 mod clip;
 mod desk;
 mod game;
+mod files;
 mod gear;
 mod genie;
 mod grab;
@@ -126,6 +127,7 @@ const M_CLIP: u32 = WM_APP + 35;
 /// Kullanim gecmisi hazir
 const M_HIST: u32 = WM_APP + 36;
 const M_UPDATE: u32 = WM_APP + 37;
+const M_FILES: u32 = WM_APP + 38;
 
 const T_CLOCK: usize = 1;
 const T_MEDIA: usize = 2;
@@ -391,6 +393,8 @@ struct App {
     /// Hazir duzenden onceki widget'lar
     old_board: Vec<Widget>,
     update: (Sender<update::Out>, Receiver<update::Out>),
+    /// Arama kutusu acikken dosya arayan
+    files: Option<files::Finder>,
     /// Haberi verilmis yeni surum
     told: String,
     quit: bool,
@@ -727,6 +731,7 @@ fn run() -> windows::core::Result<()> {
         arrow: None,
         old_board: Vec::new(),
         update: std::sync::mpsc::channel(),
+        files: None,
         told: String::new(),
         quit: false,
     };
@@ -2021,11 +2026,13 @@ impl App {
             return;
         }
         let desk = desk::is(front);
+        let over: Vec<HWND> = self.wins.iter().filter(|w| w.widget.is_none()).map(|w| w.hwnd).collect();
+        let after = if desk { window::lowest(&over) } else { None };
         for w in self.wins.iter_mut().filter(|w| w.widget.is_some()) {
             if !desk {
-                w.raise(false);
+                w.raise(false, None);
             } else if !w.raised && desk::above(w.hwnd) {
-                w.raise(true);
+                w.raise(true, after);
             }
         }
     }
@@ -2140,6 +2147,19 @@ impl App {
         }
         self.later(T_UPDATE, UPDATE_EVERY);
         update::start(Target::new(self.core), M_UPDATE, self.update.0.clone());
+    }
+
+    fn files_came(&mut self) {
+        let Some((_, v)) = self.files.as_ref().and_then(|f| f.rx.try_iter().last()) else { return };
+        self.ctx.state.files = v;
+        self.changed();
+        self.want_icons();
+    }
+
+    /// Yeni gorunen satirlarin simgeleri
+    fn want_icons(&mut self) {
+        let need: Vec<Action> = self.wins.iter_mut().filter_map(|w| w.surf.needs(&self.ctx)).collect();
+        need.into_iter().for_each(|a| self.act(a));
     }
 
     fn update_came(&mut self) {
@@ -3478,6 +3498,7 @@ impl App {
                 self.later(T_GEAR, GEAR_WAIT);
             }
             M_PRIVACY => self.privacy_changed(),
+            M_FILES => self.files_came(),
             M_UPDATE => self.update_came(),
             M_WORDS => self.song_came(),
             M_READ => self.read_came(),
@@ -3724,6 +3745,8 @@ impl App {
 
     /// Panel tamamen kapandi: ona ait her seyi bellekten at.
     fn panel_gone(&mut self) {
+        self.files = None;
+        self.ctx.state.files = Vec::new();
         self.sampler = None;
         self.ctx.state.hist = None;
         self.ctx.state.clip_big = None;
@@ -3928,6 +3951,11 @@ impl App {
                 launch(&t);
                 self.scan_in(1500);
                 worker::count_use(&t);
+            }
+            Action::SeekFiles(q) => {
+                let (ui_, msg) = (Target::new(self.core), M_FILES);
+                self.files.get_or_insert_with(|| files::start(ui_, msg)).ask(&q);
+                self.want_icons();
             }
             Action::FindFiles(q) => {
                 self.close_panel();
@@ -4689,20 +4717,29 @@ impl App {
     /// Baslat menusunde ya da aramada bir uygulamaya sag tiklandi.
     fn entry_menu(&mut self, name: &str, target: &str) {
         let path = apps::real_path(target);
-        let pin = apps::pin_entry(name, target);
+        // Aramadan gelen dosya: kaldirilacak bir uygulama degildir, yeri her zaman bellidir.
+        let file = target.get(1..3) == Some(":\\") && !self.ctx.state.entries.iter().any(|e| e.target == target);
+        let runs = !file || target.to_lowercase().ends_with(".exe") || target.to_lowercase().ends_with(".lnk");
+        let pin = apps::pin_entry(name, target).filter(|_| runs);
         let pins = self.ctx.cfg.pins.iter().flatten();
         let old = pin.as_ref().and_then(|n| pins.clone().find(|p| p.key == n.key)).map(|p| p.key.clone());
         let mut m = Menu::new();
         m.item(1, "Aç", false);
-        if path.is_some() {
+        if path.is_some() && runs {
             m.item(2, "Yönetici olarak aç", false);
+        }
+        if path.is_some() || file {
             m.item(3, "Dosya konumunu aç", false);
         }
-        m.line();
+        if !file || pin.is_some() {
+            m.line();
+        }
         if pin.is_some() {
             m.item(4, if old.is_some() { "Dock'tan kaldır" } else { "Dock'a sabitle" }, false);
         }
-        m.item(5, "Kaldır (Windows ayarları açılır)", false);
+        if !file {
+            m.item(5, "Kaldır (Windows ayarları açılır)", false);
+        }
         self.show_menu(m, MenuFor::Entry(name.into(), target.into()));
     }
 
@@ -4719,7 +4756,7 @@ impl App {
             }
             3 => {
                 self.close_panel();
-                reveal(&path.unwrap_or_default());
+                reveal(&path.unwrap_or_else(|| target.into()));
             }
             4 => match (old, pin) {
                 (Some(k), _) => self.pin(|v| v.retain(|p| p.key != k)),

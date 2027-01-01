@@ -604,7 +604,18 @@ pub struct Entry {
     pub uses: u32,
 }
 
+/// Aramada bulunan dosya ya da klasor
+#[derive(Clone, Debug, PartialEq)]
+pub struct FileHit {
+    pub name: String,
+    /// Durdugu klasor, okunur halde
+    pub place: String,
+    pub path: String,
+}
+
 pub struct State {
+    /// Son dosya aramasinin sonuclari
+    pub files: Vec<FileHit>,
     /// Oturumu acan kisinin gorunen adi
     pub user: String,
     pub apps: Vec<App>,
@@ -717,6 +728,7 @@ impl State {
 impl Default for State {
     fn default() -> Self {
         Self {
+            files: Vec::new(),
             user: String::new(),
             apps: Vec::new(),
             active_name: String::new(),
@@ -903,6 +915,8 @@ pub enum Action {
     Launch(String),
     /// Bilgisayarda dosya ara.
     FindFiles(String),
+    /// Yazilan her harfte: Windows'un dizininde ara
+    SeekFiles(String),
     /// Bu hedeflerin simgesi gerekli.
     NeedIcons(Vec<String>),
     SetVolume(f32),

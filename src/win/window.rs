@@ -178,6 +178,23 @@ impl Drop for Dib {
     }
 }
 
+/// `all` icinde hep ustte duranlarin en arkadaki. Onun arkasina konan pencere de ustte kalir.
+pub fn lowest(all: &[HWND]) -> Option<HWND> {
+    unsafe extern "system" fn each(h: HWND, l: LPARAM) -> windows::core::BOOL {
+        let (all, last) = &mut *(l.0 as *mut (&[HWND], Option<HWND>));
+        if all.contains(&h) && GetWindowLongPtrW(h, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0 {
+            *last = Some(h);
+        }
+        true.into()
+    }
+    // Windows pencereleri onden arkaya sayar.
+    let mut v: (&[HWND], Option<HWND>) = (all, None);
+    unsafe {
+        let _ = EnumWindows(Some(each), LPARAM(&mut v as *mut _ as isize));
+    }
+    v.1
+}
+
 /// Alttaki ve ustteki parcalar bu kadar uzaktan suzulur.
 const FROM_LOW: f32 = 70.0;
 const FROM_TOP: f32 = -50.0;
@@ -467,7 +484,8 @@ impl Win {
     }
 
     /// "Masaustunu goster" (Win+D) masaustunu pencerelerin onune alir; widget'lar altinda kalmasin.
-    pub fn raise(&mut self, on: bool) {
+    /// `after`: bizim ustte duran pencerelerin en alttaki; widget onun da altinda kalir, adayi ortmez.
+    pub fn raise(&mut self, on: bool, after: Option<HWND>) {
         if self.widget.is_none() || self.raised == on {
             return;
         }
@@ -475,7 +493,7 @@ impl Win {
         unsafe {
             let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
             if on {
-                let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, flags);
+                let _ = SetWindowPos(self.hwnd, Some(after.unwrap_or(HWND_TOPMOST)), 0, 0, 0, 0, flags);
             } else {
                 let _ = SetWindowPos(self.hwnd, Some(HWND_NOTOPMOST), 0, 0, 0, 0, flags);
                 let _ = SetWindowPos(self.hwnd, Some(HWND_BOTTOM), 0, 0, 0, 0, flags);
@@ -536,6 +554,28 @@ impl Drop for Win {
                 super::shelf::refuse(self.hwnd);
             }
             let _ = DestroyWindow(self.hwnd);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Gorunmeyen pencerelerle: one alinan widget adanin arkasinda, siradan pencerelerin onunde kalir.
+    #[test]
+    fn one_alinan_widget_adayi_ortmez() {
+        register_class();
+        let make = |ex| create(ex, (0, 0)).unwrap();
+        let (strip, island, widget) = (make(WS_EX_TOPMOST), make(WS_EX_TOPMOST), make(WS_EX_TOOLWINDOW));
+        let all = [island, strip, widget];
+        assert_eq!(lowest(&[widget]), None);
+        let after = lowest(&all).unwrap();
+        unsafe {
+            SetWindowPos(widget, Some(after), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE).unwrap();
+            assert!(GetWindowLongPtrW(widget, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0, "masaustunun onunde");
+            assert_eq!(lowest(&all), Some(widget), "ikisinin de arkasinda");
+            all.iter().for_each(|h| drop(DestroyWindow(*h)));
         }
     }
 }
