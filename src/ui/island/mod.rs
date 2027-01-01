@@ -392,7 +392,7 @@ impl Island {
                 x = 40.0;
                 // Sozler yalnizca ada acikken gorunur; kapaliyken sarkinin adi durur.
                 let max = if tight { 160.0 } else { 230.0 };
-                let w = c.label_fit(&m.title, r.x + x, cy - 0.5, 13.5, Weight::SemiBold, WHITE, max);
+                let w = c.own(|c| c.label_fit(&m.title, r.x + x, cy - 0.5, 13.5, Weight::SemiBold, WHITE, max));
                 x += w;
                 if !m.artist.is_empty() && w < max - 30.0 {
                     let s = format!(" · {}", m.artist);

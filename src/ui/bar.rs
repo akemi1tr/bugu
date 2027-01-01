@@ -100,7 +100,7 @@ impl Surface for Active {
         if self.show.x < 0.01 {
             return;
         }
-        let l = c.text.line_fit(&self.name, 13.5 * c.s, Weight::SemiBold, 200.0 * c.s);
+        let l = c.own(|c| c.text.line_fit(&self.name, 13.5 * c.s, Weight::SemiBold, 200.0 * c.s));
         if !self.measured {
             let w = 12.0 + 18.0 + 8.0 + l.width / c.s + 14.0;
             if self.width.x == 0.0 {

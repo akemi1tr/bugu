@@ -175,7 +175,7 @@ impl Page for Music {
         art(c, m, cover, 14.0);
         let x = r.x + LEFT;
         let w = r.w - LEFT - 14.0;
-        c.label_fit(&m.title, x, r.y + 24.0, 16.0, Weight::Bold, WHITE, w - 30.0);
+        c.own(|c| c.label_fit(&m.title, x, r.y + 24.0, 16.0, Weight::Bold, WHITE, w - 30.0));
         let k = words_at(r);
         if hot == Some(LYRICS) {
             c.fill(Rect::new(k.0 - 14.0, k.1 - 14.0, 28.0, 28.0), 14.0, WHITE.a(0.15));

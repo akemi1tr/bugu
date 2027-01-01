@@ -215,7 +215,7 @@ impl Calendar {
         if let Some(Hit::Day(n)) = hot {
             let (d, off) = date::grid(self.at.0, self.at.1)[n];
             let (y, m) = date::shift(self.at.0, self.at.1, off as i32);
-            let name = date::DAYS[date::weekday(y, m, d) as usize];
+            let name = date::day(date::weekday(y, m, d) as usize);
             let mut plans = Self::plans(ctx, y, m, d).filter(|_| off == 0);
             if let Some(t) = plans.next() {
                 let more = match plans.count() {
@@ -253,7 +253,7 @@ impl Calendar {
             }
             match self.found(ctx).get(n) {
                 Some(p) => {
-                    c.label_fit(&p.city.name, q.x + 12.0, q.cy() - 7.0, 13.0, Weight::SemiBold, WHITE, q.w - 24.0);
+                    c.own(|c| c.label_fit(&p.city.name, q.x + 12.0, q.cy() - 7.0, 13.0, Weight::SemiBold, WHITE, q.w - 24.0));
                     c.label_fit(&p.area, q.x + 12.0, q.cy() + 9.0, 11.0, Weight::Medium, WHITE.a(0.55), q.w - 24.0);
                 }
                 None => {
@@ -288,7 +288,7 @@ impl Calendar {
         let x = q.x + 52.0 + t.width / c.s + 12.0;
         let room = q.x + q.w - 30.0 - x;
         c.label_fit(describe(w.code), x, q.cy() - 8.0, 14.0, Weight::SemiBold, WHITE, room);
-        c.label_fit(&city.name, x, q.cy() + 10.0, 12.0, Weight::Medium, WHITE.a(0.62), room);
+        c.own(|c| c.label_fit(&city.name, x, q.cy() + 10.0, 12.0, Weight::Medium, WHITE.a(0.62), room));
         c.icon(Icon::Pencil, (q.x + q.w - 15.0, q.cy()), 14.0, WHITE.a(if over { 0.9 } else { 0.4 }));
         let info = format!("Hissedilen {}   Nem %{}   Rüzgâr {} km/sa", degrees(w.feels), w.humidity, w.wind.round() as i32);
         center(c, &info, r.cx(), q.y + q.h + 17.0, 11.5, Weight::Medium, WHITE.a(0.66));
@@ -298,7 +298,7 @@ impl Calendar {
         let y = q.y + q.h + 32.0;
         for (i, d) in w.days.iter().take(n).enumerate() {
             let x = r.x + IN + (i as f32 + 0.5) * cw;
-            let name = if i == 0 { "Bugün" } else { date::SHORT[d.weekday as usize % 7] };
+            let name = if i == 0 { "Bugün" } else { date::short(d.weekday as usize) };
             center(c, name, x, y + 8.0, 11.0, Weight::SemiBold, WHITE.a(if i == 0 { 0.95 } else { 0.62 }));
             let (icon, col) = look(d.code, true);
             c.sky(icon, (x, y + 28.0), 21.0, col);
@@ -452,7 +452,7 @@ impl Surface for Calendar {
             c.fill(q, 15.0, WHITE.a(if hot == Some(h) { 0.18 } else { 0.08 }));
             c.icon(icon, (q.cx(), q.cy()), 13.0, WHITE.a(0.9));
         }
-        for (n, d) in date::SHORT.iter().enumerate() {
+        for (n, d) in (0..7).map(date::short).enumerate() {
             let q = Self::cell(r, n);
             center(c, d, q.cx(), r.y + NAMES + 6.0, 10.5, Weight::SemiBold, WHITE.a(0.42));
         }

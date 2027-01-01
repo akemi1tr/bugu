@@ -286,9 +286,10 @@ pub fn main(install_: bool, args: &[String]) {
 
 fn show(mode: Mode, on: [bool; 2], dir: Option<PathBuf>) -> Option<()> {
     window::register_class();
+    crate::lang::set(chosen());
     let hwnd = window::create(WS_EX_LAYERED | WS_EX_APPWINDOW, (0, 0)).ok()?;
     let (s, at) = unsafe {
-        let _ = SetWindowTextW(hwnd, if mode == Mode::Remove { w!("Buğu'yu kaldır") } else { w!("Buğu Kurulumu") });
+        let _ = SetWindowTextW(hwnd, &HSTRING::from(&*crate::lang::tr(if mode == Mode::Remove { "Buğu'yu kaldır" } else { "Buğu Kurulumu" })));
         let s = (GetDpiForWindow(hwnd) as f32 / 96.0).max(0.5);
         let mut r = RECT::default();
         let _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut r as *mut _ as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));

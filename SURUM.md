@@ -1,6 +1,8 @@
 **Yenilikler**
-- **Arama artık dosyaları da bulur:** Başlat menüsünde ya da Ctrl + Boşluk'ta yaz; uygulamaların altında dosyalar, klasörler ve kurulumsuz programlar yerleriyle çıkar. Enter açar, sağ tık yerini gösterir. Sonuçlar Windows'un kendi arama dizininden gelir, internete bir şey gitmez.
-- **Ada hep önde:** Masaüstüne dönünce gün yazısı ve diğer widget'lar artık açık adanın üstüne binmez.
+- **Azərbaycanca:** Ayarlar > Görünüm > Dil. Menüler, paneller, widget'lar, bildirimler, tarihler ve bayramlar Azerbaycan Türkçesi olur. Hatırlatmalar da Azerice yazılabilir: `sabah 09:00 iclas`, `hər cümə axşamı 10:00`.
+- Windows'un dili Azericeyse Buğu ilk kurulumda kendiliğinden öyle açılır.
+
+**Azərbaycanca:** Buğu artıq Azərbaycan dilindədir. Ayarlar > Görünüm > Dil bölməsindən seç. Səhv ya da qəribə söz görsən, yaz, düzəldək.
 
 **v0.1.1 ve sonrasını kullanıyorsan** bir şey yapma, kendiliğinden gelir. **v0.1.0 kullanıyorsan** Buğu'yu kapat, kurulumu bir kez elle çalıştır.
 

@@ -261,7 +261,6 @@ fn more(r: Rect) -> Rect {
     Rect::new(r.x + r.w - 52.0, r.y + 54.0, 38.0, 36.0)
 }
 
-const DAY_NAMES: [&str; 7] = ["PAZARTESİ", "SALI", "ÇARŞAMBA", "PERŞEMBE", "CUMA", "CUMARTESİ", "PAZAR"];
 /// Harf arasi, harf boyuna gore
 const SPACE: f32 = 0.44;
 
@@ -288,6 +287,10 @@ fn letter(c: char) -> (f32, Strokes) {
         'İ' => (0.0, &[I, &[(0.0, -0.26), (0.0, -0.255)]]),
         'L' => (0.82, &[&[(0.0, 0.0), (0.0, 1.0), (0.82, 1.0)]]),
         'M' => (1.12, &[&[(0.0, 1.0), (0.0, 0.0), (0.56, 0.62), (1.12, 0.0), (1.12, 1.0)]]),
+        'N' => (0.98, &[&[(0.0, 1.0), (0.0, 0.0), (0.98, 1.0), (0.98, 0.0)]]),
+        'X' => (0.98, &[&[(0.0, 0.0), (0.98, 1.0)], &[(0.98, 0.0), (0.0, 1.0)]]),
+        'Ə' => (0.96, &[&[(0.0, 0.0), (0.72, 0.0), (0.89, 0.07), (0.96, 0.24), (0.96, 0.76), (0.89, 0.93), (0.72, 1.0), (0.24, 1.0), (0.07, 0.93), (0.0, 0.76), (0.0, 0.5), (0.96, 0.5)]]),
+        'Ü' => (0.98, &[&[(0.0, 0.0), (0.0, 0.76), (0.07, 0.93), (0.24, 1.0), (0.74, 1.0), (0.91, 0.93), (0.98, 0.76), (0.98, 0.0)], &[(0.3, -0.26), (0.3, -0.255)], &[(0.68, -0.26), (0.68, -0.255)]]),
         'P' => (0.95, &[BOWL]),
         'R' => (0.98, &[BOWL, &[(0.56, 0.56), (0.98, 1.0)]]),
         'S' => (0.96, &[S]),
@@ -359,7 +362,7 @@ impl Card {
                 let step = (r.w - 20.0) / days.len().max(1) as f32;
                 for (n, d) in days.into_iter().enumerate() {
                     let x = r.x + 10.0 + (n as f32 + 0.5) * step;
-                    center(c, date::SHORT[d.weekday as usize % 7], x, r.y + 91.0, 11.5, Weight::SemiBold, WHITE.a(0.66));
+                    center(c, date::short(d.weekday as usize), x, r.y + 91.0, 11.5, Weight::SemiBold, WHITE.a(0.66));
                     let (i, k) = weather::look(d.code, true);
                     c.sky(i, (x, r.y + 112.0), 20.0, k);
                     center(c, &weather::degrees(d.hi), x, r.y + 133.0, 12.5, Weight::Bold, WHITE);
@@ -391,7 +394,7 @@ impl Card {
                 };
                 art(c, m, Rect::new(r.x + 12.0, r.y + 12.0, 88.0, 88.0), 14.0);
                 let (x, w) = (r.x + 112.0, r.w - 124.0);
-                c.label_fit(&m.title, x, r.y + 24.0, 14.5, Weight::Bold, WHITE, w);
+                c.own(|c| c.label_fit(&m.title, x, r.y + 24.0, 14.5, Weight::Bold, WHITE, w));
                 c.label_fit(&m.artist, x, r.y + 43.0, 12.5, Weight::Medium, WHITE.a(0.68), w);
                 for (n, i) in [Icon::Prev, if m.playing { Icon::Pause } else { Icon::Play }, Icon::Next].into_iter().enumerate() {
                     let p = song_button(r, n);
@@ -416,7 +419,7 @@ impl Card {
                 c.draw(&l, r.x + r.w - 18.0 - l.width / c.s, r.y + 23.0, WHITE.a(0.55));
                 let step = (r.w - 20.0) / 7.0;
                 let at = |n: usize| r.x + 10.0 + (n as f32 + 0.5) * step;
-                for (n, d) in date::SHORT.iter().enumerate() {
+                for (n, d) in (0..7).map(date::short).enumerate() {
                     center(c, d, at(n), r.y + 48.0, 11.0, Weight::SemiBold, WHITE.a(0.5));
                 }
                 for (n, (d, off)) in date::grid(y, t.month).into_iter().enumerate() {
@@ -503,7 +506,7 @@ impl Card {
             }
             Kind::Day => {
                 let t = &s.clock;
-                let name = DAY_NAMES[t.monday() as usize];
+                let name = &upper(date::day(t.monday() as usize));
                 let units: f32 = name.chars().map(|l| letter(l).0 + SPACE).sum::<f32>() - SPACE;
                 let h = (52.0f32).min((r.w - 24.0) / units);
                 let (x, y) = (r.cx() - units * h / 2.0, r.y + 20.0);
@@ -544,7 +547,7 @@ impl Card {
                         super::verse::stage(c, r, v, n, pos, self.turn.x.clamp(0.0, 1.0), &look);
                     }
                     (None, Some(m)) => {
-                        put(c, &m.title, r.y + 48.0, 25.0, Weight::Bold, 0.95);
+                        c.own(|c| put(c, &m.title, r.y + 48.0, 25.0, Weight::Bold, 0.95));
                         put(c, &m.artist, r.y + 80.0, 15.0, Weight::SemiBold, 0.62);
                     }
                     // Sarki yokken masaustu temiz kalsin.
@@ -933,7 +936,7 @@ mod tests {
         c.state.board.water = 3;
         assert_eq!(tap(&c, drop_at(r, 2)), Some(Action::SetWater(2)));
         assert_eq!(tap(&c, drop_at(r, 5)), Some(Action::SetWater(6)));
-        assert!(DAY_NAMES.iter().all(|n| n.chars().all(|l| !letter(l).1.is_empty())), "her harfin cizimi var");
+        assert!(date::DAYS.iter().chain(&date::DAYS_AZ).all(|n| upper(n).chars().all(|l| l == ' ' || !letter(l).1.is_empty())), "her harfin cizimi var");
         assert_eq!((speed(2048), speed(3 << 20)), ("2 KB/sn".into(), "3,0 MB/sn".into()));
     }
 

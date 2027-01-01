@@ -474,7 +474,7 @@ pub fn main() {
     pointer::restore();
     if !matches!(ok, Ok(Ok(()))) {
         let m = format!("Buğu beklenmedik şekilde kapandı. Görev çubuğun geri getirildi.\n\nAyrıntı: {}", data_dir().join("hata.txt").display());
-        unsafe { MessageBoxW(None, &HSTRING::from(m), w!("Buğu"), MB_ICONERROR) };
+        unsafe { MessageBoxW(None, &HSTRING::from(&*crate::lang::tr(&m)), w!("Buğu"), MB_ICONERROR) };
     } else if RENEW.load(std::sync::atomic::Ordering::Relaxed) && !update::renew() {
         // Yerine konamadi; en azindan bu surum geri gelsin.
         if let Ok(exe) = std::env::current_exe() {
@@ -488,8 +488,9 @@ static RENEW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new
 
 fn already_running() {
     unsafe {
-        let t = w!("Buğu zaten çalışıyor. Kapatılsın mı?");
-        if MessageBoxW(None, t, w!("Buğu"), MB_YESNO | MB_ICONQUESTION) == IDYES {
+        crate::lang::set(util::chosen());
+        let t = HSTRING::from(&*crate::lang::tr("Buğu zaten çalışıyor. Kapatılsın mı?"));
+        if MessageBoxW(None, &t, w!("Buğu"), MB_YESNO | MB_ICONQUESTION) == IDYES {
             if let Ok(h) = FindWindowW(w!("BuguPencere"), w!("BuguMerkez")) {
                 let _ = PostMessageW(Some(h), M_QUIT, WPARAM(0), LPARAM(0));
             }
@@ -589,6 +590,11 @@ fn run() -> windows::core::Result<()> {
         },
     };
     let mut cfg = Config::parse(&src);
+    // Ilk acilista Windows'un dili Azericeyse Buğu da oyle baslar.
+    if src.is_empty() {
+        cfg.lang = util::language();
+    }
+    crate::lang::set(cfg.lang);
     if cfg.pins.is_none() {
         cfg.pins = Some(apps::import_pins());
         if !config_lost {
@@ -1213,6 +1219,7 @@ impl App {
     fn apply(&mut self, c: Config, shown: Look) {
         let old = self.ctx.cfg.clone();
         self.ctx.cfg = c;
+        crate::lang::set(self.ctx.cfg.lang);
         let to = Look::of(&self.ctx.cfg);
         if to != shown {
             let mut t = Spring::new(0.0, 0.45, 0.0);
@@ -1742,7 +1749,7 @@ impl App {
             return;
         }
         let s = &mut self.ctx.state;
-        let sky = s.weather.as_ref().map(|w| format!("  ·  {} {}", weather::degrees(w.temp), weather::describe(w.code).to_lowercase()));
+        let sky = s.weather.as_ref().map(|w| format!("  ·  {} {}", weather::degrees(w.temp), crate::lang::tr(weather::describe(w.code)).to_lowercase()));
         s.hello = Some(format!("{}{}", s.clock.hello(), sky.unwrap_or_default()));
         self.later(T_HELLO, HELLO_MS);
         self.changed();

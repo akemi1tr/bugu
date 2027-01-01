@@ -166,7 +166,7 @@ impl Surface for Card {
                     x += 21.0;
                 }
                 let room = q.x + q.w - x - if hot.is_some() { 30.0 } else { 9.0 };
-                c.label_fit(&w.title, x, q.y + 14.0, 12.0, Weight::SemiBold, WHITE.a(0.92), room);
+                c.own(|c| c.label_fit(&w.title, x, q.y + 14.0, 12.0, Weight::SemiBold, WHITE.a(0.92), room));
                 if let Some((_, on)) = hot {
                     let k = Self::close(q);
                     c.fill(k, 10.5, if on { Rgba(255, 95, 105, 0.95) } else { WHITE.a(0.14) });

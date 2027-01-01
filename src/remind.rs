@@ -66,10 +66,10 @@ fn stem(w: &str) -> &str {
 /// "akşam 8:30" 20:30'dur.
 fn evening(part: &str, m: u16) -> u16 {
     match part {
-        "akşam" | "aksam" | "akşama" if (4 * 60..12 * 60).contains(&m) => m + 720,
-        "gece" if (9 * 60..12 * 60).contains(&m) => m + 720,
-        "gece" if (720..780).contains(&m) => m - 720,
-        "öğlen" | "öğleden" | "ikindi" if (60..6 * 60).contains(&m) => m + 720,
+        "akşam" | "aksam" | "akşama" | "axşam" if (4 * 60..12 * 60).contains(&m) => m + 720,
+        "gece" | "gecə" if (9 * 60..12 * 60).contains(&m) => m + 720,
+        "gece" | "gecə" if (720..780).contains(&m) => m - 720,
+        "öğlen" | "öğleden" | "ikindi" | "günorta" if (60..6 * 60).contains(&m) => m + 720,
         _ => m,
     }
 }
@@ -127,7 +127,7 @@ fn find_clock(text: &str) -> Option<(u16, usize, usize)> {
 
 fn month(w: &str) -> Option<u8> {
     let w = low(w);
-    date::MONTHS.iter().position(|m| low(m) == stem(&w)).map(|n| n as u8 + 1)
+    [date::MONTHS, date::MONTHS_AZ].iter().find_map(|t| t.iter().position(|m| low(m) == stem(&w))).map(|n| n as u8 + 1)
 }
 
 fn day_of(w: &str) -> Option<u8> {
@@ -135,8 +135,52 @@ fn day_of(w: &str) -> Option<u8> {
     date::DAYS.iter().position(|d| low(d) == stem(&w)).map(|n| n as u8)
 }
 
+/// Azericede gun adlari iki kelime olabilir ve "sabah" yarin demektir: zaman kelimeleri Turkcesine cevrilir.
+/// Geri kalan yaziya dokunulmaz.
+fn plain(text: &str) -> String {
+    if !crate::lang::az() {
+        return text.into();
+    }
+    let w: Vec<&str> = text.split_whitespace().collect();
+    let (mut out, mut n): (Vec<&str>, usize) = (Vec::new(), 0);
+    while n < w.len() {
+        let (a, b) = (low(w[n]), w.get(n + 1).map(|b| low(b)).unwrap_or_default());
+        let two = match (stem(&a), stem(&b)) {
+            ("bazar", "ertəsi") => "pazartesi",
+            ("çərşənbə", "axşamı") => "salı",
+            ("cümə", "axşamı") => "perşembe",
+            ("bu", "gün") => "bugün",
+            ("həftə", "içi") => "hafta içi",
+            ("həftə", "sonu") => "hafta sonu",
+            _ => "",
+        };
+        if !two.is_empty() {
+            out.push(two);
+            n += 2;
+            continue;
+        }
+        out.push(match stem(&a) {
+            "çərşənbə" => "çarşamba",
+            "cümə" => "cuma",
+            "şənbə" => "cumartesi",
+            "bazar" => "pazar",
+            "sabah" => "yarın",
+            "hər" => "her",
+            "axşam" => "akşam",
+            "gecə" => "gece",
+            "günorta" => "öğlen",
+            "dəq" | "dəqiqə" => "dk",
+            "yarım" => "yarım",
+            _ => w[n],
+        });
+        n += 1;
+    }
+    out.join(" ")
+}
+
 /// Yinelenen gunler: "her pazartesi", "salı günleri", "hafta içi".
 fn week(text: &str) -> u8 {
+    let text = &plain(text);
     let w: Vec<String> = text.split_whitespace().map(low).collect();
     let has = |a: &str, b: &[&str]| w.windows(2).any(|p| p[0] == a && b.contains(&stem(&p[1])));
     let named = w.windows(2).any(|p| p[0] == "her" && day_of(&p[1]).is_some()) || w.iter().any(|k| matches!(stem(k), "günleri" | "gunleri"));
@@ -228,13 +272,15 @@ pub fn due(w: When, last: i64, now: i64, year: i32) -> bool {
 
 /// Kaydederken goreli gunleri tarihe cevirir: "yarın 09:00 toplantı" -> "28 Aralık 09:00 toplantı".
 /// Boylece not ertesi gun okundugunda da dogru gunu gosterir. Saat yoksa yaziya dokunulmaz.
-pub fn fix_day(text: &str, c: &Clock) -> String {
+pub fn fix_day(own: &str, c: &Clock) -> String {
+    let text = plain(own);
+    let text = text.as_str();
     if let Some(t) = after(text, c) {
         return t;
     }
     let Some((minute, ..)) = find_time(text) else { return text.into() };
     if find_date(text).is_some() || week(text) != 0 {
-        return text.into();
+        return own.into();
     }
     let today = c.monday() as i64;
     for w in text.split_whitespace() {
@@ -253,7 +299,7 @@ pub fn fix_day(text: &str, c: &Clock) -> String {
         let at = w.as_ptr() as usize - text.as_ptr() as usize;
         return format!("{}{} {}{}", &text[..at], d, date::month(m), &text[at + w.len()..]);
     }
-    text.into()
+    own.into()
 }
 
 /// Bugunden `n` gun sonrasi: (gun, ay)
@@ -304,9 +350,9 @@ pub fn label(w: When) -> String {
             0 => t,
             WORKDAYS => format!("Hafta içi {t}"),
             WEEKEND => format!("Hafta sonu {t}"),
-            k if k.count_ones() == 1 => format!("Her {} {t}", date::DAYS[k.trailing_zeros() as usize]),
+            k if k.count_ones() == 1 => format!("Her {} {t}", date::day(k.trailing_zeros() as usize)),
             k => {
-                let v: Vec<&str> = (0..7).filter(|n| k >> n & 1 == 1).map(|n| date::SHORT[n]).collect();
+                let v: Vec<&str> = (0..7).filter(|n| k >> n & 1 == 1).map(date::short).collect();
                 format!("{} {t}", v.join(", "))
             }
         },
@@ -443,5 +489,24 @@ mod tests {
         assert_eq!(days(1970, 1, 1), 0);
         assert_eq!(days(2000, 3, 1), 11017);
         assert_eq!(days(2026, 12, 27) - days(2025, 12, 27), 365);
+    }
+
+    #[test]
+    fn azerice_yazilan_zamani_anlar() {
+        crate::lang::set(crate::lang::AZ);
+        assert_eq!(fix_day("sabah 09:00 iclas", &NOW), "28 Dekabr 09:00 iclas");
+        assert_eq!(fix_day("bazar ertəsi 10:00 həkim", &NOW), "28 Dekabr 10:00 həkim");
+        assert_eq!(fix_day("çərşənbə axşamı 10:00 həkim", &NOW), "29 Dekabr 10:00 həkim");
+        assert_eq!(fix_day("çərşənbə 10:00 həkim", &NOW), "30 Dekabr 10:00 həkim");
+        assert_eq!(fix_day("10 dəq sonra çayı söndür", &NOW), "17:40 çayı söndür");
+        // Yinelenenler yazildigi gibi durur.
+        let t = "hər cümə axşamı 09:00 hesabat";
+        assert_eq!((fix_day(t, &NOW).as_str(), find(t).unwrap().week), (t, 1 << 3));
+        assert_eq!(find("hər bazar 11:00 zəng").unwrap().week, 1 << 6);
+        assert_eq!(find("28 Dekabr 14:30 diş həkimi").unwrap().date, Some((28, 12)));
+        assert_eq!(m("axşam 8:30 film"), Some(20 * 60 + 30));
+        assert_eq!(label(find(t).unwrap()), "Her Cümə axşamı 09:00");
+        crate::lang::set(0);
+        assert_eq!(fix_day("sabah 09:00 koşu", &NOW), "sabah 09:00 koşu", "Turkcede sabah gunun vaktidir");
     }
 }

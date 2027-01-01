@@ -196,7 +196,7 @@ impl Start {
         }
         let i = Rect::new(q.cx() - ICON / 2.0, q.y + 9.0, ICON, ICON);
         super::app_icon(c, icon, none, i);
-        let lines = c.text.wrap(name, 11.5 * c.s, Weight::SemiBold, (q.w - 12.0) * c.s, 2);
+        let lines = c.own(|c| c.text.wrap(name, 11.5 * c.s, Weight::SemiBold, (q.w - 12.0) * c.s, 2));
         for (k, l) in lines.iter().enumerate() {
             c.draw(l, q.cx() - l.width / c.s / 2.0, q.y + 58.0 + k as f32 * 13.0, WHITE.a(if on { 1.0 } else { 0.86 }));
         }
@@ -263,7 +263,7 @@ impl Start {
         let max = Self::button(r, 0).x - x - 10.0;
         match hint {
             Some(t) => c.label_fit(&t, x, cy, 13.0, Weight::SemiBold, WHITE.a(0.75), max),
-            None => c.label_fit(user, x, cy, 14.0, Weight::SemiBold, WHITE.a(0.94), max),
+            None => c.own(|c| c.label_fit(user, x, cy, 14.0, Weight::SemiBold, WHITE.a(0.94), max)),
         };
     }
 }

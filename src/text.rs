@@ -48,6 +48,8 @@ pub struct Glyph {
 pub struct Placed {
     face: u16,
     id: u16,
+    /// Ters cevrilmis harf: yazi tipinde olmayan "ə", "e"den yapilir
+    turned: bool,
     pub x: f32,
 }
 
@@ -67,10 +69,13 @@ pub struct Text {
     load: LoadFont,
     shape: ShapeContext,
     scale: ScaleContext,
-    cache: HashMap<(u16, u16, u32, u8), Glyph>,
+    cache: HashMap<(u16, u16, bool, u32, u8), Glyph>,
+    /// Kullanicinin kendi yazisi ciziliyor: cevrilmez
+    pub own: bool,
 }
 
 const MAX_GLYPHS: usize = 1500;
+const SCHWA: [char; 2] = ['ə', 'Ə'];
 
 impl Text {
     pub fn new(fallback_files: &[&str], load: LoadFont) -> Self {
@@ -86,6 +91,7 @@ impl Text {
             shape: ShapeContext::with_max_entries(4),
             scale: ScaleContext::with_max_entries(4),
             cache: HashMap::new(),
+            own: false,
         }
     }
 
@@ -103,7 +109,8 @@ impl Text {
     /// Bu harfi iceren ilk yazi tipi. Yedekler ancak gerekince yuklenir.
     fn pick(&mut self, c: char, weight: Weight) -> u16 {
         let main = weight as u16;
-        if c.is_ascii() || self.faces[main as usize].get().charmap().map(c) != 0 {
+        // "ə" ve "Ə" ayni yazi tipinin harflerinden yapilir.
+        if c.is_ascii() || SCHWA.contains(&c) || self.faces[main as usize].get().charmap().map(c) != 0 {
             return main;
         }
         for i in 0..self.fallbacks.len() {
@@ -120,8 +127,17 @@ impl Text {
         main
     }
 
+    fn say<'a>(&self, s: &'a str) -> std::borrow::Cow<'a, str> {
+        if self.own { s.into() } else { crate::lang::tr(s) }
+    }
+
     /// `size` fiziksel piksel cinsindendir.
     pub fn line(&mut self, s: &str, size: f32, weight: Weight) -> Line {
+        let s = self.say(s);
+        self.raw(&s, size, weight)
+    }
+
+    fn raw(&mut self, s: &str, size: f32, weight: Weight) -> Line {
         let mut out = Line { size, ..Default::default() };
         let mut runs: Vec<(u16, String)> = Vec::new();
         for c in s.chars().filter(|c| !c.is_control() && !matches!(*c, '\u{fe0f}' | '\u{200e}' | '\u{200f}')) {
@@ -136,6 +152,12 @@ impl Text {
             }
         }
         for (f, text) in runs {
+            // Yazi tipindeki "e" ve buyutulmus "e"; cizerken ters cevrilir.
+            let turned: Vec<usize> = if f < 3 { text.char_indices().filter(|c| SCHWA.contains(&c.1)).map(|c| c.0).collect() } else { Vec::new() };
+            if !turned.is_empty() {
+                self.schwa(&mut out, &text, f, size);
+                continue;
+            }
             let Some(font) = self.face(f) else { continue };
             let rtl = text.chars().any(|c| matches!(c as u32, 0x590..=0x8ff | 0xfb1d..=0xfdff | 0xfe70..=0xfeff));
             let arabic = text.chars().any(|c| matches!(c as u32, 0x600..=0x6ff | 0x750..=0x77f));
@@ -148,7 +170,7 @@ impl Text {
             shaper.add_str(&text);
             let mut place = |c: &swash::shape::cluster::GlyphCluster| {
                 for g in c.glyphs {
-                    out.glyphs.push(Placed { face: f, id: g.id, x: out.width + g.x });
+                    out.glyphs.push(Placed { face: f, id: g.id, turned: false, x: out.width + g.x });
                     out.width += g.advance;
                 }
             };
@@ -156,7 +178,7 @@ impl Text {
                 let mut clusters: Vec<Vec<swash::shape::cluster::Glyph>> = Vec::new();
                 shaper.shape_with(|c| clusters.push(c.glyphs.to_vec()));
                 for g in clusters.into_iter().rev().flatten() {
-                    out.glyphs.push(Placed { face: f, id: g.id, x: out.width + g.x });
+                    out.glyphs.push(Placed { face: f, id: g.id, turned: false, x: out.width + g.x });
                     out.width += g.advance;
                 }
             } else {
@@ -166,41 +188,66 @@ impl Text {
         out
     }
 
+    /// Icinde "ə" gecen parca: aradaki yazilar olagan dizilir, "ə" ters "e"dir. Buyugu de ayni harftir, buyuk harf boyunda.
+    fn schwa(&mut self, out: &mut Line, text: &str, face: u16, size: f32) {
+        let weight = [Weight::Medium, Weight::SemiBold, Weight::Bold][face as usize];
+        let add = |out: &mut Line, l: Line, turned: bool| {
+            out.glyphs.extend(l.glyphs.iter().map(|g| Placed { x: out.width + g.x, turned, ..*g }));
+            out.width += l.width;
+        };
+        for part in text.split_inclusive(SCHWA) {
+            let end = part.chars().last().filter(|c| SCHWA.contains(c));
+            let body = part.trim_end_matches(SCHWA);
+            if !body.is_empty() {
+                let l = self.raw(body, size, weight);
+                add(out, l, false);
+            }
+            if let Some(c) = end {
+                let mut l = self.raw(if c == 'ə' { "e" } else { "E" }, size, weight);
+                // Ters donunce sol ve sag bosluk yer degistirir; harf kutusunun ortasina gore doner.
+                l.glyphs.iter_mut().for_each(|g| g.x = 0.0);
+                add(out, l, true);
+            }
+        }
+    }
+
     /// Sigmiyorsa sonuna "…" koyar.
     pub fn line_fit(&mut self, s: &str, size: f32, weight: Weight, max: f32) -> Line {
-        let full = self.line(s, size, weight);
+        let s = &*self.say(s);
+        let full = self.raw(s, size, weight);
         if full.width <= max {
             return full;
         }
-        let dots = self.line("…", size, weight).width;
+        let dots = self.raw("…", size, weight).width;
         let chars: Vec<char> = s.chars().collect();
         let (mut lo, mut hi) = (0usize, chars.len());
         while lo < hi {
             let mid = (lo + hi).div_ceil(2);
             let part: String = chars[..mid].iter().collect();
-            if self.line(part.trim_end(), size, weight).width + dots <= max {
+            if self.raw(part.trim_end(), size, weight).width + dots <= max {
                 lo = mid;
             } else {
                 hi = mid - 1;
             }
         }
         let part: String = chars[..lo].iter().collect();
-        self.line(&format!("{}…", part.trim_end()), size, weight)
+        self.raw(&format!("{}…", part.trim_end()), size, weight)
     }
 
     /// Kelimelerden bolerek satirlara dizer; en fazla `max_lines` satir, kalani "…".
     pub fn wrap(&mut self, s: &str, size: f32, weight: Weight, max: f32, max_lines: usize) -> Vec<Line> {
         let mut out = Vec::new();
+        let s = self.say(s);
         let mut rest = s.trim_end();
         while !rest.is_empty() && out.len() + 1 < max_lines {
-            if self.line(rest, size, weight).width <= max {
+            if self.raw(rest, size, weight).width <= max {
                 break;
             }
             // Sigan en uzun parca; mumkunse son bosluktan bol.
             let mut end = 0;
             for (i, c) in rest.char_indices() {
                 let e = i + c.len_utf8();
-                if self.line(&rest[..e], size, weight).width > max && end > 0 {
+                if self.raw(&rest[..e], size, weight).width > max && end > 0 {
                     break;
                 }
                 end = e;
@@ -209,11 +256,14 @@ impl Text {
                 break;
             }
             let cut = rest[..end].rfind(' ').filter(|c| *c > 0).unwrap_or(end);
-            out.push(self.line(rest[..cut].trim_end(), size, weight));
+            out.push(self.raw(rest[..cut].trim_end(), size, weight));
             rest = rest[cut..].trim_start();
         }
         if !rest.is_empty() || out.is_empty() {
-            out.push(self.line_fit(rest, size, weight, max));
+            let own = std::mem::replace(&mut self.own, true);
+            let l = self.line_fit(rest, size, weight, max);
+            self.own = own;
+            out.push(l);
         }
         out
     }
@@ -224,7 +274,7 @@ impl Text {
         let mut at = 0;
         loop {
             let rest = &s[at..];
-            if self.line(rest.trim_end(), size, weight).width <= max {
+            if self.raw(rest.trim_end(), size, weight).width <= max {
                 out.push((at, s.len()));
                 return out;
             }
@@ -232,7 +282,7 @@ impl Text {
             let (mut lo, mut hi) = (0, ends.len() - 1);
             while lo < hi {
                 let mid = (lo + hi).div_ceil(2);
-                if self.line(rest[..ends[mid]].trim_end(), size, weight).width <= max { lo = mid } else { hi = mid - 1 }
+                if self.raw(rest[..ends[mid]].trim_end(), size, weight).width <= max { lo = mid } else { hi = mid - 1 }
             }
             let end = ends[lo];
             let cut = match rest[end..].starts_with(' ') || rest[..end].ends_with(' ') {
@@ -246,10 +296,11 @@ impl Text {
 
     /// Rakamlari esit genislikte dizer; saat ve sure ziplamasin diye.
     pub fn line_tabular(&mut self, s: &str, size: f32, weight: Weight) -> Line {
-        let cell = ('0'..='9').map(|c| self.line(&c.to_string(), size, weight).width).fold(0.0, f32::max);
+        let cell = ('0'..='9').map(|c| self.raw(&c.to_string(), size, weight).width).fold(0.0, f32::max);
         let mut out = Line { size, ..Default::default() };
+        let s = self.say(s);
         for c in s.chars() {
-            let l = self.line(&c.to_string(), size, weight);
+            let l = self.raw(&c.to_string(), size, weight);
             let (adv, off) = if c.is_ascii_digit() { (cell, (cell - l.width) / 2.0) } else { (l.width, 0.0) };
             out.glyphs.extend(l.glyphs.iter().map(|g| Placed { x: out.width + off + g.x, ..*g }));
             out.width += adv;
@@ -258,17 +309,26 @@ impl Text {
     }
 
     pub fn glyph(&mut self, g: &Placed, size: f32, frac: u8) -> Option<&Glyph> {
-        let key = (g.face, g.id, size.to_bits(), frac);
+        let key = (g.face, g.id, g.turned, size.to_bits(), frac);
         if !self.cache.contains_key(&key) {
             if self.cache.len() >= MAX_GLYPHS {
                 self.cache.clear();
             }
             let font = self.face(g.face)?;
+            let (wide, tall) = (font.glyph_metrics(&[]).scale(size).advance_width(g.id), font.metrics(&[]).scale(size));
+            let big = font.charmap().map('E') == g.id;
+            // Buyuk "Ə" de ters kucuk "e"dir; buyuk harf boyuna gerilir.
+            let id = if g.turned { font.charmap().map('e') } else { g.id };
+            let own = font.glyph_metrics(&[]).scale(size).advance_width(id);
             let mut scaler = self.scale.builder(font).size(size).hint(false).build();
+            let high = if big { tall.cap_height } else { tall.x_height };
+            let (sx, sy) = if big { (wide.max(own) / own, tall.cap_height / tall.x_height) } else { (1.0, 1.0) };
+            let turn = swash::zeno::Transform::new(-sx, 0.0, 0.0, -sy, own * sx + (wide - own * sx) / 2.0, high);
             let img = Render::new(&[Source::Outline])
                 .format(Format::Alpha)
+                .transform(g.turned.then_some(turn))
                 .offset(swash::zeno::Vector::new(frac as f32 / 4.0, 0.0))
-                .render(&mut scaler, g.id);
+                .render(&mut scaler, id);
             let glyph = match img {
                 Some(i) => Glyph {
                     left: i.placement.left,
@@ -331,5 +391,24 @@ mod tests {
             assert_ne!(t.faces[0].get().charmap().map(c), 0, "{c}");
         }
         assert_eq!(t.pick('漢', Weight::Medium), 0); // yedek yoksa ana yazi tipine duser
+    }
+
+    #[test]
+    fn e_ters_donup_schwa_olur() {
+        let mut t = text();
+        for (word, like) in [("ə", "e"), ("Ə", "E")] {
+            let (a, b) = (t.line(word, 64.0, Weight::Bold), t.line(like, 64.0, Weight::Bold));
+            assert!((a.width - b.width).abs() < 0.01 && a.glyphs.len() == 1);
+            let (ga, gb) = (a.glyphs[0], b.glyphs[0]);
+            let g = t.glyph(&ga, 64.0, 0).unwrap();
+            let (top, h) = (g.top, g.h);
+            // Ustu acik degil alti dolu: "e"nin boslugu sag alttadir, "ə"ninki sol ustte.
+            let sum = |r: std::ops::Range<u32>, c: std::ops::Range<u32>| r.flat_map(|y| c.clone().map(move |x| (y, x))).map(|(y, x)| g.alpha[(y * g.w + x) as usize] as u32).sum::<u32>();
+            let (q, w) = (g.h / 3, g.w / 3);
+            assert!(sum(q..q + 6, 0..w) < sum(q..q + 6, 2 * w..g.w), "{word}");
+            let e = t.glyph(&gb, 64.0, 0).unwrap();
+            assert!((top - e.top).abs() <= 2 && h.abs_diff(e.h) <= 4, "{word}: {top} {h} / {} {}", e.top, e.h);
+        }
+        assert_eq!(t.line("Ayarlar dəyişdi", 20.0, Weight::Medium).glyphs.len(), 15);
     }
 }

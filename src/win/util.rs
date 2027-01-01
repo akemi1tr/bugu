@@ -106,6 +106,18 @@ fn user_env() -> Option<Vec<(OsString, OsString)>> {
     }
 }
 
+/// Windows'un dili; bizde olmayan dillerde Turkce.
+pub fn language() -> usize {
+    const AZERI: u16 = 0x2c;
+    let l = unsafe { windows::Win32::Globalization::GetUserDefaultUILanguage() };
+    if l & 0x3ff == AZERI { crate::lang::AZ } else { 0 }
+}
+
+/// Ayar dosyasindaki dil; dosya yoksa Windows'unki.
+pub fn chosen() -> usize {
+    std::fs::read_to_string(data_dir().join("ayarlar.ini")).map_or_else(|_| language(), |s| crate::config::Config::parse(&s).lang)
+}
+
 pub fn file_name(path: &str) -> String {
     path.rsplit(['\\', '/']).next().unwrap_or(path).to_lowercase()
 }

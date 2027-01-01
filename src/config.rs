@@ -96,6 +96,8 @@ pub struct Config {
     pub genie: bool,
     /// Dock'un sonunda cop kutusu dursun.
     pub bin: bool,
+    /// `lang::LANGS` sirasi
+    pub lang: usize,
     pub island: bool,
     /// Ada her ekranda dursun; kapaliyken tektir ve ustu bos ekrana gecer.
     pub islands: bool,
@@ -200,6 +202,7 @@ impl Default for Config {
             genie: true,
             plates: false,
             bin: true,
+            lang: 0,
             island: true,
             islands: true,
             island_hover: true,
@@ -364,6 +367,7 @@ impl Config {
                 "animasyon_hizi" => c.speed = num(25.0, 400.0, 100.0) / 100.0,
                 "en_fazla_fps" => c.max_fps = num(0.0, 500.0, 0.0) as u32,
                 "dock" => c.dock = yes(true),
+                "dil" => c.lang = crate::lang::LANGS.iter().position(|l| l.0 == v.to_lowercase()).unwrap_or(0),
                 "ada" => c.island = yes(true),
                 "ada_stili" => c.mac_island = !v.eq_ignore_ascii_case("cam"),
                 "dock_stili" => c.dock_shape = Shape::ALL.iter().find(|s| s.1 == v.to_lowercase()).map_or(Shape::Glass, |s| s.0),
@@ -552,6 +556,8 @@ impl Config {
              # fare_oku: {}. boyu yüzde, 100 - 250\n\
              fare_oku = {}\n\
              fare_oku_boyu = {}\n\
+             # dil: {}\n\
+             dil = {}\n\
              ada = {}\n# ada_her_ekranda: hayir dersen ada tektir, ana ekranda durur\nada_her_ekranda = {}\n# ada_stili: mac (siyah, üste yapışık) ya da cam\nada_stili = {}\n\
              # ada_ustune_gelince: fare üstüne gelince tıklamadan açılsın\n\
              ada_ustune_gelince = {}\n\
@@ -653,6 +659,8 @@ impl Config {
             crate::pointer::ALL.map(|s| s.0).join(", "),
             self.arrow,
             self.arrow_size,
+            crate::lang::LANGS.map(|l| l.0).join(", "),
+            crate::lang::LANGS[self.lang.min(crate::lang::LANGS.len() - 1)].0,
             yn(self.island),
             yn(self.islands),
             if self.mac_island { "mac" } else { "cam" },

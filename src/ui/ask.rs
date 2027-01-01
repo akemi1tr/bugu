@@ -181,7 +181,7 @@ impl Ask {
             let mut lines = Vec::new();
             for l in t.text.lines() {
                 for (a, b) in c.text.breaks(l, SIZE * c.s, Weight::Medium, max) {
-                    lines.push(c.text.line(l[a..b].trim_end(), SIZE * c.s, Weight::Medium));
+                    lines.push(c.own(|c| c.text.line(l[a..b].trim_end(), SIZE * c.s, Weight::Medium)));
                 }
             }
             let h = lines.len() as f32 * LINE + 18.0;

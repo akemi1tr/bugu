@@ -477,7 +477,7 @@ impl Surface for NoteBox {
         for (n, i) in self.data.items.iter().enumerate() {
             // Saat kendi satirinda durur; duzenlerken yazinin tamami gorunur.
             let short = if when[n].is_some() { remind::title(&i.text) } else { i.text.clone() };
-            lines.push(if editing == Some(n) { Vec::new() } else { c.text.wrap(&short, SIZE * c.s, Weight::Medium, max, 5) });
+            lines.push(if editing == Some(n) { Vec::new() } else { c.own(|c| c.text.wrap(&short, SIZE * c.s, Weight::Medium, max, 5)) });
         }
         let count = |n: usize| if editing == Some(n) { parts.len() } else { lines[n].len() };
         let tall = |n: usize| count(n) as f32 * LINE + 14.0 + if when[n].is_some() { WHEN } else { 0.0 };

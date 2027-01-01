@@ -152,7 +152,7 @@ impl Field {
     }
 
     fn wide(&self, c: &mut Canvas, k: &Ink, a: usize, b: usize) -> f32 {
-        if a >= b { 0.0 } else { c.text.line(&self.text[a..b], k.size * c.s, k.weight).width / c.s }
+        if a >= b { 0.0 } else { c.own(|c| c.text.line(&self.text[a..b], k.size * c.s, k.weight)).width / c.s }
     }
     /// `a`dan baslayan parcada `x` hangi harfin onune duser?
     fn index(&self, c: &mut Canvas, k: &Ink, (a, b): (usize, usize), x: f32) -> usize {
@@ -174,7 +174,7 @@ impl Field {
             let (l, r) = (self.wide(c, k, a, s.max(a)), self.wide(c, k, a, e.min(b)));
             c.fill(Rect::new(x + l, cy - half - 1.0, r - l, 2.0 * half + 2.0), 3.0, k.accent.a(0.38));
         }
-        let l = c.text.line(&self.text[a..b], k.size * c.s, k.weight);
+        let l = c.own(|c| c.text.line(&self.text[a..b], k.size * c.s, k.weight));
         c.draw(&l, x, cy, k.col);
         if k.focus && self.at >= a && (self.at < b || last && self.at == b) {
             let q = x + self.wide(c, k, a, self.at) + 0.8;

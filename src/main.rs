@@ -12,6 +12,7 @@ mod genie;
 mod gfx;
 mod icons;
 mod json;
+mod lang;
 mod lyrics;
 #[cfg(any(test, not(windows)))]
 #[cfg_attr(windows, allow(dead_code))]

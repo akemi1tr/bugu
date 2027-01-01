@@ -358,14 +358,14 @@ impl Launcher {
             let n = n - self.sum.is_some() as usize;
             if let Some(h) = n.checked_sub(self.found.len()).and_then(|n| self.files.get(n)) {
                 super::app_icon(c, ctx.state.entry_icons.get(&h.path), ctx.state.no_icon.contains(&h.path), i);
-                c.label_fit(&h.name, q.x + 50.0, q.cy() - 8.0, 14.5, Weight::SemiBold, ink, q.w - 100.0);
+                c.own(|c| c.label_fit(&h.name, q.x + 50.0, q.cy() - 8.0, 14.5, Weight::SemiBold, ink, q.w - 100.0));
                 c.label_fit(&h.place, q.x + 50.0, q.cy() + 10.0, 11.5, Weight::Medium, WHITE.a(0.62), q.w - 100.0);
                 return;
             }
             match self.found.get(n) {
                 Some(e) => {
                     super::app_icon(c, ctx.state.entry_icons.get(&e.target), ctx.state.no_icon.contains(&e.target), i);
-                    c.label_fit(&e.name, q.x + 50.0, q.cy(), 15.0, Weight::SemiBold, ink, q.w - 100.0);
+                    c.own(|c| c.label_fit(&e.name, q.x + 50.0, q.cy(), 15.0, Weight::SemiBold, ink, q.w - 100.0));
                 }
                 None => {
                     c.icon(Icon::Files, (i.cx(), i.cy()), 20.0, WHITE.a(0.7));

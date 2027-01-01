@@ -43,6 +43,7 @@ enum Item {
 
 const TAB: [(&str, &[Item]); 5] = [
     ("Görünüm", &[
+        Item::Pick("Dil", "Buğu'nun dili", &crate::lang::LANGS, |c| c.lang, |c, v| c.lang = v),
         Item::Slide("Simge boyutu", 20.0, 64.0, "", |c| c.icon, |c, v| c.icon = v),
         Item::Slide("Simge büyümesi", 100.0, 220.0, "%", |c| c.zoom * 100.0, |c, v| c.zoom = v / 100.0),
         Item::Flag("Yazı arkaya uysun", "Arkası parlaksa yazı ve simgeler koyulaşır", |c| c.adapt, |c, v| c.adapt = v),
@@ -405,10 +406,10 @@ mod tests {
     fn kaydirici_birakinca_uygulanir() {
         let c = Ctx::empty((1920.0, 1080.0));
         let mut s = Settings::new(&c);
-        let t = Settings::track(0);
+        let t = Settings::track(1);
         s.press(&c, (t.x + 5.0, t.cy()));
         assert_eq!(s.drag(&c, (t.x + t.w + 40.0, 0.0)), None, "surukledikce dosyaya yazilmaz");
-        assert_eq!(s.click(&c, (0.0, 0.0), Button::Left), Some(Action::Setting(0, 0, 64)));
+        assert_eq!(s.click(&c, (0.0, 0.0), Button::Left), Some(Action::Setting(0, 1, 64)));
         let q = Settings::tab(2);
         s.click(&c, (q.cx(), q.cy()), Button::Left);
         let q = Settings::row(0);

@@ -235,7 +235,7 @@ fn choose(video: bool) -> Option<String> {
             COMDLG_FILTERSPEC { pszName: w!("Resimler"), pszSpec: w!("*.jpg;*.jpeg;*.png;*.bmp;*.webp;*.heic;*.avif;*.jfif") }
         };
         d.SetFileTypes(&[kind]).ok()?;
-        let _ = d.SetTitle(if video { w!("Arka plan videosu seç") } else { w!("Arka plan resmi seç") });
+        let _ = d.SetTitle(&HSTRING::from(&*crate::lang::tr(if video { "Arka plan videosu seç" } else { "Arka plan resmi seç" })));
         d.SetOptions(FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST).ok()?;
         d.Show(None).ok()?;
         Some(take(d.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?))

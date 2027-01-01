@@ -7,8 +7,21 @@ pub const MONTHS: [&str; 12] = [
 pub const DAYS: [&str; 7] = ["Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi", "Pazar"];
 pub const SHORT: [&str; 7] = ["Pzt", "Sal", "Çar", "Per", "Cum", "Cmt", "Paz"];
 
+pub const MONTHS_AZ: [&str; 12] = [
+    "Yanvar", "Fevral", "Mart", "Aprel", "May", "İyun", "İyul", "Avqust", "Sentyabr", "Oktyabr", "Noyabr", "Dekabr",
+];
+pub const DAYS_AZ: [&str; 7] = ["Bazar ertəsi", "Çərşənbə axşamı", "Çərşənbə", "Cümə axşamı", "Cümə", "Şənbə", "Bazar"];
+const SHORT_AZ: [&str; 7] = ["B.e", "Ç.a", "Çər", "C.a", "Cüm", "Şən", "Baz"];
+
 pub fn month(m: u8) -> &'static str {
-    MONTHS[(m.clamp(1, 12) - 1) as usize]
+    (if crate::lang::az() { MONTHS_AZ } else { MONTHS })[(m.clamp(1, 12) - 1) as usize]
+}
+/// 0 = Pazartesi
+pub fn day(n: usize) -> &'static str {
+    (if crate::lang::az() { DAYS_AZ } else { DAYS })[n % 7]
+}
+pub fn short(n: usize) -> &'static str {
+    (if crate::lang::az() { SHORT_AZ } else { SHORT })[n % 7]
 }
 
 pub fn days_in(y: i32, m: u8) -> u8 {
@@ -59,18 +72,35 @@ pub fn ramadan(y: i32, m: u8, d: u8) -> bool {
     (-29..=2).contains(&(day(m, d) - day(*fm, *fd)))
 }
 
-/// Resmi tatiller.
+/// Resmi tatiller; dile gore Turkiye'nin ya da Azerbaycan'in.
 pub fn holiday(y: i32, m: u8, d: u8) -> Option<&'static str> {
+    let az = crate::lang::az();
     if let Some((_, r, k)) = FEASTS.iter().find(|f| f.0 == y) {
         let from = |(fm, fd): (u8, u8)| {
             let days = |m: u8, d: u8| (1..m).map(|m| days_in(y, m) as i32).sum::<i32>() + d as i32;
             days(m, d) - days(fm, fd)
         };
         match (from(*r), from(*k)) {
-            (0..=2, _) => return Some("Ramazan Bayramı"),
-            (_, 0..=3) => return Some("Kurban Bayramı"),
+            (0..=2, _) => return Some(if az { "Ramazan bayramı" } else { "Ramazan Bayramı" }),
+            (_, 0..=3) => return Some(if az { "Qurban bayramı" } else { "Kurban Bayramı" }),
             _ => {}
         }
+    }
+    if az {
+        return Some(match (m, d) {
+            (1, 1 | 2) => "Yeni il",
+            (1, 20) => "Ümumxalq hüzn günü",
+            (3, 8) => "Qadınlar günü",
+            (3, 20..=24) => "Novruz bayramı",
+            (5, 9) => "Faşizm üzərində qələbə günü",
+            (5, 28) => "Müstəqillik günü",
+            (6, 15) => "Milli Qurtuluş günü",
+            (6, 26) => "Silahlı Qüvvələr günü",
+            (11, 8) => "Zəfər günü",
+            (11, 9) => "Dövlət Bayrağı günü",
+            (12, 31) => "Həmrəylik günü",
+            _ => return None,
+        });
     }
     Some(match (m, d) {
         (1, 1) => "Yılbaşı",

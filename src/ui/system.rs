@@ -868,7 +868,7 @@ impl System {
             Some(m) => c.picture(m, i),
             None => c.icon(Icon::App, (i.cx(), i.cy()), 15.0, WHITE.a(0.5)),
         }
-        c.label_fit(&a.name, q.x + 39.0, cy, 13.0, Weight::SemiBold, WHITE.a(0.95), Self::title(0).w - 50.0);
+        c.own(|c| c.label_fit(&a.name, q.x + 39.0, cy, 13.0, Weight::SemiBold, WHITE.a(0.95), Self::title(0).w - 50.0));
         let net = a.down + a.up;
         let none = || "–".to_string();
         let cells = [
@@ -910,7 +910,7 @@ impl System {
         }
         let ink = WHITE.a(if gone { 0.4 } else { 0.95 });
         let room = Self::title(0).w - 74.0;
-        let w = c.label_fit(&p.name, q.x + 39.0, cy, 13.0, Weight::SemiBold, ink, room);
+        let w = c.own(|c| c.label_fit(&p.name, q.x + 39.0, cy, 13.0, Weight::SemiBold, ink, room));
         if p.count > 1 {
             c.label(&many(p.count), q.x + 45.0 + w, cy + 0.5, 10.5, Weight::SemiBold, WHITE.a(0.4));
         }

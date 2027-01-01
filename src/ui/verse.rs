@@ -45,7 +45,7 @@ fn split(l: &Line) -> Vec<Word> {
 fn lay(c: &mut Canvas, words: &[Word], room: f32, big: f32) -> (Vec<Piece>, f32, usize) {
     let mut size = big;
     loop {
-        let mut wide = |s: &str| c.text.line(s, size * c.s, Weight::Bold).width / c.s;
+        let mut wide = |s: &str| c.own(|c| c.text.line(s, size * c.s, Weight::Bold)).width / c.s;
         let gap = wide("n n") - wide("nn");
         let w: Vec<f32> = words.iter().map(|w| wide(w.0.trim())).collect();
         let step = |n: usize| w[n] + if words[n].0.ends_with(' ') { gap } else { 0.0 };
@@ -179,7 +179,7 @@ fn echo(c: &mut Canvas, r: Rect, w: &[Word], pos: f64, under: bool, k: &Look) {
         }
         let show = (age / 0.35).min(1.0);
         let ease = 1.0 - (1.0 - show).powi(3);
-        let q = c.text.line(&p.text, (size * c.s).round(), Weight::SemiBold);
+        let q = c.own(|c| c.text.line(&p.text, (size * c.s).round(), Weight::SemiBold));
         let (x, y) = (r.cx() + p.x + (1.0 - ease) * 10.0, top + p.row as f32 * high);
         c.with_alpha(ease * (1.0 - gone), |c| {
             if k.shade {
@@ -213,7 +213,7 @@ fn words(c: &mut Canvas, r: Rect, w: &[Word], low: bool, n: usize, pos: f64, zoo
         let (mx, my) = (r.cx() + (w.x + w.w / 2.0) * zoom, top + w.row as f32 * high * zoom);
         let put = |c: &mut Canvas, z: f32, (dx, dy): (f32, f32), a: f32, col: Rgba| {
             // Boy tam piksele yuvarlanir; her karede yeni harf resmi cikarilmasin.
-            let q = c.text.line(&w.text, (size * zoom * z * c.s).round().max(6.0), Weight::Bold);
+            let q = c.own(|c| c.text.line(&w.text, (size * zoom * z * c.s).round().max(6.0), Weight::Bold));
             let (x, y) = (mx - q.width / c.s / 2.0 + dx, my + dy);
             c.with_alpha(a, |c| {
                 if k.shade && col.0 > 120 {

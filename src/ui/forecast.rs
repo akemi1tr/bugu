@@ -116,7 +116,7 @@ impl Forecast {
             let x = q.x + 132.0 + t.width / c.s + 20.0;
             let room = q.x + q.w - 90.0 - x;
             let city = ctx.cfg.city.as_ref().map_or("", |c| &c.name);
-            c.label_fit(city, x, q.y + 34.0, 21.0, Weight::Bold, WHITE, room);
+            c.own(|c| c.label_fit(city, x, q.y + 34.0, 21.0, Weight::Bold, WHITE, room));
             c.label_fit(describe(w.code), x, q.y + 60.0, 15.0, Weight::SemiBold, WHITE.a(0.95), room);
             let mut t = format!("Hissedilen {}", degrees(w.feels));
             if let Some(d) = w.days.first() {
@@ -178,7 +178,11 @@ impl Forecast {
         let at = |t: f32| x0 + (t - lo) / (hi - lo).max(1.0) * wide;
         for (n, d) in days().enumerate() {
             let y = q.y + 34.0 + (n as f32 + 0.5) * ROW;
-            let name = if n == 0 { "Bugün" } else { date::DAYS[d.weekday as usize % 7] };
+            let name = if n == 0 { "Bugün" } else { match date::day(d.weekday as usize) {
+                // Azericede iki kelimelik gunler sigmaz.
+                long if long.contains(' ') => date::short(d.weekday as usize),
+                day => day,
+            } };
             c.label_fit(name, q.x + 14.0, y, 13.0, if n == 0 { Weight::Bold } else { Weight::SemiBold }, WHITE.a(0.94), 78.0);
             let (icon, col) = look(d.code, true);
             c.sky(icon, (q.x + 108.0, y), 21.0, col);

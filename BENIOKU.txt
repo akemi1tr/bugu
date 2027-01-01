@@ -19,6 +19,11 @@ KAPATMA
   ya da bugu.exe'yi ikinci kez aç, "Kapatılsın mı?" diye sorar.
   Görev çubuğu bir sebeple gelmezse: gorev-cubugunu-geri-getir.bat
 
+DİL
+  Ayarlar > Görünüm > Dil: Türkçe ya da Azərbaycanca. Windows'un dili Azericeyse Buğu ilk
+  açılışta öyle gelir. Hatırlatmalar da o dilde yazılır: "sabah 09:00 iclas",
+  "hər cümə axşamı 10:00", "10 dəq sonra çayı söndür". Ayar dosyasında: dil = azerice
+
 GÜNCELLEME
   Buğu birkaç saatte bir GitHub'a yeni sürüm var mı diye bakar, varsa indirir ve ada
   haber verir. Habere tıkla: hemen yenilenir. Tıklamazsan bir sonraki açılışta geçer.

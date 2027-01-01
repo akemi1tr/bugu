@@ -166,7 +166,7 @@ impl Page for Shelf {
                     c.fill(q.inset(1.5), 13.0, WHITE.a(0.12));
                 }
                 picture(c, f, Rect::new(q.cx() - 24.0, q.y + 9.0, 48.0, 46.0));
-                let l = c.text.line_fit(&f.name, 11.0 * c.s, Weight::Medium, (q.w - 10.0) * c.s);
+                let l = c.own(|c| c.text.line_fit(&f.name, 11.0 * c.s, Weight::Medium, (q.w - 10.0) * c.s));
                 c.draw(&l, q.cx() - l.width / c.s / 2.0, q.y + 70.0, WHITE.a(0.86));
                 if over == Some(n) {
                     let k = close(q);

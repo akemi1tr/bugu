@@ -1067,6 +1067,14 @@ impl<'a> Canvas<'a> {
         l.width / self.s
     }
 
+    /// Icindeki yazilar kullanicinindir (sarki, dosya, not): baska dile cevrilmez.
+    pub fn own<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+        let old = std::mem::replace(&mut self.text.own, true);
+        let r = f(self);
+        self.text.own = old;
+        r
+    }
+
     /// Hicbir sey cizmeden calistirir; yazilarin enini olcmek icin.
     pub fn dry<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
         let old = std::mem::replace(&mut self.alpha, 0.0);

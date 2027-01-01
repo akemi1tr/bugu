@@ -308,7 +308,9 @@ fn bar(c: &mut Canvas, row: Rect, face: Face, name: &str, level: f32, off: bool,
             });
         }
     }
-    c.label_fit(name, q.x + 40.0, q.cy(), 13.0, Weight::SemiBold, ink(124.0), q.w - 100.0);
+    // Uygulama adlari oldugu gibi kalir; yalnizca bizim satirlarimiz cevrilir.
+    let name = if matches!(name, "Ana ses" | "Mikrofonum" | "Sistem sesleri") { crate::lang::tr(name) } else { name.into() };
+    c.own(|c| c.label_fit(&name, q.x + 40.0, q.cy(), 13.0, Weight::SemiBold, ink(124.0), q.w - 100.0));
     let s = if off { "Kapalı".into() } else { format!("%{:.0}", level * 100.0) };
     let l = c.text.line_tabular(&s, 12.5 * c.s, Weight::Bold);
     c.draw(&l, q.x + q.w - 12.0 - l.width / c.s, q.cy(), ink(q.w - 10.0));

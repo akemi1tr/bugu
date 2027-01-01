@@ -47,7 +47,7 @@ impl Page for Glance {
         let l = c.text.line_tabular(&t.day.to_string(), 30.0 * c.s, Weight::Bold);
         c.draw(&l, q.x + 13.0, q.cy(), WHITE);
         let x = q.x + 21.0 + l.width / c.s;
-        c.label_fit(date::DAYS[t.monday() as usize], x, q.y + 19.0, 13.0, Weight::Bold, accent, q.x + q.w - 8.0 - x);
+        c.label_fit(date::day(t.monday() as usize), x, q.y + 19.0, 13.0, Weight::Bold, accent, q.x + q.w - 8.0 - x);
         // Alt satir: tatil, yoksa ay
         let sub = date::holiday(t.year as i32, t.month, t.day).map(String::from).unwrap_or_else(|| format!("{} {}", date::month(t.month), t.year));
         c.label_fit(&sub, x, q.y + 35.0, 11.5, Weight::Medium, WHITE.a(0.68), q.x + q.w - 8.0 - x);

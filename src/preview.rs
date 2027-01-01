@@ -614,6 +614,8 @@ mod tests {
     #[ignore]
     fn readme_resimleri() {
         let out = std::env::var("BUGU_RESIM").unwrap();
+        // `BUGU_DIL=1`: ayni resimler Azerice
+        crate::lang::set(std::env::var("BUGU_DIL").map_or(0, |v| v.parse().unwrap()));
         let (size, scale) = ((2880u32, 1620u32), 1.5f32);
         let mut text = Text::new(&[], |_| None);
         let (mut c, _) = demo(size, scale, &mut text);

@@ -116,16 +116,17 @@ impl Clock {
         };
         format!("{}:{:02} {}", h, self.minute, if self.hour < 12 { "ÖÖ" } else { "ÖS" })
     }
-    pub fn hello(&self) -> &'static str {
-        match self.hour {
+    pub fn hello(&self) -> String {
+        let s = match self.hour {
             5..=10 => "Günaydın",
             11..=16 => "İyi günler",
             17..=21 => "İyi akşamlar",
             _ => "İyi geceler",
-        }
+        };
+        crate::lang::tr(s).into_owned()
     }
     pub fn date(&self) -> String {
-        format!("{} {}, {}", self.day, date::month(self.month), date::DAYS[self.monday() as usize])
+        format!("{} {}, {}", self.day, date::month(self.month), date::day(self.monday() as usize))
     }
     /// 0 = Pazartesi
     pub fn monday(&self) -> u8 {

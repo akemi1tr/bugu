@@ -79,6 +79,7 @@ nem, UV, yağış ve basınç.
 - **Yapay zeka:** ekrandan bir yer seç, sor; kendi anahtarınla ya da bilgisayarındaki Ollama ile
 - **Pencereler:** Alt'a basılı tutup neresinden istersen taşı, istediğini hep üstte tut
 - **Oyun modu:** oyunda bildirimler susar, dock ve bar çekilir
+- **Dil:** Türkçe ve Azerbaycan Türkçesi; Ayarlar > Görünüm > Dil
 - **Birden çok ekran:** dock, bar ve ada her ekranda; paneller düğmesine bastığın ekranda açılır
 
 ## Kurulum

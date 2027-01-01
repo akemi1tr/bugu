@@ -323,8 +323,11 @@ impl Clips {
         };
         let x = b.x + b.w + 12.0;
         let room = q.x + q.w - 12.0 - x - if on { 26.0 } else { 0.0 };
-        c.label_fit(&title, x, q.cy() - 8.5, 13.5, Weight::SemiBold, ink, room);
-        let when = ago(k.at, ctx.now);
+        let head = |c: &mut Canvas| {
+            c.label_fit(&title, x, q.cy() - 8.5, 13.5, Weight::SemiBold, ink, room);
+        };
+        if matches!(k.what, Clip::Text(_)) { c.own(head) } else { head(c) }
+        let when = crate::lang::tr(&ago(k.at, ctx.now)).into_owned();
         let mut at = x;
         if let Some(i) = &k.icon {
             c.picture(i, Rect::new(x, q.cy() + 3.0, 14.0, 14.0));
@@ -377,7 +380,7 @@ impl Clips {
                             y += 12.0;
                             continue;
                         }
-                        for w in c.text.wrap(&l, 13.5 * c.s, Weight::Medium, q.w * c.s, most) {
+                        for w in c.own(|c| c.text.wrap(&l, 13.5 * c.s, Weight::Medium, q.w * c.s, most)) {
                             if y > q.y + q.h - 4.0 {
                                 break 'all;
                             }
