@@ -947,6 +947,12 @@ impl App {
             }
             return;
         }
+        // Arkasi hep duvar kagidi olan camda canli goruntu kalmasin: bir daha yenilenmez, donup kalirdi.
+        for w in self.wins.iter_mut().filter(|w| w.behind.is_some() && w.bare()) {
+            if self.scrs.list.get(w.scr).is_some_and(|s| s.strip) {
+                (w.behind, w.dirty) = (None, true);
+            }
+        }
         let (ctx, list) = (&self.ctx, &self.scrs.list);
         let mut want: Vec<lens::Want> = self
             .wins
@@ -988,6 +994,7 @@ impl App {
     /// Okunan goruntuler camlarin arkasina konur.
     fn lens_came(&mut self) {
         let Some(l) = &self.lens else { return };
+        let mut again = false;
         let hue = self.ctx.back.hue;
         let all = l.take();
         for (id, (map, cell, at)) in all {
@@ -1001,12 +1008,22 @@ impl App {
             let Some(n) = self.wins.iter().position(|w| w.hwnd.0 as isize == id) else { continue };
             self.scrs.enter(&mut self.ctx, self.wins[n].scr);
             let w = &mut self.wins[n];
-            if w.surf.risen(&self.ctx) == Some(false) {
+            // Pencere buyutulmeden once okunan kare gec gelebilir. Bir daha yenilenmedigi icin camda kalirdi.
+            let late = w.bare() && self.scrs.list.get(w.scr).is_some_and(|s| s.strip);
+            if late || w.surf.risen(&self.ctx) == Some(false) {
+                continue;
+            }
+            let s = self.scrs.origin();
+            if w.mirrored(&map, cell, (s.0 + at.0 as i32, s.1 + at.1 as i32)) {
+                again = true;
                 continue;
             }
             let mut b = Backdrop::part(map, cell, at, hue);
             b.live = true;
             (w.behind, w.relit) = (Some(b), true);
+        }
+        if let Some(l) = self.lens.as_mut().filter(|_| again) {
+            l.again();
         }
         self.scrs.fit(&mut self.ctx);
     }
@@ -1937,6 +1954,9 @@ impl App {
             self.clip_on = on;
             unsafe {
                 let _ = if on { AddClipboardFormatListener(self.core) } else { RemoveClipboardFormatListener(self.core) };
+            }
+            if on {
+                clip::recall(Target::new(self.core), M_CLIP, self.clip_in.0.clone());
             }
         }
         if !on {
@@ -4167,9 +4187,12 @@ impl App {
             }
             Action::DropClip(n) => {
                 match n {
-                    Some(n) if n < self.ctx.state.clips.len() => drop(self.ctx.state.clips.remove(n)),
+                    Some(n) if n < self.ctx.state.clips.len() => clip::forget(Some(self.ctx.state.clips.remove(n).what)),
                     Some(_) => {}
-                    None => self.ctx.state.clips.clear(),
+                    None => {
+                        self.ctx.state.clips.clear();
+                        clip::forget(None);
+                    }
                 }
                 self.changed();
             }

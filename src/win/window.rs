@@ -358,6 +358,13 @@ impl Win {
         (r.right - r.left > 8 && r.bottom - r.top > 8).then_some(r)
     }
 
+    /// Arkadan okunan goruntude pencerenin kendisi mi var? `at`: goruntunun ekrandaki kosesi.
+    pub fn mirrored(&self, shot: &tiny_skia::Pixmap, cell: u32, at: (i32, i32)) -> bool {
+        let Some(d) = self.dib.as_ref().filter(|_| self.shown) else { return false };
+        let px = unsafe { std::slice::from_raw_parts(d.bits, (d.w * d.h * 4) as usize) };
+        super::lens::mirrored(px, (d.w as usize, d.h as usize), shot, cell, (self.pos.0 - at.0, self.pos.1 - at.1))
+    }
+
     /// Animasyonu ilerletir, gerekiyorsa cizer. Hareket suruyorsa true.
     pub fn frame(&mut self, ctx: &Ctx, screen: (i32, i32), text: &mut Text, dt: f32) -> bool {
         // Gomulu widget'in degisikligi birikir, ustu acilinca cizilir.

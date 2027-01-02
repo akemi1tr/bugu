@@ -267,9 +267,14 @@ impl Surface for Clips {
         if self.found.len() > SHOW {
             let (all, h) = (self.found.len() as f32, SHOW as f32 * ROW);
             let bar = (h * SHOW as f32 / all).max(28.0);
-            c.fill(Rect::new(r.x + LEFT + 3.0, r.y + HEAD + (h - bar) * self.top as f32 / (all - SHOW as f32), 3.0, bar), 1.5, WHITE.a(0.24));
+            c.fill(Rect::new(r.x + LEFT + 3.0, r.y + HEAD + (h - bar) * self.top as f32 / (all - SHOW as f32), 4.0, bar), 2.0, WHITE.a(0.42));
         }
         c.label("Enter ya da tıkla: yapıştır", r.x + 20.0, y, 11.5, Weight::Medium, WHITE.a(0.5));
+        if self.found.len() > SHOW {
+            // Devami oldugu belli olsun: hangileri gorunuyor, kac tane var.
+            let t = format!("{}-{} / {}", self.top + 1, self.top + self.shown(), self.found.len());
+            super::center(c, &t, r.x + SLIM / 2.0 + 30.0, y, 11.5, Weight::Bold, WHITE.a(0.85));
+        }
         if !self.found.is_empty() {
             let l = c.text.line("Hepsini sil", 11.5 * c.s, Weight::SemiBold);
             c.draw(&l, r.x + r.w - 20.0 - l.width / c.s, y, WHITE.a(0.75));
@@ -411,10 +416,10 @@ impl Clips {
 /// Yeni kopyalanani basa koyar; ayni sey listede bir kez durur.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn remember(list: &mut Vec<Kept>, c: Kept) -> bool {
-    const MOST: usize = 50;
+    const MOST: usize = 200;
     const LONG: usize = 100_000;
     /// Resimlerin bellekte tutabilecegi yer
-    const HEAVY: usize = 24 << 20;
+    const HEAVY: usize = 48 << 20;
     let bad = match &c.what {
         Clip::Text(t) => t.trim().is_empty() || t.len() > LONG,
         Clip::Files(f) => f.is_empty(),
@@ -423,8 +428,13 @@ pub fn remember(list: &mut Vec<Kept>, c: Kept) -> bool {
     if bad || list.first().is_some_and(|x| x.what == c.what) {
         return false;
     }
+    // Windows'un gecmisinden sonradan gelen eski kayit, daha yenisi varsa alinmaz; yoksa kendi zamanina konur.
+    if list.iter().any(|x| x.what == c.what && x.at >= c.at) {
+        return false;
+    }
     list.retain(|x| x.what != c.what);
-    list.insert(0, c);
+    let to = list.iter().position(|x| x.at <= c.at).unwrap_or(list.len());
+    list.insert(to, c);
     list.truncate(MOST);
     let mut sum = 0;
     list.retain(|c| match &c.what {
@@ -457,10 +467,10 @@ mod tests {
         assert_eq!(p.key(&c, Key::Enter), Some(Action::PasteClip(1)));
         "UC".chars().for_each(|x| drop(p.key(&c, Key::Char(x))));
         assert_eq!(p.key(&c, Key::Enter), Some(Action::PasteClip(0)));
-        for n in 0..70 {
+        for n in 0..300 {
             remember(&mut c.state.clips, kept(Clip::Text(format!("yazi {n}"))));
         }
-        assert_eq!(c.state.clips.len(), 50);
+        assert_eq!(c.state.clips.len(), 200);
         let mut p = Clips::new(&c);
         (0..12).for_each(|_| drop(p.key(&c, Key::Down)));
         assert!(p.top > 0 && p.sel == 12 && p.sel < p.top + SHOW);
@@ -473,9 +483,9 @@ mod tests {
         };
         let mut c = Ctx::empty((1920.0, 1080.0));
         remember(&mut c.state.clips, kept(Clip::Files(vec!["C:\\a\\rapor.pdf".into()])));
-        assert!(remember(&mut c.state.clips, kept(shot(1, 9 << 20))) && !remember(&mut c.state.clips, kept(shot(1, 9 << 20))), "ayni resim iki kez girmez");
-        remember(&mut c.state.clips, kept(shot(2, 9 << 20)));
-        remember(&mut c.state.clips, kept(shot(3, 9 << 20)));
+        assert!(remember(&mut c.state.clips, kept(shot(1, 18 << 20))) && !remember(&mut c.state.clips, kept(shot(1, 18 << 20))), "ayni resim iki kez girmez");
+        remember(&mut c.state.clips, kept(shot(2, 18 << 20)));
+        remember(&mut c.state.clips, kept(shot(3, 18 << 20)));
         assert_eq!(c.state.clips.len(), 3, "en eski resim yer acar, dosya kalir");
         let find = |q: &str| {
             let mut p = Clips::new(&c);
@@ -541,5 +551,19 @@ mod tests {
             }
         }
         std::fs::write(std::env::var("BUGU_RESIM").unwrap(), px).unwrap();
+    }
+
+    #[test]
+    fn eskiler_zamanina_konur() {
+        let now = std::time::Instant::now();
+        let at = |t: &str, ago: u64| Kept { at: now - std::time::Duration::from_secs(ago), ..kept(Clip::Text(t.into())) };
+        let mut v = Vec::new();
+        remember(&mut v, at("yeni", 10));
+        for k in [at("yeni", 500), at("dun", 400), at("eski", 900), at("arada", 60)] {
+            remember(&mut v, k);
+        }
+        let names: Vec<_> = v.iter().map(|k| match &k.what { Clip::Text(t) => t.as_str(), _ => "" }).collect();
+        assert_eq!(names, ["yeni", "arada", "dun", "eski"]);
+        assert!(remember(&mut v, at("eski", 0)) && v[0].what == Clip::Text("eski".into()) && v.len() == 4, "yeniden kopyalanan basa gelir");
     }
 }

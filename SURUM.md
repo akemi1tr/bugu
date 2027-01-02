@@ -1,8 +1,9 @@
-**Yenilikler**
-- **Azərbaycanca:** Ayarlar > Görünüm > Dil. Menüler, paneller, widget'lar, bildirimler, tarihler ve bayramlar Azerbaycan Türkçesi olur. Hatırlatmalar da Azerice yazılabilir: `sabah 09:00 iclas`, `hər cümə axşamı 10:00`.
-- Windows'un dili Azericeyse Buğu ilk kurulumda kendiliğinden öyle açılır.
+**Düzeltmeler**
+- **Cam kendini göstermiyor:** Paneller arada beyazlıyor, dock'un camında kendi ikonlarının rengi beliriyordu. Cam artık Buğu'nun kendi pencerelerini almıyor.
+- **Pano geçmişi (Win+V) eksik kalmıyor:** Buğu yeniden açılınca ya da güncellenince liste boşalıyordu. Artık Windows'un pano geçmişindeki son yazı ve resimler geri geliyor.
+- Pano listesi 200 kayda kadar tutuyor, ekran görüntülerine iki kat yer ayrılıyor. Altta "1-8 / 37" gibi kaç kayıt olduğu yazıyor.
 
-**Azərbaycanca:** Buğu artıq Azərbaycan dilindədir. Ayarlar > Görünüm > Dil bölməsindən seç. Səhv ya da qəribə söz görsən, yaz, düzəldək.
+**Bil:** Buğu'nun pano listesinden sildiğin yazı ve resimler artık Windows'un pano geçmişinden de silinir. "Hepsini sil" ikisini birden temizler.
 
 **v0.1.1 ve sonrasını kullanıyorsan** bir şey yapma, kendiliğinden gelir. **v0.1.0 kullanıyorsan** Buğu'yu kapat, kurulumu bir kez elle çalıştır.
 

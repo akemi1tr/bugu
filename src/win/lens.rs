@@ -44,6 +44,10 @@ pub fn slice() -> i32 {
 
 /// Buyutec yer degistirince bu kadar goruntu atilir.
 const STALE: u32 = 3;
+/// Cikarma istegi en gec bu arayla yenilenir: Windows daha cizilmemis pencereyi listeden sessizce dusurur.
+/// Liste yeni degistiyse daha erken.
+const RENEW: Duration = Duration::from_millis(1500);
+const RENEW_SOON: Duration = Duration::from_millis(120);
 /// Kutuphanenin goruntuden cikarabildigi pencere sayisi
 const MOST: usize = 24;
 /// Gereginden cok buyuk kalan buyutec bu kadar sure sonra kuculur.
@@ -106,12 +110,14 @@ struct Order {
     want: Vec<Want>,
     /// Goruntude olmayacak pencereler
     ours: Vec<isize>,
+    /// Artinca cikarma istegi bastan verilir.
+    again: u32,
 }
 
 impl Order {
     fn line(&self) -> String {
         let ours: Vec<String> = self.ours.iter().map(|h| h.to_string()).collect();
-        let mut s = ours.join(" ");
+        let mut s = format!("{} {}", self.again, ours.join(" "));
         for w in &self.want {
             s += &format!("|{} {}", w.id, w.slow as u8);
             for r in [w.rect, w.screen] {
@@ -122,13 +128,14 @@ impl Order {
     }
     fn read(line: &str) -> Self {
         let mut p = line.trim().split('|');
-        let ours = p.next().unwrap_or("").split(' ').filter_map(|v| v.parse().ok()).collect();
+        let (again, ours) = p.next().unwrap_or("").split_once(' ').unwrap_or_default();
+        let ours = ours.split(' ').filter_map(|v| v.parse().ok()).collect();
         let want = p.filter_map(|w| {
             let v: Vec<isize> = w.split(' ').filter_map(|v| v.parse().ok()).collect();
             let r = |n: usize| RECT { left: v[n] as i32, top: v[n + 1] as i32, right: v[n + 2] as i32, bottom: v[n + 3] as i32 };
             (v.len() == 10).then(|| Want { id: v[0], slow: v[1] != 0, rect: r(2), screen: r(6) })
         });
-        Self { want: want.collect(), ours }
+        Self { want: want.collect(), ours, again: again.parse().unwrap_or(0) }
     }
 }
 
@@ -146,7 +153,16 @@ pub struct Lens {
 impl Lens {
     /// Izlenecek camlar. Degismediyse okuyucu rahatsiz edilmez.
     pub fn watch(&mut self, want: Vec<Want>, ours: Vec<isize>) {
-        let o = Order { want, ours };
+        self.send(Order { want, ours, again: self.order.again });
+    }
+
+    /// Bir pencere kendi goruntusunu aldi: cikarma istegi yenilensin.
+    pub fn again(&mut self) {
+        let o = Order { again: self.order.again.wrapping_add(1), ..self.order.clone() };
+        self.send(o);
+    }
+
+    fn send(&mut self, o: Order) {
         if o != self.order {
             if let Some(p) = &mut self.pipe {
                 let _ = p.write_all(o.line().as_bytes());
@@ -315,6 +331,37 @@ fn alike(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.chunks(256).zip(b.chunks(256)).all(|(a, b)| a.iter().zip(b).fold(0, |m, (a, b)| m.max(a.abs_diff(*b))) <= 3)
 }
 
+/// Goruntude pencerenin kendi cizimi mi duruyor? `own`: pencerenin pikselleri (en, boy), `off`: pencerenin
+/// kosesi goruntunun kosesine gore, piksel. Cizimdeki keskin gecislerin cogu ayni yerde ayni yone ise odur.
+pub fn mirrored(own: &[u8], (w, h): (usize, usize), shot: &Pixmap, cell: u32, off: (i32, i32)) -> bool {
+    const GAP: usize = 4;
+    let (c, sw, sh) = (cell as i32, shot.width() as i32, shot.height() as i32);
+    let px = shot.data();
+    let sum = |d: &[u8], i: usize| d[i] as i32 + d[i + 1] as i32 + d[i + 2] as i32;
+    let (mut all, mut same) = (0u32, 0u32);
+    for y in (1..h).step_by(5) {
+        for x in (0..w.saturating_sub(GAP)).step_by(3) {
+            let i = (y * w + x) * 4;
+            if own[i + 3] < 250 || own[i + GAP * 4 + 3] < 250 {
+                continue;
+            }
+            let edge = sum(own, i + GAP * 4) - sum(own, i);
+            if edge.abs() < 200 {
+                continue;
+            }
+            let (a, b, t) = ((x as i32 + off.0).div_euclid(c), ((x + GAP) as i32 + off.0).div_euclid(c), (y as i32 + off.1).div_euclid(c));
+            if a < 0 || b >= sw || t < 0 || t >= sh {
+                continue;
+            }
+            let at = |x: i32| ((t * sw + x) * 4) as usize;
+            let seen = sum(px, at(b)) - sum(px, at(a));
+            all += 1;
+            same += (seen.signum() == edge.signum() && seen.abs() * 3 > edge.abs()) as u32;
+        }
+    }
+    all >= 40 && same * 2 > all
+}
+
 /// Goruntunun cogu tam siyah mi?
 fn hollow(px: &[u8]) -> bool {
     let all = px.len() / 4;
@@ -370,6 +417,10 @@ struct Glass {
     /// Atilacak goruntu sayisi
     skip: u32,
     ours: Vec<isize>,
+    /// Liste ne zaman degisti, istek en son ne zaman verildi ve kacinci `again` icin?
+    fresh: Instant,
+    told: Instant,
+    again: u32,
     /// Son okuma
     done: Option<Instant>,
     /// Bu boya en son ne zaman gerek vardi?
@@ -381,13 +432,13 @@ impl Glass {
         unsafe {
             let inst = GetModuleHandleW(None).ok()?.into();
             let hwnd = CreateWindowExW(WINDOW_EX_STYLE(0), WC_MAGNIFIERW, w!(""), WS_CHILD | WS_VISIBLE, 0, 0, size.0, size.1, Some(host), None, Some(inst), None).ok()?;
-            let g = Self { hwnd, size, at: None, skip: 0, ours: Vec::new(), done: None, used: Instant::now() };
+            let g = Self { hwnd, size, at: None, skip: 0, ours: Vec::new(), fresh: Instant::now(), told: Instant::now(), again: 0, done: None, used: Instant::now() };
             MagSetImageScalingCallback(hwnd, Some(came)).as_bool().then_some(g)
         }
     }
 
     /// Ayni kusaktaki camlari tek okumada alir; onceki goruntusunden farkli olanlar doner.
-    fn read(&mut self, band: &[Want], ours: &[isize], last: &mut HashMap<isize, (Vec<u8>, (i32, i32))>) -> Vec<(isize, Shot)> {
+    fn read(&mut self, band: &[Want], (ours, again): (&[isize], u32), last: &mut HashMap<isize, (Vec<u8>, (i32, i32))>) -> Vec<(isize, Shot)> {
         let s = band[0].screen;
         let at: Vec<_> = band.iter().map(size).collect();
         // Buyutec camlardan buyuktur; ekrandan tasmayacak sekilde kaydirilir, istenen yerler icinden kesilir.
@@ -405,17 +456,23 @@ impl Glass {
             }
         };
         CUT.set(at.iter().map(|((l, t), (w, h))| [(l - x) as usize, (t - y) as usize, *w as usize, *h as usize]).collect());
+        // Duvar kagidi okunurken butun pencereler goruntuden cikarilir: ustu ortulu widget da dogru arkayi gorur.
+        let area = RECT { left: s.left + low.0, top: s.top + low.1, right: s.left + low.0 + need.0, bottom: s.top + low.1 + need.1 };
+        let now = || if band[0].slow { others(area) } else { seen(ours) };
         unsafe {
-            // Duvar kagidi okunurken butun pencereler goruntuden cikarilir: ustu ortulu widget da dogru arkayi gorur.
-            let area = RECT { left: s.left + low.0, top: s.top + low.1, right: s.left + low.0 + need.0, bottom: s.top + low.1 + need.1 };
-            let ours = if band[0].slow { others(area) } else { ours.to_vec() };
+            let ours = now();
             if ours.len() > MOST {
                 return Vec::new();
             }
-            if ours != self.ours {
-                self.ours = ours;
+            let new = ours != self.ours || again != self.again;
+            let every = if self.fresh.elapsed() < RENEW { RENEW_SOON } else { RENEW };
+            if new {
+                (self.ours, self.again, self.fresh) = (ours, again, Instant::now());
                 // Ilk goruntuler hala eski listeyle gelir: yeni acilan cam bir an kendini gosterirdi.
                 self.skip = STALE;
+            }
+            if new || self.told.elapsed() > every {
+                self.told = Instant::now();
                 let mut v: Vec<HWND> = self.ours.iter().map(|h| HWND(*h as *mut _)).collect();
                 if !MagSetWindowFilterList(self.hwnd, MW_FILTERMODE_EXCLUDE, v.len() as i32, v.as_mut_ptr()).as_bool() {
                     // Kendi camimizi kendi icinde gostermektense hic okuma.
@@ -429,6 +486,11 @@ impl Glass {
         }
         if self.skip > 0 {
             self.skip -= 1;
+            return Vec::new();
+        }
+        if now() != self.ours {
+            // Okurken yeni bir pencere cikti, bu goruntude olabilir. Sonraki okuma onu da cikarir.
+            self.skip = STALE;
             return Vec::new();
         }
         let mut out = Vec::new();
@@ -468,6 +530,13 @@ fn bands(mut v: Vec<Want>, wide: i32) -> Vec<Vec<Want>> {
         }
     }
     out
+}
+
+/// Windows, ekrana hic cikmamis pencereyi goruntuden cikarma istegini yok sayar ve sonra da hatirlamaz:
+/// pencere kendi caminda gorunur, cam kare kare beyazlardi. Bu yuzden yalnizca gorunenler istenir;
+/// yenisi gorununce liste degismis olur ve istek yeniden verilir.
+fn seen(ours: &[isize]) -> Vec<isize> {
+    ours.iter().copied().filter(|h| unsafe { IsWindowVisible(HWND(*h as *mut _)) }.as_bool()).collect()
 }
 
 /// `area` uzerine dusen, masaustu disindaki gorunen pencereler (bizimkiler de). Kutuphane en cok `MOST`
@@ -610,7 +679,7 @@ fn run(link: &Link) -> Option<()> {
                     g.skip = STALE;
                 }
                 g.done = Some(start);
-                for (id, m) in g.read(b, &o.ours, &mut last) {
+                for (id, m) in g.read(b, (&o.ours, o.again), &mut last) {
                     // Duvar kagidinin kipirtisi oteki camlari hizlandirmaz.
                     any |= !slow;
                     write_shot(&mut to, id, &m).ok()?;
@@ -690,7 +759,7 @@ mod tests {
     fn istek_ve_goruntu_yolda_bozulmaz() {
         let r = |a, b, c, d| RECT { left: a, top: b, right: c, bottom: d };
         let w = Want { id: 77, rect: r(-1500, 20, -900, 70), screen: r(-2560, -551, 0, 889), slow: true };
-        let o = Order { want: vec![w, Want { id: 5, ..w }], ours: vec![1, 77] };
+        let o = Order { want: vec![w, Want { id: 5, ..w }], ours: vec![1, 77], again: 9 };
         assert!(Order::read(&o.line()) == o && Order::read(&Order::default().line()) == Order::default());
         assert_eq!(size(&w), ((1012, 522), (704, 192)), "ekrana gore, basamakli boy");
         let mut m = Pixmap::new(3, 2).unwrap();
@@ -700,6 +769,38 @@ mod tests {
         let (id, (n, cell, at)) = read_shot(&mut &buf[..]).unwrap();
         assert!(id == 77 && cell == 2 && at == (-4.0, 10.0) && n.data() == m.data());
         assert!(read_shot(&mut &buf[..10]).is_none(), "yarim kalan goruntu alinmaz");
+    }
+
+    #[test]
+    fn kendi_goruntusu_taninir() {
+        // Cam ustunde yazi gibi duran dikey cizgiler
+        let (w, h) = (300usize, 100usize);
+        let own: Vec<u8> = (0..w * h).flat_map(|n| { let v = if n % w / 7 % 2 == 0 { 30 } else { 230 }; [v, v, v, 255] }).collect();
+        let shot = |f: &dyn Fn(usize, usize) -> u8| {
+            let mut m = Pixmap::new(400, 200).unwrap();
+            for (n, p) in m.data_mut().chunks_exact_mut(4).enumerate() {
+                p.copy_from_slice(&[f(n % 400, n / 400), f(n % 400, n / 400), f(n % 400, n / 400), 255]);
+            }
+            m
+        };
+        let is = |m: &Pixmap| mirrored(&own, (w, h), m, 1, (48, 48));
+        let me = |x: usize, y: usize| if (48..348).contains(&x) && (48..148).contains(&y) { own[((y - 48) * w + x - 48) * 4] } else { 90 };
+        assert!(is(&shot(&me)) && is(&shot(&|x, y| me(x, y) / 2 + 100)), "soluk da olsa kendisi");
+        assert!(!is(&shot(&|_, _| 20)) && !is(&shot(&|x, _| (x * 255 / 400) as u8)), "duz arka");
+        assert!(!is(&shot(&|x, y| ((x * 31 + y * 17) * 2654435761 >> 7) as u8)), "karisik arka");
+    }
+
+    #[test]
+    fn gizli_pencere_listeye_girmez() {
+        unsafe {
+            let h = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("STATIC"), w!(""), WS_POPUP, -32000, -32000, 1, 1, None, None, None, None).unwrap();
+            let id = h.0 as isize;
+            assert!(seen(&[id]).is_empty(), "daha gorunmedi");
+            let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
+            assert_eq!(seen(&[id]), [id], "gorununce liste degisir, istek yeniden verilir");
+            let _ = DestroyWindow(h);
+            assert!(seen(&[id]).is_empty(), "kapanan da cikar");
+        }
     }
 
     #[test]

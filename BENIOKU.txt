@@ -226,9 +226,11 @@ YAPAY ZEKA
   "Kendi": Ollama gibi bilgisayarında çalışan bir servis; dışarı bir şey gitmez.
 
 PANO GEÇMİŞİ
-  Win + V ya da Win + Alt + V. Son 50 kopyaladığın yazı, ekran görüntüsü ve
-  dosya durur; yazarak ara, Enter'a bas, çalıştığın yere yapışır. Yalnızca bellektedir, Buğu kapanınca silinir. Parola
-  yöneticilerinin gizli işaretlediği yazılar alınmaz.
+  Win + V ya da Win + Alt + V. Son 200 kopyaladığın yazı, ekran görüntüsü ve dosya durur;
+  altta kaç tane olduğu yazar, tekerlekle aşağı in. Yazarak ara, Enter'a bas, çalıştığın
+  yere yapışır. Buğu diske yazmaz; yeniden açılınca eskileri Windows'un kendi pano
+  geçmişinden alır (Windows Ayarlar > Sistem > Pano açıksa, son 25 yazı ve resim).
+  Buğu'da sildiğin oradan da silinir. Parola yöneticilerinin gizlediği yazılar alınmaz.
   İstemezsen: Ayarlar > Araçlar > Pano geçmişi.
 
 GÖREV YÖNETİCİSİ

@@ -143,11 +143,119 @@ fn read() -> Option<Clip> {
     }
     let (px, w, h) = o.get(DIB, pixels)?;
     drop(o);
-    let mark = sum(&px);
-    let png = image::png(&px, w, h)?;
-    drop(px);
+    Some(Clip::Image(Arc::new(shot(&px, w, h)?)))
+}
+
+fn shot(px: &[u8], w: u32, h: u32) -> Option<Shot> {
+    let png = image::png(px, w, h)?;
     let small = image::fitted(&png, SMALL.0, SMALL.1)?;
-    Some(Clip::Image(Arc::new(Shot { png, small: Arc::new(small), size: (w, h), mark })))
+    Some(Shot { png, small: Arc::new(small), size: (w, h), mark: sum(px) })
+}
+
+/// Bazi parola yoneticileri yaziyi Windows'un gecmisinden degil, yalnizca bizim gibi dinleyenlerden saklar.
+fn secret(v: &windows::ApplicationModel::DataTransfer::DataPackageView) -> bool {
+    ["ExcludeClipboardContentFromMonitorProcessing", "Clipboard Viewer Ignore"].iter().any(|n| v.Contains(&windows::core::HSTRING::from(*n)).unwrap_or(false))
+}
+
+fn picture(v: &windows::ApplicationModel::DataTransfer::DataPackageView) -> windows::core::Result<Shot> {
+    let s = v.GetBitmapAsync()?.join()?.OpenReadAsync()?.join()?;
+    let n = s.Size()? as u32;
+    let r = windows::Storage::Streams::DataReader::CreateDataReader(&s)?;
+    r.LoadAsync(n)?.join()?;
+    let mut b = vec![0u8; n as usize];
+    r.ReadBytes(&mut b)?;
+    let none = || windows::core::Error::from(E_FAIL);
+    let (mut px, w, h) = image::unpack(&b).ok_or_else(none)?;
+    // Panodan okununca da saydamlik atilir; ayni resim iki kez sayilmasin.
+    px.chunks_exact_mut(4).for_each(|p| p[3] = 255);
+    shot(&px, w, h).ok_or_else(none)
+}
+
+fn apart(f: impl FnOnce() + Send + 'static) {
+    let _ = std::thread::Builder::new().name("gecmis-pano".into()).stack_size(1 << 20).spawn(move || {
+        unsafe {
+            // Bu sinif yalnizca tek is parcacikli ortamda acilir.
+            let _ = CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
+        }
+        f()
+    });
+}
+
+/// Buğu kapaliyken kopyalananlari ve onceki acilistan kalanlari getirir.
+pub fn recall(ui: Target, msg: u32, tx: Sender<Kept>) {
+    apart(move || {
+        for k in past(std::time::Instant::now()) {
+            if tx.send(k).is_err() {
+                return;
+            }
+        }
+        ui.post(msg);
+    });
+}
+
+/// Buğu'da silinen kayit Windows'un gecmisinde de silinir; yoksa yeniden acilista geri gelirdi.
+/// None: hepsi (Windows'ta sabitlenenler kalir).
+pub fn forget(what: Option<Clip>) {
+    use windows::ApplicationModel::DataTransfer::{Clipboard, StandardDataFormats};
+    apart(move || {
+        let _ = (|| -> windows::core::Result<()> {
+            let Some(what) = what else { return Clipboard::ClearHistory().map(drop) };
+            let Clip::Text(t) = &what else {
+                // Resimler icerigiyle karsilastirilir.
+                let Clip::Image(s) = &what else { return Ok(()) };
+                let bitmap = StandardDataFormats::Bitmap()?;
+                for i in Clipboard::GetHistoryItemsAsync()?.join()?.Items()? {
+                    if i.Content()?.Contains(&bitmap)? && picture(&i.Content()?).is_ok_and(|p| p.mark == s.mark) {
+                        Clipboard::DeleteItemFromHistory(&i)?;
+                    }
+                }
+                return Ok(());
+            };
+            let text = StandardDataFormats::Text()?;
+            for i in Clipboard::GetHistoryItemsAsync()?.join()?.Items()? {
+                let v = i.Content()?;
+                if v.Contains(&text)? && v.GetTextAsync()?.join()?.to_string_lossy() == *t {
+                    Clipboard::DeleteItemFromHistory(&i)?;
+                }
+            }
+            Ok(())
+        })();
+    });
+}
+
+/// Windows'un kendi pano gecmisi (Win+V'nin asli), en yenisi basta. Buğu yeniden acildiginda eskiler buradan gelir;
+/// diske bir sey yazmamiz gerekmez. Gecmis kapaliysa ya da izin yoksa bos doner.
+fn past(now: std::time::Instant) -> Vec<Kept> {
+    use windows::ApplicationModel::DataTransfer::{Clipboard, StandardDataFormats};
+    let all = || -> windows::core::Result<Vec<Kept>> {
+        let list = Clipboard::GetHistoryItemsAsync()?.join()?.Items()?;
+        let (text, bitmap) = (StandardDataFormats::Text()?, StandardDataFormats::Bitmap()?);
+        let today = {
+            let t = unsafe { windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime() };
+            ((t.dwHighDateTime as i64) << 32) | t.dwLowDateTime as i64
+        };
+        let mut out = Vec::new();
+        for i in list {
+            let one = || -> windows::core::Result<Kept> {
+                let v = i.Content()?;
+                if secret(&v) {
+                    return Err(E_FAIL.into());
+                }
+                let what = if v.Contains(&text)? {
+                    Clip::Text(v.GetTextAsync()?.join()?.to_string_lossy())
+                } else if v.Contains(&bitmap)? {
+                    Clip::Image(Arc::new(picture(&v)?))
+                } else {
+                    return Err(E_FAIL.into());
+                };
+                let ago = (today - i.Timestamp()?.universal_time).max(0) as u64 / 10_000_000;
+                Ok(Kept { what, at: now.checked_sub(Duration::from_secs(ago)).unwrap_or(now), app: String::new(), icon: None })
+            };
+            out.extend(one());
+        }
+        Ok(out)
+    };
+    all().unwrap_or_default()
 }
 
 /// Panoyu okuyup sonucu yollar.
@@ -235,6 +343,21 @@ fn drop_list(files: &[String]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Windows'un gecmisine ulasilabiliyor mu? Icerik yazilmaz, yalnizca turu ve sayisi.
+    #[test]
+    #[ignore]
+    fn windows_gecmisi() {
+        unsafe {
+            let _ = CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
+        }
+        let r = windows::ApplicationModel::DataTransfer::Clipboard::GetHistoryItemsAsync().and_then(|a| a.join());
+        println!("GECMIS durum {:?}", r.and_then(|r| r.Status()));
+        let t = std::time::Instant::now();
+        let v = past(t);
+        let n = |f: fn(&Clip) -> bool| v.iter().filter(|k| f(&k.what)).count();
+        println!("GECMIS {} kayit, {} yazi, {} resim, en eski {} dk, {} ms", v.len(), n(|c| matches!(c, Clip::Text(_))), n(|c| matches!(c, Clip::Image(_))), v.iter().map(|k| t.duration_since(k.at).as_secs() / 60).max().unwrap_or(0), t.elapsed().as_millis());
+    }
 
     #[test]
     fn dib_iki_yonde_okunur() {
